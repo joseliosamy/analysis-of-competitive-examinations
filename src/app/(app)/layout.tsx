@@ -7,6 +7,7 @@ import {
   History,
   Settings,
   ShieldCheck,
+  Target,
   Upload,
 } from 'lucide-react';
 import { LogoutButton } from '@/components/auth/logout-button';
@@ -27,7 +28,7 @@ export default async function ProtectedAppLayout({ children }: { children: React
   return (
     <div className="min-h-dvh bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
+        <div className="mx-auto flex min-h-16 max-w-7xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-4">
             <Link
               href="/dashboard"
@@ -64,6 +65,13 @@ export default async function ProtectedAppLayout({ children }: { children: React
               >
                 <History className="h-3.5 w-3.5" aria-hidden="true" />
                 Histórico
+              </Link>
+              <Link
+                href="/simulator"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Target className="h-3.5 w-3.5" aria-hidden="true" />
+                Simulador
               </Link>
               <Link
                 href="/taxonomy"
@@ -131,6 +139,13 @@ export default async function ProtectedAppLayout({ children }: { children: React
           >
             <History className="h-3.5 w-3.5" aria-hidden="true" />
             Histórico
+          </Link>
+          <Link
+            href="/simulator"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <Target className="h-3.5 w-3.5" aria-hidden="true" />
+            Simulador
           </Link>
           <Link
             href="/taxonomy"

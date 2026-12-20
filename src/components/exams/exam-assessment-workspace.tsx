@@ -17,6 +17,7 @@ import {
   Loader2,
   RotateCcw,
   SlidersHorizontal,
+  Target,
   XCircle,
 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -303,29 +304,38 @@ export function ExamAssessmentWorkspace({ initialDetail }: ExamAssessmentWorkspa
             </p>
           </div>
 
-          <Button
-            type="button"
-            onClick={handleConcludeEvaluation}
-            disabled={isEvaluating || totalQuestions === 0}
-            className="w-full shrink-0 whitespace-nowrap sm:w-auto"
-          >
-            {isEvaluating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Calculando...
-              </>
-            ) : detail.exam.status === 'ANALYZED' || detail.exam.status === 'CORRECTED' ? (
-              <>
-                <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                Reavaliar Prova
-              </>
-            ) : (
-              <>
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                Concluir Avaliação
-              </>
-            )}
-          </Button>
+          <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
+            <Link
+              href={`/simulator?examId=${detail.exam.id}`}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
+            >
+              <Target className="h-3.5 w-3.5" aria-hidden="true" />
+              Comparar nota com concursos
+            </Link>
+            <Button
+              type="button"
+              onClick={handleConcludeEvaluation}
+              disabled={isEvaluating || totalQuestions === 0}
+              className="w-full shrink-0 whitespace-nowrap sm:w-auto"
+            >
+              {isEvaluating ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Calculando...
+                </>
+              ) : detail.exam.status === 'ANALYZED' || detail.exam.status === 'CORRECTED' ? (
+                <>
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  Reavaliar Prova
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  Concluir Avaliação
+                </>
+              )}
+            </Button>
+          </div>
         </div>
       </div>
 

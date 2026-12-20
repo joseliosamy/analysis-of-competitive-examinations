@@ -16,6 +16,7 @@ import {
   ListChecks,
   RotateCcw,
   ShieldCheck,
+  Target,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -134,6 +135,13 @@ export function HistoryDetailWorkspace({ initialRecord }: HistoryDetailWorkspace
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={`/simulator?examId=${exam.id}`}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
+          >
+            <Target className="h-3.5 w-3.5" aria-hidden="true" />
+            Comparar minha nota com concursos anteriores
+          </Link>
           <Link
             href={`/history/compare?ids=${exam.id}`}
             className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
