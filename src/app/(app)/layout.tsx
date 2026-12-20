@@ -1,0 +1,84 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { BarChart3, Settings, ShieldCheck } from 'lucide-react';
+import { LogoutButton } from '@/components/auth/logout-button';
+import { requireUser } from '@/server/auth/session';
+
+export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
+
+export default async function ProtectedAppLayout({ children }: { children: React.ReactNode }) {
+  const { user } = await requireUser('/dashboard');
+
+  return (
+    <div className="min-h-dvh bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-4">
+            <Link
+              href="/dashboard"
+              className="flex min-w-0 items-center gap-2.5 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+            >
+              <div
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--brand-primary)] text-white"
+                aria-hidden="true"
+              >
+                <BarChart3 className="h-5 w-5" />
+              </div>
+              <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                Análise de Concursos
+              </span>
+            </Link>
+
+            <nav aria-label="Navegação principal" className="hidden items-center gap-1 sm:flex">
+              <Link
+                href="/dashboard"
+                className="rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                Área Privada
+              </Link>
+              <Link
+                href="/settings"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+                Conta
+              </Link>
+            </nav>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <div className="hidden items-center gap-1.5 text-right lg:flex">
+              <ShieldCheck className="h-4 w-4 text-[var(--status-correct-fg)]" aria-hidden="true" />
+              <div>
+                <p className="text-xs leading-tight font-medium text-[var(--text-primary)]">
+                  {user.name}
+                </p>
+                <p className="text-[11px] leading-tight text-[var(--text-secondary)]">
+                  {user.email}
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/settings"
+              className="inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-[var(--border-strong)] px-2.5 text-xs font-medium text-[var(--text-primary)] sm:hidden"
+            >
+              Conta
+            </Link>
+            <LogoutButton />
+          </div>
+        </div>
+      </header>
+
+      <main id="main-content" className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+        {children}
+      </main>
+    </div>
+  );
+}

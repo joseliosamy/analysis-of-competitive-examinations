@@ -1,11 +1,13 @@
+import Link from 'next/link';
 import {
   BarChart3,
   CheckCircle2,
   Database,
   FileJson,
-  GitBranch,
   Layers,
+  LogIn,
   ShieldCheck,
+  UserPlus,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -34,14 +36,14 @@ const CAPABILITIES = [
     icon: ShieldCheck,
     title: 'Privacidade e Isolamento',
     description:
-      'Arquitetura multi-tenant preparada para proteger o histórico individual com rotas internas bloqueadas contra indexação.',
+      'Autenticação segura com sessões HttpOnly e isolamento rigoroso por proprietário (user_id) em rotas privadas com noindex.',
   },
 ];
 
 const ARCHITECTURE_PILLARS = [
   { label: 'Framework', value: 'Next.js App Router + TypeScript strict' },
-  { label: 'Interface', value: 'Tailwind CSS + Design Tokens WCAG 2.2 AA' },
-  { label: 'Banco de Dados', value: 'Neon PostgreSQL + Drizzle ORM' },
+  { label: 'Autenticação', value: 'Better Auth + Cookies HttpOnly + Anti-IDOR' },
+  { label: 'Banco de Dados', value: 'Neon PostgreSQL + Drizzle ORM (15 tabelas)' },
   { label: 'Qualidade', value: 'ESLint + Prettier + Vitest + Playwright' },
 ];
 
@@ -70,10 +72,20 @@ export default function HomePage() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <Badge variant="info" className="whitespace-nowrap">
-              <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              Marco 3 — Fundação
-            </Badge>
+            <Link
+              href="/login"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)] sm:text-sm"
+            >
+              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+              Entrar
+            </Link>
+            <Link
+              href="/register"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--brand-primary)] px-3 text-xs font-medium whitespace-nowrap text-white transition-colors hover:bg-[var(--brand-primary-hover)] sm:text-sm"
+            >
+              <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              Criar conta
+            </Link>
           </div>
         </div>
       </header>
@@ -83,13 +95,13 @@ export default function HomePage() {
           <div className="mb-4 flex flex-wrap items-center gap-2">
             <Badge variant="correct">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Ambiente local ativo
+              Autenticação ativa
             </Badge>
-            <Badge variant={diagnostics.databaseConfigured ? 'correct' : 'pending'}>
+            <Badge variant={diagnostics.databaseDriver === 'neon' ? 'correct' : 'info'}>
               <Database className="h-3.5 w-3.5" aria-hidden="true" />
-              {diagnostics.databaseConfigured
-                ? 'Neon PostgreSQL configurado'
-                : 'Neon PostgreSQL aguardando credenciais'}
+              {diagnostics.databaseDriver === 'neon'
+                ? 'Neon PostgreSQL conectado'
+                : 'PostgreSQL 16 local (PGlite) ativo'}
             </Badge>
           </div>
 
@@ -107,15 +119,20 @@ export default function HomePage() {
           </p>
 
           <div className="mt-6 flex flex-wrap items-center gap-3">
-            <a
-              href="/api/health"
+            <Link
+              href="/register"
               className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--brand-primary)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-primary-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:outline-none"
             >
-              Verificar status do sistema (/api/health)
-            </a>
-            <span className="font-mono-code rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-              Próximo marco: Banco de Dados e Autenticação
-            </span>
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+              Criar conta gratuita
+            </Link>
+            <Link
+              href="/login"
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:outline-none"
+            >
+              <LogIn className="h-4 w-4" aria-hidden="true" />
+              Já tenho conta
+            </Link>
           </div>
         </section>
 
@@ -154,7 +171,7 @@ export default function HomePage() {
         <section aria-labelledby="foundation-heading" className="mt-8">
           <Card>
             <CardHeader>
-              <CardTitle id="foundation-heading">Fundação Técnica Configurada</CardTitle>
+              <CardTitle id="foundation-heading">Base Técnica Implementada</CardTitle>
             </CardHeader>
             <CardContent>
               <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -179,7 +196,7 @@ export default function HomePage() {
 
       <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-6 text-xs text-[var(--text-secondary)] sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-          <p>Plataforma de Análise de Provas e Simulados — Fundação Técnica (Marco 3)</p>
+          <p>Plataforma de Análise de Provas e Simulados — Banco, Autenticação e Segurança</p>
           <p className="tabular-nums">Ambiente: {diagnostics.nodeEnv}</p>
         </div>
       </footer>
