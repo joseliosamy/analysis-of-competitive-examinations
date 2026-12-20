@@ -8,6 +8,13 @@
       "when": 1797745694463,
       "tag": "0000_cultured_shotgun",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797775874099,
+      "tag": "0001_curly_piledriver",
+      "breakpoints": true
     }
   ]
 }

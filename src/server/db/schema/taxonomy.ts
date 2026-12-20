@@ -22,14 +22,18 @@ export const subjects = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     normalizedName: text('normalized_name').notNull(),
+    description: text('description'),
     colorToken: text('color_token'),
+    sortOrder: integer('sort_order').notNull().default(0),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     unique('subjects_user_normalized_name_unique').on(table.userId, table.normalizedName),
+    check('subjects_sort_order_check', sql`${table.sortOrder} >= 0`),
     index('subjects_user_id_idx').on(table.userId),
+    index('subjects_user_sort_idx').on(table.userId, table.sortOrder),
   ],
 );
 
@@ -48,16 +52,25 @@ export const topicNodes = pgTable(
     }),
     name: text('name').notNull(),
     normalizedName: text('normalized_name').notNull(),
+    description: text('description'),
+    sortOrder: integer('sort_order').notNull().default(0),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     check('topic_nodes_no_self_parent_check', sql`${table.id} <> ${table.parentId}`),
+    check('topic_nodes_sort_order_check', sql`${table.sortOrder} >= 0`),
     unique('topic_nodes_sibling_unique')
       .on(table.userId, table.subjectId, table.parentId, table.normalizedName)
       .nullsNotDistinct(),
     index('topic_nodes_tree_idx').on(table.userId, table.subjectId, table.parentId),
+    index('topic_nodes_sibling_sort_idx').on(
+      table.userId,
+      table.subjectId,
+      table.parentId,
+      table.sortOrder,
+    ),
   ],
 );
 
