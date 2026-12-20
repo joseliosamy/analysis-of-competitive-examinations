@@ -20,6 +20,7 @@ export async function GET() {
         app: 'ok',
         database: {
           configured: database.configured,
+          driver: database.driver,
           status: database.status,
           latencyMs: database.latencyMs,
         },
