@@ -4,6 +4,7 @@ coverage
 playwright-report
 test-results
 package-lock.json
+drizzle
 docs/**/*.md
 docs/audit/evidence
 AGENTS.md

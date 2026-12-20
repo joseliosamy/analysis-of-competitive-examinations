@@ -32,6 +32,9 @@
 *.tsbuildinfo
 next-env.d.ts
 
+# Local embedded PostgreSQL dev data (PGlite fallback when Neon env is absent)
+/.data/
+
 # Logs & OS artifacts
 npm-debug.log*
 yarn-debug.log*

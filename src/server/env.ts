@@ -27,6 +27,8 @@ const serverEnvSchema = z.object({
     .trim()
     .min(32, 'BETTER_AUTH_SECRET deve ter pelo menos 32 caracteres.')
     .optional(),
+  ALLOW_LOCAL_PGLITE: z.enum(['true', 'false']).optional(),
+  PGLITE_DATA_DIR: z.string().trim().min(1).optional(),
 });
 
 export type PublicEnv = z.infer<typeof publicEnvSchema>;
@@ -37,6 +39,7 @@ export interface EnvDiagnostics {
   appUrl: string;
   databaseConfigured: boolean;
   databaseUnpooledConfigured: boolean;
+  databaseDriver: 'neon' | 'pglite_local' | 'unconfigured';
   authSecretConfigured: boolean;
 }
 
@@ -65,6 +68,8 @@ export function parseServerEnv(
     DATABASE_URL: source.DATABASE_URL || undefined,
     DATABASE_URL_UNPOOLED: source.DATABASE_URL_UNPOOLED || undefined,
     BETTER_AUTH_SECRET: source.BETTER_AUTH_SECRET || undefined,
+    ALLOW_LOCAL_PGLITE: source.ALLOW_LOCAL_PGLITE || undefined,
+    PGLITE_DATA_DIR: source.PGLITE_DATA_DIR || undefined,
   });
 
   if (!result.success) {
@@ -75,6 +80,19 @@ export function parseServerEnv(
   }
 
   return result.data;
+}
+
+export function canUseLocalPglite(
+  source: Record<string, string | undefined> = process.env,
+): boolean {
+  const env = parseServerEnv(source);
+  if (env.DATABASE_URL) {
+    return false;
+  }
+  if (env.ALLOW_LOCAL_PGLITE === 'true') {
+    return true;
+  }
+  return env.NODE_ENV !== 'production';
 }
 
 export function requireDatabaseUrl(
@@ -89,17 +107,38 @@ export function requireDatabaseUrl(
   return env.DATABASE_URL;
 }
 
+const DEV_FALLBACK_AUTH_SECRET = 'local-dev-only-better-auth-secret-do-not-use-in-production-0001';
+
+export function getAuthSecret(source: Record<string, string | undefined> = process.env): string {
+  const env = parseServerEnv(source);
+  if (env.BETTER_AUTH_SECRET) {
+    return env.BETTER_AUTH_SECRET;
+  }
+  if (env.NODE_ENV === 'production' && env.ALLOW_LOCAL_PGLITE !== 'true') {
+    throw new Error(
+      'BETTER_AUTH_SECRET nao configurada em producao. Defina uma chave aleatoria de pelo menos 32 caracteres.',
+    );
+  }
+  return DEV_FALLBACK_AUTH_SECRET;
+}
+
 export function getEnvDiagnostics(
   source: Record<string, string | undefined> = process.env,
 ): EnvDiagnostics {
   const publicEnv = parsePublicEnv(source);
   const serverEnv = parseServerEnv(source);
+  const databaseDriver: EnvDiagnostics['databaseDriver'] = serverEnv.DATABASE_URL
+    ? 'neon'
+    : canUseLocalPglite(source)
+      ? 'pglite_local'
+      : 'unconfigured';
 
   return {
     nodeEnv: serverEnv.NODE_ENV,
     appUrl: publicEnv.NEXT_PUBLIC_APP_URL,
     databaseConfigured: Boolean(serverEnv.DATABASE_URL),
     databaseUnpooledConfigured: Boolean(serverEnv.DATABASE_URL_UNPOOLED),
+    databaseDriver,
     authSecretConfigured: Boolean(serverEnv.BETTER_AUTH_SECRET),
   };
 }

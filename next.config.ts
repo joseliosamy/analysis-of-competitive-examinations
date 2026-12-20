@@ -10,23 +10,39 @@ const securityHeaders = [
   },
 ];
 
+const privateRouteHeaders = [
+  ...securityHeaders,
+  { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+  { key: 'Cache-Control', value: 'no-store' },
+];
+
+const PRIVATE_PREFIXES = [
+  '/api/:path*',
+  '/dashboard/:path*',
+  '/dashboard',
+  '/settings/:path*',
+  '/settings',
+  '/subjects/:path*',
+  '/exams/:path*',
+  '/imports/:path*',
+  '/history/:path*',
+  '/taxonomy/:path*',
+];
+
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
+  serverExternalPackages: ['@electric-sql/pglite'],
   async headers() {
     return [
       {
         source: '/:path*',
         headers: securityHeaders,
       },
-      {
-        source: '/api/:path*',
-        headers: [
-          ...securityHeaders,
-          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
-          { key: 'Cache-Control', value: 'no-store' },
-        ],
-      },
+      ...PRIVATE_PREFIXES.map((source) => ({
+        source,
+        headers: privateRouteHeaders,
+      })),
     ];
   },
 };
