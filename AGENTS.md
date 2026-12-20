@@ -69,17 +69,17 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── architecture/         # Marco 2 — Arquitetura, modelo de dados, ADRs e roadmap
 │   └── ux/                   # Marco 2 — UX/UI, telas, Design System e acessibilidade
 ├── src/
-│   ├── app/                  # App Router (paginas, layout, /taxonomy, robots.ts, api/health, api/taxonomy/*)
-│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/)
+│   ├── app/                  # App Router (paginas, layout, /taxonomy, /imports, robots.ts, api/health, api/taxonomy/*, api/imports/*)
+│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/, imports/)
 │   ├── lib/                  # Utilitarios puros (cn, formatadores, Result, auth-client)
-│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/)
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/)
 │   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/)
 │   └── styles/               # Design Tokens CSS
 ├── tests/
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql, 0001_curly_piledriver.sql)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql, 0001_curly_piledriver.sql, 0002_groovy_odin.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento
