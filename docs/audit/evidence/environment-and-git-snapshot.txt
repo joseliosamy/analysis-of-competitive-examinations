@@ -1,0 +1,70 @@
+================================================================================
+MARCO 0 — EVIDÊNCIA SANITIZADA DE INSPEÇÃO DO AMBIENTE E REPOSITÓRIO
+Data da coleta: 2026-12-20
+Workspace: c:\Users\SnyX\Documents\dev\analysis-of-competitive-examinations
+================================================================================
+
+1. ESTADO DO REPOSITÓRIO GIT (LOCAL)
+--------------------------------------------------------------------------------
+$ git status
+On branch main
+
+No commits yet
+
+nothing to commit (create/copy files and use "git add" to track)
+
+$ git branch --show-current
+main
+
+$ git branch -a
+(nenhuma saída — branch unborn / nenhum commit existente)
+
+$ git remote -v
+origin  https://github.com/joseliosamy/analysis-of-competitive-examinations.git (fetch)
+origin  https://github.com/joseliosamy/analysis-of-competitive-examinations.git (push)
+
+$ git log -10 --oneline
+fatal: your current branch 'main' does not have any commits yet
+
+$ git ls-files
+(nenhuma saída — 0 arquivos rastreados)
+
+$ git config user.name / user.email
+(não configurado no escopo local nem global)
+
+2. ESTADO DO REPOSITÓRIO REMOTO (GITHUB)
+--------------------------------------------------------------------------------
+$ git ls-remote origin
+(código de saída 0; nenhuma saída — repositório remoto acessível e completamente vazio)
+
+$ git fetch --all --verbose
+POST git-upload-pack (224 bytes)
+(nenhuma branch ou tag remota encontrada)
+
+3. ESTRUTURA DE ARQUIVOS NA RAIZ DO WORKSPACE
+--------------------------------------------------------------------------------
+$ Get-ChildItem -Force
+Mode   Name Length
+----   ---- ------
+d--h-- .git
+
+Arquivos fora de .git: 0
+Arquivos rastreados pelo Git: 0
+Modificações locais pré-existentes: Nenhuma
+
+4. AMBIENTE DE DESENVOLVIMENTO LOCAL (WINDOWS)
+--------------------------------------------------------------------------------
+OS: Microsoft Windows NT 10.0.26200.0
+Shell: Windows PowerShell 5.1.26100.10248
+Node.js: v26.15.1 (C:\Program Files\nodejs\node.exe)
+npm: 11.21.3 (via npm.cmd; npm.ps1 bloqueado por PowerShell ExecutionPolicy = Undefined/Restricted)
+Git: git version 2.56.1.windows.2 (C:\Program Files\Git\cmd\git.exe)
+Gerenciadores alternativos no PATH: pnpm (ausente), yarn (ausente), bun (ausente)
+GitHub CLI (gh): ausente no PATH
+
+5. BLOQUEIOS COMPROVADOS NA AUDITORIA DE EXECUÇÃO E NAVEGADOR
+--------------------------------------------------------------------------------
+- Lint / Typecheck / Testes / Build: Não executáveis (ausência de package.json e código-fonte).
+- Servidor local e Inspeção Visual no Navegador (/browser): Bloqueados pela ausência total
+  de aplicação web, rotas ou artefatos executáveis no repositório (0 arquivos).
+================================================================================
