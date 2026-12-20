@@ -69,17 +69,17 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── architecture/         # Marco 2 — Arquitetura, modelo de dados, ADRs e roadmap
 │   └── ux/                   # Marco 2 — UX/UI, telas, Design System e acessibilidade
 ├── src/
-│   ├── app/                  # App Router (paginas, layout, /taxonomy, /imports, robots.ts, api/health, api/taxonomy/*, api/imports/*)
-│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/, imports/)
+│   ├── app/                  # App Router (paginas, layout, /taxonomy, /imports, /exams, robots.ts, api/health, api/taxonomy/*, api/imports/*, api/exams/*)
+│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/, imports/, exams/)
 │   ├── lib/                  # Utilitarios puros (cn, formatadores, Result, auth-client)
-│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/)
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/)
 │   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/)
 │   └── styles/               # Design Tokens CSS
 ├── tests/
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql, 0001_curly_piledriver.sql, 0002_groovy_odin.sql)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql, 0001_curly_piledriver.sql, 0002_groovy_odin.sql, 0003_married_husk.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento
@@ -202,3 +202,21 @@ Um marco somente é considerado concluído quando:
 3. Inspeção visual real nas 3 resoluções (`1440px`, `768px`, `390px`) foi executada com evidências registradas.
 4. Documentação técnica foi atualizada.
 5. Commits limpos e push foram confirmados no GitHub (ou bloqueio externo explicitamente registrado).
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->
