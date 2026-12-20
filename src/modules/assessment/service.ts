@@ -1,0 +1,896 @@
+import 'server-only';
+import { createHash } from 'node:crypto';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { AuditRepository } from '@/server/audit/repository';
+import { type AppDatabase, withTransaction } from '@/server/db';
+import {
+  examEvaluations,
+  examQuestions,
+  exams,
+  examSubjectWeights,
+  type QuestionOptionItem,
+  questionClassifications,
+} from '@/server/db/schema';
+import { assertValidUuid } from '@/server/repositories/base';
+import type { SubjectTreeDto, TopicNodeTreeDto } from '@/modules/taxonomy/normalize';
+import { TaxonomyService } from '@/modules/taxonomy/service';
+import {
+  ASSESSMENT_ENGINE_VERSION,
+  type AssessmentSummary,
+  evaluateExamQuestions,
+  normalizeQuestionAnswer,
+  type QuestionEvaluationInput,
+  type QuestionOutcome,
+  type QuestionType,
+  type ScoringRuleConfig,
+  type UserAnswerState,
+  validateScoringConfiguration,
+  type VoidPolicy,
+} from './engine';
+import { AssessmentError } from './errors';
+import { buildTaxonomyPerformanceRollup, type TaxonomyPerformanceRollup } from './rollup';
+import {
+  type SaveQuestionAnswerInput,
+  saveQuestionAnswerSchema,
+  type UpdateExamScoringInput,
+  updateExamScoringSchema,
+} from './schemas';
+
+export interface ExamScoringDto {
+  pointsPerCorrect: number;
+  pointsPerWrong: number;
+  pointsPerBlank: number;
+  voidPolicy: VoidPolicy;
+  allowNegativeScore: boolean;
+}
+
+export interface ExamListItemAssessmentDto {
+  id: string;
+  name: string;
+  contestName: string | null;
+  board: string | null;
+  takenAt: string;
+  originType: string;
+  evaluationMode: string;
+  status: string;
+  expectedQuestionCount: number | null;
+  version: number;
+  scoring: ExamScoringDto;
+  summary: AssessmentSummary;
+}
+
+export interface ExamQuestionAssessmentItemDto {
+  id: string;
+  questionNumber: number;
+  questionType: QuestionType;
+  statement: string | null;
+  complementaryContent: string | null;
+  options: QuestionOptionItem[];
+  answerState: UserAnswerState;
+  selectedAnswer: string | null;
+  officialAnswer: string | null;
+  isVoid: boolean;
+  voidCustomPoints: number | null;
+  weight: number;
+  needsReview: boolean;
+  reviewReason: string | null;
+  version: number;
+  classification: {
+    subjectId: string;
+    topicNodeId: string | null;
+    fullPath: string;
+  } | null;
+  evaluation: {
+    outcome: QuestionOutcome;
+    awardedPoints: number;
+    awardedPointsExact: string;
+    maxPoints: number;
+    pendingReason: string | null;
+  };
+}
+
+export interface EvaluationSnapshotMetaDto {
+  id: string;
+  engineVersion: string;
+  examVersion: number;
+  triggerReason: string;
+  officialAnswersHash: string;
+  evaluatedAt: string;
+}
+
+export interface ExamAssessmentDetailDto {
+  exam: {
+    id: string;
+    name: string;
+    contestName: string | null;
+    board: string | null;
+    takenAt: string;
+    description: string | null;
+    expectedQuestionCount: number | null;
+    originType: string;
+    evaluationMode: string;
+    status: string;
+    version: number;
+    scoring: ExamScoringDto;
+  };
+  engineVersion: string;
+  officialAnswersHash: string;
+  lastSnapshot: EvaluationSnapshotMetaDto | null;
+  summary: AssessmentSummary;
+  questions: ExamQuestionAssessmentItemDto[];
+  taxonomyRollup: TaxonomyPerformanceRollup;
+}
+
+function computeOfficialAnswersHash(
+  questions: Array<{
+    questionNumber: number;
+    officialAnswer: string | null;
+    isVoid: boolean;
+    voidCustomPoints: string | null;
+    weight: string;
+  }>,
+): string {
+  const canonical = [...questions]
+    .sort((a, b) => a.questionNumber - b.questionNumber)
+    .map((q) => ({
+      n: q.questionNumber,
+      oa: q.officialAnswer,
+      v: q.isVoid,
+      vc: q.voidCustomPoints,
+      w: q.weight,
+    }));
+  return createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
+}
+
+function extractOptionsForQuestion(
+  questionType: string,
+  optionsJson: QuestionOptionItem[] | null,
+): QuestionOptionItem[] {
+  if (questionType === 'TRUE_FALSE') {
+    return optionsJson && optionsJson.length > 0
+      ? optionsJson
+      : [
+          { key: 'TRUE', text: 'Certo' },
+          { key: 'FALSE', text: 'Errado' },
+        ];
+  }
+  return optionsJson ?? [];
+}
+
+function buildTaxonomyPathIndex(tree: SubjectTreeDto[]): {
+  subjectPathById: Map<string, string>;
+  topicPathById: Map<string, string>;
+} {
+  const subjectPathById = new Map<string, string>();
+  const topicPathById = new Map<string, string>();
+
+  function walk(nodes: TopicNodeTreeDto[], prefix: string) {
+    for (const node of nodes) {
+      const path = `${prefix} > ${node.name}`;
+      topicPathById.set(node.id, path);
+      walk(node.children, path);
+    }
+  }
+
+  for (const subject of tree) {
+    subjectPathById.set(subject.id, subject.name);
+    walk(subject.children, subject.name);
+  }
+
+  return { subjectPathById, topicPathById };
+}
+
+export class AssessmentService {
+  private readonly auditRepo: AuditRepository;
+
+  constructor(private readonly db: AppDatabase) {
+    this.auditRepo = new AuditRepository(db);
+  }
+
+  async listUserExamsWithSummary(userId: string): Promise<ExamListItemAssessmentDto[]> {
+    const validUserId = assertValidUuid(userId, 'userId');
+
+    const examRows = await this.db
+      .select()
+      .from(exams)
+      .where(eq(exams.userId, validUserId))
+      .orderBy(desc(exams.takenAt), desc(exams.createdAt));
+
+    if (examRows.length === 0) {
+      return [];
+    }
+
+    const examIds = examRows.map((e) => e.id);
+
+    const [allQuestions, allWeights, allPrimaryClassifs] = await Promise.all([
+      this.db
+        .select()
+        .from(examQuestions)
+        .where(and(eq(examQuestions.userId, validUserId), inArray(examQuestions.examId, examIds)))
+        .orderBy(asc(examQuestions.questionNumber)),
+      this.db.select().from(examSubjectWeights).where(inArray(examSubjectWeights.examId, examIds)),
+      this.db
+        .select({
+          examQuestionId: questionClassifications.examQuestionId,
+          subjectId: questionClassifications.subjectId,
+        })
+        .from(questionClassifications)
+        .where(
+          and(
+            eq(questionClassifications.userId, validUserId),
+            eq(questionClassifications.isPrimary, true),
+          ),
+        ),
+    ]);
+
+    const subjectByQuestionId = new Map<string, string>();
+    for (const c of allPrimaryClassifs) {
+      subjectByQuestionId.set(c.examQuestionId, c.subjectId);
+    }
+
+    const weightsByExam = new Map<string, Map<string, string>>();
+    for (const w of allWeights) {
+      const m = weightsByExam.get(w.examId) ?? new Map<string, string>();
+      m.set(w.subjectId, w.weight);
+      weightsByExam.set(w.examId, m);
+    }
+
+    const questionsByExam = new Map<string, typeof allQuestions>();
+    for (const q of allQuestions) {
+      const arr = questionsByExam.get(q.examId) ?? [];
+      arr.push(q);
+      questionsByExam.set(q.examId, arr);
+    }
+
+    return examRows.map((examRow) => {
+      const qRows = questionsByExam.get(examRow.id) ?? [];
+      const rule: ScoringRuleConfig = {
+        pointsPerCorrect: examRow.pointsPerCorrect,
+        pointsPerWrong: examRow.pointsPerWrong,
+        pointsPerBlank: examRow.pointsPerBlank,
+        voidPolicy: examRow.voidPolicy as VoidPolicy,
+        allowNegativeScore: examRow.allowNegativeScore,
+      };
+
+      const evalInputs: QuestionEvaluationInput[] = qRows.map((q) => {
+        const opts = extractOptionsForQuestion(q.questionType, q.optionsJson);
+        return {
+          id: q.id,
+          questionNumber: q.questionNumber,
+          questionType: q.questionType as QuestionType,
+          validOptionKeys: opts.map((o) => o.key),
+          answerState: q.answerState as UserAnswerState,
+          selectedAnswer: q.selectedAnswer,
+          officialAnswer: q.officialAnswer,
+          isVoid: q.isVoid,
+          voidCustomPoints: q.voidCustomPoints,
+          weight: q.weight,
+          subjectId: subjectByQuestionId.get(q.id) ?? null,
+        };
+      });
+
+      const evaluated = evaluateExamQuestions(
+        evalInputs,
+        rule,
+        weightsByExam.get(examRow.id) ?? new Map(),
+      );
+
+      return {
+        id: examRow.id,
+        name: examRow.name,
+        contestName: examRow.contestName,
+        board: examRow.board,
+        takenAt: examRow.takenAt,
+        originType: examRow.originType,
+        evaluationMode: examRow.evaluationMode,
+        status: examRow.status,
+        expectedQuestionCount: examRow.expectedQuestionCount,
+        version: examRow.version,
+        scoring: {
+          pointsPerCorrect: Number(examRow.pointsPerCorrect),
+          pointsPerWrong: Number(examRow.pointsPerWrong),
+          pointsPerBlank: Number(examRow.pointsPerBlank),
+          voidPolicy: examRow.voidPolicy as VoidPolicy,
+          allowNegativeScore: examRow.allowNegativeScore,
+        },
+        summary: evaluated.summary,
+      };
+    });
+  }
+
+  private async assembleDetailFromConn(
+    conn: AppDatabase,
+    validUserId: string,
+    validExamId: string,
+  ): Promise<ExamAssessmentDetailDto> {
+    const [examRow] = await conn
+      .select()
+      .from(exams)
+      .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
+      .limit(1);
+
+    if (!examRow) {
+      throw new AssessmentError('NOT_FOUND', 404, 'Prova não encontrada.');
+    }
+
+    const [qRows, weightRows, taxonomyTree, snapshotRows] = await Promise.all([
+      conn
+        .select()
+        .from(examQuestions)
+        .where(and(eq(examQuestions.examId, validExamId), eq(examQuestions.userId, validUserId)))
+        .orderBy(asc(examQuestions.questionNumber)),
+      conn.select().from(examSubjectWeights).where(eq(examSubjectWeights.examId, validExamId)),
+      new TaxonomyService(conn).getTaxonomyTree(validUserId, { includeInactive: true }),
+      conn
+        .select()
+        .from(examEvaluations)
+        .where(
+          and(eq(examEvaluations.examId, validExamId), eq(examEvaluations.userId, validUserId)),
+        )
+        .orderBy(desc(examEvaluations.evaluatedAt))
+        .limit(1),
+    ]);
+
+    const questionIds = qRows.map((q) => q.id);
+    const classifRows =
+      questionIds.length > 0
+        ? await conn
+            .select({
+              examQuestionId: questionClassifications.examQuestionId,
+              subjectId: questionClassifications.subjectId,
+              topicNodeId: questionClassifications.topicNodeId,
+            })
+            .from(questionClassifications)
+            .where(
+              and(
+                eq(questionClassifications.userId, validUserId),
+                eq(questionClassifications.isPrimary, true),
+                inArray(questionClassifications.examQuestionId, questionIds),
+              ),
+            )
+        : [];
+
+    const classifByQuestionId = new Map<
+      string,
+      { subjectId: string; topicNodeId: string | null }
+    >();
+    for (const c of classifRows) {
+      classifByQuestionId.set(c.examQuestionId, {
+        subjectId: c.subjectId,
+        topicNodeId: c.topicNodeId,
+      });
+    }
+
+    const subjectWeightsMap = new Map<string, string>();
+    for (const w of weightRows) {
+      subjectWeightsMap.set(w.subjectId, w.weight);
+    }
+
+    const rule: ScoringRuleConfig = {
+      pointsPerCorrect: examRow.pointsPerCorrect,
+      pointsPerWrong: examRow.pointsPerWrong,
+      pointsPerBlank: examRow.pointsPerBlank,
+      voidPolicy: examRow.voidPolicy as VoidPolicy,
+      allowNegativeScore: examRow.allowNegativeScore,
+    };
+
+    const evalInputs: QuestionEvaluationInput[] = qRows.map((q) => {
+      const opts = extractOptionsForQuestion(q.questionType, q.optionsJson);
+      const classif = classifByQuestionId.get(q.id);
+      return {
+        id: q.id,
+        questionNumber: q.questionNumber,
+        questionType: q.questionType as QuestionType,
+        validOptionKeys: opts.map((o) => o.key),
+        answerState: q.answerState as UserAnswerState,
+        selectedAnswer: q.selectedAnswer,
+        officialAnswer: q.officialAnswer,
+        isVoid: q.isVoid,
+        voidCustomPoints: q.voidCustomPoints,
+        weight: q.weight,
+        subjectId: classif?.subjectId ?? null,
+        topicNodeId: classif?.topicNodeId ?? null,
+      };
+    });
+
+    const evaluated = evaluateExamQuestions(evalInputs, rule, subjectWeightsMap);
+    const evalByQuestionId = new Map(
+      evaluated.questions.map((eqItem) => [eqItem.questionId, eqItem]),
+    );
+
+    const rollup = buildTaxonomyPerformanceRollup({
+      evaluatedQuestions: evaluated.evaluatedWithInternals,
+      classifications: classifRows.map((c) => ({
+        questionId: c.examQuestionId,
+        subjectId: c.subjectId,
+        topicNodeId: c.topicNodeId,
+      })),
+      taxonomyTree,
+      allowNegativeScore: examRow.allowNegativeScore,
+    });
+
+    const { subjectPathById, topicPathById } = buildTaxonomyPathIndex(taxonomyTree);
+    const officialAnswersHash = computeOfficialAnswersHash(qRows);
+    const latestSnap = snapshotRows[0] ?? null;
+
+    const questionDtos: ExamQuestionAssessmentItemDto[] = qRows.map((q) => {
+      const opts = extractOptionsForQuestion(q.questionType, q.optionsJson);
+      const classif = classifByQuestionId.get(q.id) ?? null;
+      const ev = evalByQuestionId.get(q.id)!;
+      const addInfo = (q.additionalInfo ?? {}) as Record<string, unknown>;
+
+      let fullPath: string | null = null;
+      if (classif) {
+        if (classif.topicNodeId && topicPathById.has(classif.topicNodeId)) {
+          fullPath = topicPathById.get(classif.topicNodeId) ?? null;
+        } else if (subjectPathById.has(classif.subjectId)) {
+          fullPath = subjectPathById.get(classif.subjectId) ?? null;
+        }
+      }
+
+      return {
+        id: q.id,
+        questionNumber: q.questionNumber,
+        questionType: q.questionType as QuestionType,
+        statement: q.statement,
+        complementaryContent:
+          typeof addInfo.complementaryContent === 'string' ? addInfo.complementaryContent : null,
+        options: opts,
+        answerState: q.answerState as UserAnswerState,
+        selectedAnswer: q.selectedAnswer,
+        officialAnswer: q.officialAnswer,
+        isVoid: q.isVoid,
+        voidCustomPoints: q.voidCustomPoints != null ? Number(q.voidCustomPoints) : null,
+        weight: Number(q.weight),
+        needsReview: q.needsReview,
+        reviewReason: q.reviewReason,
+        version: q.version,
+        classification:
+          classif && fullPath
+            ? {
+                subjectId: classif.subjectId,
+                topicNodeId: classif.topicNodeId,
+                fullPath,
+              }
+            : null,
+        evaluation: {
+          outcome: ev.outcome,
+          awardedPoints: ev.awardedPoints,
+          awardedPointsExact: ev.awardedPointsExact,
+          maxPoints: ev.maxPoints,
+          pendingReason: ev.pendingReason,
+        },
+      };
+    });
+
+    return {
+      exam: {
+        id: examRow.id,
+        name: examRow.name,
+        contestName: examRow.contestName,
+        board: examRow.board,
+        takenAt: examRow.takenAt,
+        description: examRow.description,
+        expectedQuestionCount: examRow.expectedQuestionCount,
+        originType: examRow.originType,
+        evaluationMode: examRow.evaluationMode,
+        status: examRow.status,
+        version: examRow.version,
+        scoring: {
+          pointsPerCorrect: Number(examRow.pointsPerCorrect),
+          pointsPerWrong: Number(examRow.pointsPerWrong),
+          pointsPerBlank: Number(examRow.pointsPerBlank),
+          voidPolicy: examRow.voidPolicy as VoidPolicy,
+          allowNegativeScore: examRow.allowNegativeScore,
+        },
+      },
+      engineVersion: ASSESSMENT_ENGINE_VERSION,
+      officialAnswersHash,
+      lastSnapshot: latestSnap
+        ? {
+            id: latestSnap.id,
+            engineVersion: latestSnap.engineVersion,
+            examVersion: latestSnap.examVersion,
+            triggerReason: latestSnap.triggerReason,
+            officialAnswersHash: latestSnap.officialAnswersHash,
+            evaluatedAt: latestSnap.evaluatedAt.toISOString(),
+          }
+        : null,
+      summary: evaluated.summary,
+      questions: questionDtos,
+      taxonomyRollup: rollup,
+    };
+  }
+
+  async getExamAssessmentDetail(userId: string, examId: string): Promise<ExamAssessmentDetailDto> {
+    const validUserId = assertValidUuid(userId, 'userId');
+    const validExamId = assertValidUuid(examId, 'examId');
+    return this.assembleDetailFromConn(this.db, validUserId, validExamId);
+  }
+
+  private async recordEvaluationSnapshotInTx(
+    tx: AppDatabase,
+    userId: string,
+    detail: ExamAssessmentDetailDto,
+    triggerReason: string,
+  ): Promise<EvaluationSnapshotMetaDto> {
+    const [inserted] = await tx
+      .insert(examEvaluations)
+      .values({
+        userId,
+        examId: detail.exam.id,
+        engineVersion: ASSESSMENT_ENGINE_VERSION,
+        examVersion: detail.exam.version,
+        triggerReason,
+        officialAnswersHash: detail.officialAnswersHash,
+        scoringSnapshotJson: detail.exam.scoring,
+        summaryJson: detail.summary,
+      })
+      .returning();
+
+    if (!inserted) {
+      throw new AssessmentError('INTERNAL_ERROR', 500, 'Falha ao persistir snapshot de avaliação.');
+    }
+
+    return {
+      id: inserted.id,
+      engineVersion: inserted.engineVersion,
+      examVersion: inserted.examVersion,
+      triggerReason: inserted.triggerReason,
+      officialAnswersHash: inserted.officialAnswersHash,
+      evaluatedAt: inserted.evaluatedAt.toISOString(),
+    };
+  }
+
+  async saveQuestionAnswer(
+    userId: string,
+    examId: string,
+    questionId: string,
+    rawInput: SaveQuestionAnswerInput,
+  ): Promise<{
+    question: ExamQuestionAssessmentItemDto;
+    examStatus: string;
+    summary: AssessmentSummary;
+    taxonomyRollup: TaxonomyPerformanceRollup;
+    lastSnapshot: EvaluationSnapshotMetaDto | null;
+  }> {
+    const validUserId = assertValidUuid(userId, 'userId');
+    const validExamId = assertValidUuid(examId, 'examId');
+    const validQuestionId = assertValidUuid(questionId, 'questionId');
+
+    const parsed = saveQuestionAnswerSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new AssessmentError(
+        'VALIDATION_ERROR',
+        422,
+        parsed.error.issues[0]?.message ?? 'Dados de resposta inválidos.',
+      );
+    }
+    const input = parsed.data;
+
+    return withTransaction(this.db, async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${validUserId}))`);
+
+      const [examRow] = await tx
+        .select()
+        .from(exams)
+        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
+        .limit(1);
+
+      if (!examRow) {
+        throw new AssessmentError('NOT_FOUND', 404, 'Prova não encontrada.');
+      }
+
+      const [qRow] = await tx
+        .select()
+        .from(examQuestions)
+        .where(
+          and(
+            eq(examQuestions.id, validQuestionId),
+            eq(examQuestions.examId, validExamId),
+            eq(examQuestions.userId, validUserId),
+          ),
+        )
+        .limit(1);
+
+      if (!qRow) {
+        throw new AssessmentError('NOT_FOUND', 404, 'Questão não encontrada nesta prova.');
+      }
+
+      if (input.expectedVersion !== undefined && input.expectedVersion !== qRow.version) {
+        throw new AssessmentError(
+          'VERSION_CONFLICT',
+          409,
+          'Esta questão foi atualizada por outra requisição. Recarregue antes de salvar.',
+          { currentVersion: qRow.version, expectedVersion: input.expectedVersion },
+        );
+      }
+
+      const options = extractOptionsForQuestion(qRow.questionType, qRow.optionsJson);
+      const validKeys = new Set(options.map((o) => o.key.trim().toUpperCase()));
+      let normalizedSelected: string | null = null;
+
+      if (input.answerState === 'ANSWERED') {
+        normalizedSelected = normalizeQuestionAnswer(
+          input.selectedAnswer,
+          qRow.questionType as QuestionType,
+        );
+        if (!normalizedSelected || (validKeys.size > 0 && !validKeys.has(normalizedSelected))) {
+          throw new AssessmentError(
+            'INVALID_ANSWER_OPTION',
+            422,
+            `A alternativa "${String(input.selectedAnswer ?? '')}" não pertence às opções válidas desta questão (${Array.from(validKeys).join(', ')}).`,
+          );
+        }
+      }
+
+      // Atualiza exclusivamente os campos de resposta do usuario (gabarito oficial permanece intocado!)
+      await tx
+        .update(examQuestions)
+        .set({
+          answerState: input.answerState,
+          selectedAnswer: normalizedSelected,
+          version: qRow.version + 1,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(examQuestions.id, validQuestionId), eq(examQuestions.userId, validUserId)));
+
+      // Se a prova ja havia sido analisada, marca como CORRECTED (BR-020)
+      const wasEvaluated = examRow.status === 'ANALYZED' || examRow.status === 'CORRECTED';
+      if (examRow.status === 'ANALYZED') {
+        await tx
+          .update(exams)
+          .set({
+            status: 'CORRECTED',
+            version: examRow.version + 1,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)));
+      }
+
+      await this.auditRepo.record(
+        validUserId,
+        {
+          entityType: 'QUESTION',
+          entityId: validQuestionId,
+          action: 'QUESTION_ANSWER_UPDATED',
+          beforeJson: {
+            answerState: qRow.answerState,
+            selectedAnswer: qRow.selectedAnswer,
+            version: qRow.version,
+          },
+          afterJson: {
+            answerState: input.answerState,
+            selectedAnswer: normalizedSelected,
+            version: qRow.version + 1,
+          },
+        },
+        tx,
+      );
+
+      const refreshedDetail = await this.assembleDetailFromConn(tx, validUserId, validExamId);
+
+      let latestSnap = refreshedDetail.lastSnapshot;
+      if (wasEvaluated) {
+        latestSnap = await this.recordEvaluationSnapshotInTx(
+          tx,
+          validUserId,
+          refreshedDetail,
+          'ANSWER_UPDATED_AFTER_EVALUATION',
+        );
+      }
+
+      const updatedQuestionDto = refreshedDetail.questions.find((q) => q.id === validQuestionId);
+      if (!updatedQuestionDto) {
+        throw new AssessmentError('INTERNAL_ERROR', 500, 'Falha ao recarregar questão atualizada.');
+      }
+
+      return {
+        question: updatedQuestionDto,
+        examStatus: refreshedDetail.exam.status,
+        summary: refreshedDetail.summary,
+        taxonomyRollup: refreshedDetail.taxonomyRollup,
+        lastSnapshot: latestSnap,
+      };
+    });
+  }
+
+  /**
+   * Conclui ou reavalia explicitamente a prova sem JAMAIS converter respostas MISSING em BLANK (BR-002).
+   * Persiste um snapshot imutavel e reproduzivel em `exam_evaluations`.
+   */
+  async concludeExamEvaluation(userId: string, examId: string): Promise<ExamAssessmentDetailDto> {
+    const validUserId = assertValidUuid(userId, 'userId');
+    const validExamId = assertValidUuid(examId, 'examId');
+
+    return withTransaction(this.db, async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${validUserId}))`);
+
+      const [examRow] = await tx
+        .select()
+        .from(exams)
+        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
+        .limit(1);
+
+      if (!examRow) {
+        throw new AssessmentError('NOT_FOUND', 404, 'Prova não encontrada.');
+      }
+
+      const currentDetail = await this.assembleDetailFromConn(tx, validUserId, validExamId);
+
+      const nextStatus =
+        currentDetail.summary.totalQuestions === 0
+          ? 'INCOMPLETE'
+          : examRow.status === 'ANALYZED' || examRow.status === 'CORRECTED'
+            ? 'CORRECTED'
+            : 'ANALYZED';
+
+      const nextVersion = examRow.version + 1;
+
+      await tx
+        .update(exams)
+        .set({
+          status: nextStatus,
+          version: nextVersion,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)));
+
+      const updatedDetail: ExamAssessmentDetailDto = {
+        ...currentDetail,
+        exam: {
+          ...currentDetail.exam,
+          status: nextStatus,
+          version: nextVersion,
+        },
+      };
+
+      const snap = await this.recordEvaluationSnapshotInTx(
+        tx,
+        validUserId,
+        updatedDetail,
+        examRow.status === 'ANALYZED' || examRow.status === 'CORRECTED'
+          ? 'CONTROLLED_REEVALUATION'
+          : 'CONCLUDE_EVALUATION',
+      );
+
+      await this.auditRepo.record(
+        validUserId,
+        {
+          entityType: 'EXAM',
+          entityId: validExamId,
+          action: 'EXAM_EVALUATED',
+          afterJson: {
+            status: nextStatus,
+            snapshotId: snap.id,
+            engineVersion: ASSESSMENT_ENGINE_VERSION,
+            netScore: updatedDetail.summary.netScore,
+            overallAccuracyPct: updatedDetail.summary.overallAccuracyPct,
+          },
+        },
+        tx,
+      );
+
+      return {
+        ...updatedDetail,
+        lastSnapshot: snap,
+      };
+    });
+  }
+
+  async updateExamScoringRules(
+    userId: string,
+    examId: string,
+    rawInput: UpdateExamScoringInput,
+  ): Promise<ExamAssessmentDetailDto> {
+    const validUserId = assertValidUuid(userId, 'userId');
+    const validExamId = assertValidUuid(examId, 'examId');
+
+    const parsed = updateExamScoringSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new AssessmentError(
+        'VALIDATION_ERROR',
+        422,
+        parsed.error.issues[0]?.message ?? 'Configuração de pontuação inválida.',
+      );
+    }
+    const input = parsed.data;
+
+    try {
+      validateScoringConfiguration({
+        pointsPerCorrect: input.pointsPerCorrect,
+        pointsPerWrong: input.pointsPerWrong,
+        pointsPerBlank: input.pointsPerBlank,
+        voidPolicy: input.voidPolicy,
+        allowNegativeScore: input.allowNegativeScore,
+      });
+    } catch (err) {
+      throw new AssessmentError(
+        'VALIDATION_ERROR',
+        422,
+        err instanceof Error ? err.message : 'Regra de pontuação inválida.',
+      );
+    }
+
+    return withTransaction(this.db, async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${validUserId}))`);
+
+      const [examRow] = await tx
+        .select()
+        .from(exams)
+        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
+        .limit(1);
+
+      if (!examRow) {
+        throw new AssessmentError('NOT_FOUND', 404, 'Prova não encontrada.');
+      }
+
+      if (input.expectedVersion !== undefined && input.expectedVersion !== examRow.version) {
+        throw new AssessmentError(
+          'VERSION_CONFLICT',
+          409,
+          'A configuração da prova foi alterada simultaneamente. Recarregue a página.',
+        );
+      }
+
+      const wasEvaluated = examRow.status === 'ANALYZED' || examRow.status === 'CORRECTED';
+      const nextStatus = wasEvaluated ? 'CORRECTED' : examRow.status;
+      const nextVersion = examRow.version + 1;
+
+      await tx
+        .update(exams)
+        .set({
+          pointsPerCorrect: input.pointsPerCorrect.toFixed(4),
+          pointsPerWrong: input.pointsPerWrong.toFixed(4),
+          pointsPerBlank: input.pointsPerBlank.toFixed(4),
+          voidPolicy: input.voidPolicy,
+          allowNegativeScore: input.allowNegativeScore,
+          status: nextStatus,
+          version: nextVersion,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)));
+
+      await this.auditRepo.record(
+        validUserId,
+        {
+          entityType: 'EXAM',
+          entityId: validExamId,
+          action: 'EXAM_SCORING_UPDATED',
+          beforeJson: {
+            pointsPerCorrect: examRow.pointsPerCorrect,
+            pointsPerWrong: examRow.pointsPerWrong,
+            pointsPerBlank: examRow.pointsPerBlank,
+            voidPolicy: examRow.voidPolicy,
+            allowNegativeScore: examRow.allowNegativeScore,
+          },
+          afterJson: {
+            pointsPerCorrect: input.pointsPerCorrect.toFixed(4),
+            pointsPerWrong: input.pointsPerWrong.toFixed(4),
+            pointsPerBlank: input.pointsPerBlank.toFixed(4),
+            voidPolicy: input.voidPolicy,
+            allowNegativeScore: input.allowNegativeScore,
+          },
+        },
+        tx,
+      );
+
+      const refreshed = await this.assembleDetailFromConn(tx, validUserId, validExamId);
+
+      if (wasEvaluated) {
+        const snap = await this.recordEvaluationSnapshotInTx(
+          tx,
+          validUserId,
+          refreshed,
+          'SCORING_RULE_UPDATED',
+        );
+        return {
+          ...refreshed,
+          lastSnapshot: snap,
+        };
+      }
+
+      return refreshed;
+    });
+  }
+}
