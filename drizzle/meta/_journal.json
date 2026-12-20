@@ -15,6 +15,13 @@
       "when": 1797775874099,
       "tag": "0001_curly_piledriver",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797777977074,
+      "tag": "0002_groovy_odin",
+      "breakpoints": true
     }
   ]
 }

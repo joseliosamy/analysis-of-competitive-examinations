@@ -12,6 +12,9 @@ export const importBatches = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     examId: uuid('exam_id').references(() => exams.id, { onDelete: 'set null' }),
     schemaVersion: text('schema_version').notNull(),
+    promptVersion: text('prompt_version'),
+    inputMethod: text('input_method').notNull().default('DIRECT_PASTE'),
+    fileName: text('file_name'),
     sourceHash: text('source_hash').notNull(),
     importMode: text('import_mode').notNull().default('CREATE_EXAM'),
     status: text('status').notNull().default('PREVIEWED'),
@@ -26,6 +29,10 @@ export const importBatches = pgTable(
     check(
       'import_batches_mode_check',
       sql`${table.importMode} IN ('CREATE_EXAM', 'UPDATE_EXISTING', 'APPEND')`,
+    ),
+    check(
+      'import_batches_input_method_check',
+      sql`${table.inputMethod} IN ('FILE_UPLOAD', 'DIRECT_PASTE')`,
     ),
     check(
       'import_batches_status_check',
