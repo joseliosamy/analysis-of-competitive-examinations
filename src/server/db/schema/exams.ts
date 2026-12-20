@@ -5,6 +5,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   numeric,
   pgTable,
   primaryKey,
@@ -125,5 +126,30 @@ export const examSubjectWeights = pgTable(
   ],
 );
 
+export const examEvaluations = pgTable(
+  'exam_evaluations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    examId: uuid('exam_id')
+      .notNull()
+      .references(() => exams.id, { onDelete: 'cascade' }),
+    engineVersion: text('engine_version').notNull(),
+    examVersion: integer('exam_version').notNull(),
+    triggerReason: text('trigger_reason').notNull().default('MANUAL_EVALUATION'),
+    officialAnswersHash: text('official_answers_hash').notNull(),
+    scoringSnapshotJson: jsonb('scoring_snapshot_json').notNull(),
+    summaryJson: jsonb('summary_json').notNull(),
+    evaluatedAt: timestamp('evaluated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('exam_evaluations_exam_version_check', sql`${table.examVersion} >= 1`),
+    index('exam_evaluations_user_exam_idx').on(table.userId, table.examId, table.evaluatedAt),
+  ],
+);
+
 export type ExamRecord = typeof exams.$inferSelect;
 export type NewExamRecord = typeof exams.$inferInsert;
+export type ExamEvaluationRecord = typeof examEvaluations.$inferSelect;
