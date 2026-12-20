@@ -1,7 +1,7 @@
 # Simulador de Nota de Corte, Classificação e Cenários de Convocação
 
-> **Status do Item de Backlog:** **Evolução Futura Pós-MVP (Fora do Escopo do Plano Mestre v3.0 e do Marco 9)**
-> **Regra de Escopo:** Nenhuma tela, endpoint, cálculo estatístico, tabela ou base fictícia de notas de corte foi implementada no MVP. Este documento consolida a visão funcional, requisitos de dados, riscos e diretrizes arquiteturais para futura concepção como módulo independente.
+> **Status do Item de Backlog:** **Implementado no Marco 9.1 (`feat/cutoff-simulator`)** — ver [CUTOFF_SIMULATOR_IMPLEMENTATION.md](file:///c:/Users/SnyX/Documents/dev/analysis-of-competitive-examinations/docs/architecture/CUTOFF_SIMULATOR_IMPLEMENTATION.md) e [ADR-012](file:///c:/Users/SnyX/Documents/dev/analysis-of-competitive-examinations/docs/architecture/decisions/ADR-012-historical-contests-and-cutoff-simulator.md).
+> *(Nota histórica: este documento foi redigido no Marco 9 antes da abertura do Marco 9.1 e é preservado como registro de concepção do produto.)*
 
 ---
 
