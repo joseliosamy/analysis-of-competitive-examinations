@@ -69,17 +69,17 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── architecture/         # Marco 2 — Arquitetura, modelo de dados, ADRs e roadmap
 │   └── ux/                   # Marco 2 — UX/UI, telas, Design System e acessibilidade
 ├── src/
-│   ├── app/                  # App Router (paginas, layout, /dashboard, /taxonomy, /imports, /exams, robots.ts, api/health, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*)
-│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/, imports/, exams/, dashboard/)
+│   ├── app/                  # App Router (paginas, layout, /dashboard, /taxonomy, /imports, /exams, /history, robots.ts, api/health, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*, api/history/*)
+│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/, imports/, exams/, dashboard/, history/)
 │   ├── lib/                  # Utilitarios puros (cn, formatadores, Result, auth-client)
-│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/)
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/)
 │   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/)
 │   └── styles/               # Design Tokens CSS
 ├── tests/
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql, 0001_curly_piledriver.sql, 0002_groovy_odin.sql, 0003_married_husk.sql)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0004_productive_ser_duncan.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento
