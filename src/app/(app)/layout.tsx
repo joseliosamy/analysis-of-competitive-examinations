@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BarChart3, FolderTree, Settings, ShieldCheck } from 'lucide-react';
+import { BarChart3, FolderTree, Settings, ShieldCheck, Upload } from 'lucide-react';
 import { LogoutButton } from '@/components/auth/logout-button';
 import { requireUser } from '@/server/auth/session';
 
@@ -51,6 +51,13 @@ export default async function ProtectedAppLayout({ children }: { children: React
                 Taxonomia
               </Link>
               <Link
+                href="/imports"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                Importar
+              </Link>
+              <Link
                 href="/settings"
                 className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
@@ -92,6 +99,13 @@ export default async function ProtectedAppLayout({ children }: { children: React
           >
             <FolderTree className="h-3.5 w-3.5" aria-hidden="true" />
             Taxonomia
+          </Link>
+          <Link
+            href="/imports"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            Importar
           </Link>
           <Link
             href="/settings"

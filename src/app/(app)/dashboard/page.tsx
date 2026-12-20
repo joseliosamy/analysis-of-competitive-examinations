@@ -1,6 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { CheckCircle2, Database, FolderTree, Lock, Settings, ShieldCheck } from 'lucide-react';
+import {
+  CheckCircle2,
+  Database,
+  FolderTree,
+  Lock,
+  Settings,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { requireUser } from '@/server/auth/session';
@@ -29,8 +37,15 @@ export default async function ProtectedDashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/taxonomy"
+            href="/imports"
             className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--brand-primary)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-primary-hover)]"
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            Importar Prova (JSON)
+          </Link>
+          <Link
+            href="/taxonomy"
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)]"
           >
             <FolderTree className="h-4 w-4" aria-hidden="true" />
             Gerenciar Taxonomia
@@ -109,16 +124,20 @@ export default async function ProtectedDashboardPage() {
           </div>
         </CardHeader>
         <CardContent className="text-sm leading-relaxed text-[var(--text-secondary)]">
-          O banco relacional, a autenticação Better Auth, o isolamento multi-tenant e a{' '}
+          O banco relacional, a autenticação Better Auth, o isolamento multi-tenant, a{' '}
           <strong className="text-[var(--text-primary)]">
             Taxonomia Hierárquica de Profundidade Variável
           </strong>{' '}
+          e o{' '}
+          <strong className="text-[var(--text-primary)]">
+            Importador JSON com Prompt Mestre (v1.0)
+          </strong>{' '}
           estão operacionais. A partir do{' '}
           <strong className="text-[var(--text-primary)]">
-            Marco 6 — JSON, Prompt Mestre e Importação
+            Marco 7 — Motor de Análise e Estatísticas
           </strong>
-          , o fluxo de ingestão de provas, motor de avaliação e dashboard analítico serão integrados
-          sobre esta estrutura.
+          , o cálculo oficial de desempenho, pontuação por regras de banca e indicadores analíticos
+          serão integrados sobre as provas importadas.
         </CardContent>
       </Card>
     </div>
