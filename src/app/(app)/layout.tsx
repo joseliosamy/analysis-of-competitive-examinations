@@ -1,6 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BarChart3, ClipboardCheck, FolderTree, Settings, ShieldCheck, Upload } from 'lucide-react';
+import {
+  BarChart3,
+  ClipboardCheck,
+  FolderTree,
+  History,
+  Settings,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import { LogoutButton } from '@/components/auth/logout-button';
 import { requireUser } from '@/server/auth/session';
 
@@ -36,37 +44,44 @@ export default async function ProtectedAppLayout({ children }: { children: React
               </span>
             </Link>
 
-            <nav aria-label="Navegação principal" className="hidden items-center gap-1 lg:flex">
+            <nav aria-label="Navegação principal" className="hidden items-center gap-0.5 lg:flex">
               <Link
                 href="/dashboard"
-                className="rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+                className="rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 Dashboard
               </Link>
               <Link
                 href="/exams"
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
                 Provas
               </Link>
               <Link
+                href="/history"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <History className="h-3.5 w-3.5" aria-hidden="true" />
+                Histórico
+              </Link>
+              <Link
                 href="/taxonomy"
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 <FolderTree className="h-3.5 w-3.5" aria-hidden="true" />
                 Taxonomia
               </Link>
               <Link
                 href="/imports"
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                 Importar
               </Link>
               <Link
                 href="/settings"
-                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 <Settings className="h-3.5 w-3.5" aria-hidden="true" />
                 Conta
@@ -75,12 +90,12 @@ export default async function ProtectedAppLayout({ children }: { children: React
           </div>
 
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-            <div className="hidden items-center gap-1.5 text-right lg:flex">
+            <div className="hidden items-center gap-1.5 text-right xl:flex">
               <ShieldCheck
                 className="h-4 w-4 shrink-0 text-[var(--status-correct-fg)]"
                 aria-hidden="true"
               />
-              <div className="max-w-[190px]">
+              <div className="max-w-[160px]">
                 <p className="truncate text-xs leading-tight font-medium text-[var(--text-primary)]">
                   {user.name}
                 </p>
@@ -109,6 +124,13 @@ export default async function ProtectedAppLayout({ children }: { children: React
           >
             <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
             Provas
+          </Link>
+          <Link
+            href="/history"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <History className="h-3.5 w-3.5" aria-hidden="true" />
+            Histórico
           </Link>
           <Link
             href="/taxonomy"

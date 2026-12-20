@@ -14,6 +14,7 @@ const buttonVariants = cva(
           'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]',
         ghost:
           'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]',
+        danger: 'bg-[var(--status-incorrect-fg)] text-white hover:opacity-90',
       },
       size: {
         sm: 'h-8 px-3 text-xs',

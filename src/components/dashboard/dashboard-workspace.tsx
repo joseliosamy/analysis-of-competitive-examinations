@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Filter,
   FolderTree,
+  History,
   RefreshCw,
   RotateCcw,
   Upload,
@@ -145,6 +146,13 @@ export function DashboardWorkspace({ userName, initialData }: DashboardWorkspace
           >
             <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
             Provas
+          </Link>
+          <Link
+            href="/history"
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-medium whitespace-nowrap text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)]"
+          >
+            <History className="h-4 w-4" aria-hidden="true" />
+            Histórico e Evolução
           </Link>
           <Link
             href="/taxonomy"
