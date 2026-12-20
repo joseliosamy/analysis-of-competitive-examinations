@@ -19,7 +19,7 @@ Plataforma web de **diagnóstico de aprendizagem para provas e simulados de conc
 | Interface & Design System | React + Tailwind CSS + shadcn/ui (Radix UI) + `lucide-react` |
 | Banco de Dados | Neon PostgreSQL (16+) |
 | ORM & Migrations | Drizzle ORM + `drizzle-kit` (`@neondatabase/serverless`) |
-| Autenticação (Marco 4) | Better Auth (adapter Drizzle/PostgreSQL) |
+| Autenticação | Better Auth (adapter Drizzle/PostgreSQL, scrypt, cookies HttpOnly) |
 | Validação & Contratos | Zod |
 | Testes | Vitest (unitário/integração) + Playwright (E2E/visual) |
 | Qualidade | ESLint (flat config) + Prettier + `tsc --noEmit` |
@@ -78,7 +78,7 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-└── drizzle/                  # Migrations SQL versionadas (a partir do Marco 4)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getAuthSecret,
   getEnvDiagnostics,
   parsePublicEnv,
   parseServerEnv,
@@ -18,15 +19,22 @@ describe('server/env', () => {
     );
   });
 
-  it('aceita variaveis opcionais ausentes no ambiente inicial', () => {
+  it('reporta pglite_local em development quando DATABASE_URL nao esta definida', () => {
     const diagnostics = getEnvDiagnostics({ NODE_ENV: 'development' });
     expect(diagnostics).toEqual({
       nodeEnv: 'development',
       appUrl: 'http://localhost:3000',
       databaseConfigured: false,
       databaseUnpooledConfigured: false,
+      databaseDriver: 'pglite_local',
       authSecretConfigured: false,
     });
+  });
+
+  it('exige BETTER_AUTH_SECRET em producao sem fallback local', () => {
+    expect(() => getAuthSecret({ NODE_ENV: 'production' })).toThrow(
+      /BETTER_AUTH_SECRET nao configurada em producao/,
+    );
   });
 
   it('valida formato de DATABASE_URL e comprimento minimo de BETTER_AUTH_SECRET', () => {

@@ -20,7 +20,8 @@ test.describe('Fundacao Tecnica — Smoke Tests', () => {
       }),
     ).toBeVisible();
 
-    await expect(page.getByRole('link', { name: /Verificar status do sistema/i })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Criar conta gratuita/i })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Já tenho conta/i })).toBeVisible();
 
     const hasHorizontalOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,

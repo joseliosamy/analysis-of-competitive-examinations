@@ -3,6 +3,7 @@ import { GET } from '@/app/api/health/route';
 
 describe('GET /api/health', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL;
+  const originalNodeEnv = process.env.NODE_ENV;
 
   afterEach(() => {
     if (originalDatabaseUrl === undefined) {
@@ -10,10 +11,13 @@ describe('GET /api/health', () => {
     } else {
       process.env.DATABASE_URL = originalDatabaseUrl;
     }
+    (process.env as Record<string, string | undefined>).NODE_ENV = originalNodeEnv;
   });
 
-  it('retorna status ok, headers de privacidade/no-store e nao vaza segredos quando DB nao esta configurado', async () => {
+  it('retorna status ok, headers de privacidade/no-store e driver de banco sem vazar segredos', async () => {
     delete process.env.DATABASE_URL;
+    process.env.PGLITE_DATA_DIR = 'memory://';
+    (process.env as Record<string, string | undefined>).NODE_ENV = 'test';
 
     const response = await GET();
     expect(response.status).toBe(200);
@@ -24,13 +28,14 @@ describe('GET /api/health', () => {
       status: string;
       checks: {
         app: string;
-        database: { configured: boolean; status: string };
+        database: { configured: boolean; driver: string; status: string };
       };
     };
 
     expect(body.status).toBe('ok');
     expect(body.checks.app).toBe('ok');
     expect(body.checks.database.configured).toBe(false);
-    expect(body.checks.database.status).toBe('not_configured');
+    expect(body.checks.database.driver).toBe('pglite_local');
+    expect(body.checks.database.status).toBe('connected');
   });
 });

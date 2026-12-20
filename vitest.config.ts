@@ -13,6 +13,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     globals: false,
+    testTimeout: 15_000,
+    hookTimeout: 15_000,
     include: ['tests/unit/**/*.test.{ts,tsx}', 'tests/integration/**/*.test.{ts,tsx}'],
     exclude: ['tests/e2e/**', 'node_modules/**', '.next/**'],
     coverage: {
