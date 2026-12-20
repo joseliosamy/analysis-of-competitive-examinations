@@ -69,10 +69,10 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── architecture/         # Marco 2 — Arquitetura, modelo de dados, ADRs e roadmap
 │   └── ux/                   # Marco 2 — UX/UI, telas, Design System e acessibilidade
 ├── src/
-│   ├── app/                  # App Router (paginas, layout, /taxonomy, /imports, /exams, robots.ts, api/health, api/taxonomy/*, api/imports/*, api/exams/*)
-│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/, imports/, exams/)
+│   ├── app/                  # App Router (paginas, layout, /dashboard, /taxonomy, /imports, /exams, robots.ts, api/health, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*)
+│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/, imports/, exams/, dashboard/)
 │   ├── lib/                  # Utilitarios puros (cn, formatadores, Result, auth-client)
-│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/)
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/)
 │   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/)
 │   └── styles/               # Design Tokens CSS
 ├── tests/
