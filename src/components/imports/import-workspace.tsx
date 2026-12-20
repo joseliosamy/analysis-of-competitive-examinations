@@ -1,9 +1,11 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardCheck,
   ClipboardPaste,
   FileJson,
   History,
@@ -428,8 +430,8 @@ export function ImportWorkspace({
             <p className="text-sm text-[var(--text-secondary)]">
               A prova{' '}
               <strong className="text-[var(--text-primary)]">{commitResult.examName}</strong> foi
-              persistida de forma atômica no banco de dados e está pronta para o motor de avaliação
-              no Marco 7.
+              persistida de forma atômica no banco de dados. Você já pode registrar suas respostas e
+              calcular o desempenho oficial.
             </p>
 
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -464,7 +466,14 @@ export function ImportWorkspace({
             </p>
 
             <div className="flex flex-wrap gap-2">
-              <Button type="button" onClick={() => setCommitResult(null)}>
+              <Link
+                href={`/exams/${commitResult.examId}`}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--brand-primary)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-primary-hover)]"
+              >
+                <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+                Abrir Prova e Registrar Respostas
+              </Link>
+              <Button type="button" variant="outline" onClick={() => setCommitResult(null)}>
                 Nova Importação
               </Button>
               <Button

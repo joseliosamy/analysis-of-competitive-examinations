@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import {
   CheckCircle2,
+  ClipboardCheck,
   Database,
   FolderTree,
   Lock,
@@ -37,8 +38,15 @@ export default async function ProtectedDashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/imports"
+            href="/exams"
             className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--brand-primary)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-primary-hover)]"
+          >
+            <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+            Provas e Avaliações
+          </Link>
+          <Link
+            href="/imports"
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)]"
           >
             <Upload className="h-4 w-4" aria-hidden="true" />
             Importar Prova (JSON)
@@ -127,17 +135,19 @@ export default async function ProtectedDashboardPage() {
           O banco relacional, a autenticação Better Auth, o isolamento multi-tenant, a{' '}
           <strong className="text-[var(--text-primary)]">
             Taxonomia Hierárquica de Profundidade Variável
-          </strong>{' '}
-          e o{' '}
+          </strong>
+          , o{' '}
           <strong className="text-[var(--text-primary)]">
             Importador JSON com Prompt Mestre (v1.0)
           </strong>{' '}
-          estão operacionais. A partir do{' '}
+          e o{' '}
           <strong className="text-[var(--text-primary)]">
-            Marco 7 — Motor de Análise e Estatísticas
-          </strong>
-          , o cálculo oficial de desempenho, pontuação por regras de banca e indicadores analíticos
-          serão integrados sobre as provas importadas.
+            Motor de Avaliação Determinístico (v1.0.0)
+          </strong>{' '}
+          estão operacionais. A partir do{' '}
+          <strong className="text-[var(--text-primary)]">Marco 8 — Dashboard e Analytics</strong>,
+          os painéis analíticos globais e indicadores consolidados serão construídos sobre estes
+          resultados.
         </CardContent>
       </Card>
     </div>

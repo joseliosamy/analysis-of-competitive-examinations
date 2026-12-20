@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BarChart3, FolderTree, Settings, ShieldCheck, Upload } from 'lucide-react';
+import { BarChart3, ClipboardCheck, FolderTree, Settings, ShieldCheck, Upload } from 'lucide-react';
 import { LogoutButton } from '@/components/auth/logout-button';
 import { requireUser } from '@/server/auth/session';
 
@@ -23,7 +23,7 @@ export default async function ProtectedAppLayout({ children }: { children: React
           <div className="flex min-w-0 items-center gap-4">
             <Link
               href="/dashboard"
-              className="flex min-w-0 items-center gap-2.5 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+              className="flex shrink-0 items-center gap-2.5 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
             >
               <div
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--brand-primary)] text-white"
@@ -31,17 +31,24 @@ export default async function ProtectedAppLayout({ children }: { children: React
               >
                 <BarChart3 className="h-5 w-5" />
               </div>
-              <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+              <span className="text-sm font-semibold whitespace-nowrap text-[var(--text-primary)]">
                 Análise de Concursos
               </span>
             </Link>
 
-            <nav aria-label="Navegação principal" className="hidden items-center gap-1 sm:flex">
+            <nav aria-label="Navegação principal" className="hidden items-center gap-1 lg:flex">
               <Link
                 href="/dashboard"
                 className="rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 Área Privada
+              </Link>
+              <Link
+                href="/exams"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Provas
               </Link>
               <Link
                 href="/taxonomy"
@@ -69,12 +76,15 @@ export default async function ProtectedAppLayout({ children }: { children: React
 
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <div className="hidden items-center gap-1.5 text-right lg:flex">
-              <ShieldCheck className="h-4 w-4 text-[var(--status-correct-fg)]" aria-hidden="true" />
-              <div>
-                <p className="text-xs leading-tight font-medium text-[var(--text-primary)]">
+              <ShieldCheck
+                className="h-4 w-4 shrink-0 text-[var(--status-correct-fg)]"
+                aria-hidden="true"
+              />
+              <div className="max-w-[190px]">
+                <p className="truncate text-xs leading-tight font-medium text-[var(--text-primary)]">
                   {user.name}
                 </p>
-                <p className="text-[11px] leading-tight text-[var(--text-secondary)]">
+                <p className="truncate text-[11px] leading-tight text-[var(--text-secondary)]">
                   {user.email}
                 </p>
               </div>
@@ -85,13 +95,20 @@ export default async function ProtectedAppLayout({ children }: { children: React
 
         <nav
           aria-label="Navegação móvel"
-          className="flex items-center gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-4 py-1.5 sm:hidden"
+          className="flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-4 py-1.5 sm:px-6 lg:hidden"
         >
           <Link
             href="/dashboard"
-            className="rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            className="rounded-[var(--radius-sm)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
           >
             Área Privada
+          </Link>
+          <Link
+            href="/exams"
+            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            Provas
           </Link>
           <Link
             href="/taxonomy"
