@@ -41,7 +41,7 @@ export default async function ProtectedAppLayout({ children }: { children: React
                 href="/dashboard"
                 className="rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
-                Área Privada
+                Dashboard
               </Link>
               <Link
                 href="/exams"
@@ -101,7 +101,7 @@ export default async function ProtectedAppLayout({ children }: { children: React
             href="/dashboard"
             className="rounded-[var(--radius-sm)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
           >
-            Área Privada
+            Dashboard
           </Link>
           <Link
             href="/exams"
