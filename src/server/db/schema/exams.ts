@@ -58,6 +58,8 @@ export const exams = pgTable(
     name: text('name').notNull(),
     contestName: text('contest_name'),
     board: text('board'),
+    institution: text('institution'),
+    examYear: integer('exam_year'),
     takenAt: date('taken_at').notNull(),
     description: text('description'),
     expectedQuestionCount: integer('expected_question_count'),
@@ -76,6 +78,7 @@ export const exams = pgTable(
     allowNegativeScore: boolean('allow_negative_score').notNull().default(true),
     status: text('status').notNull().default('DRAFT'),
     version: integer('version').notNull().default(1),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -83,6 +86,10 @@ export const exams = pgTable(
     check(
       'exams_expected_count_check',
       sql`${table.expectedQuestionCount} IS NULL OR ${table.expectedQuestionCount} > 0`,
+    ),
+    check(
+      'exams_exam_year_check',
+      sql`${table.examYear} IS NULL OR (${table.examYear} >= 1980 AND ${table.examYear} <= 2100)`,
     ),
     check(
       'exams_origin_type_check',
@@ -102,6 +109,7 @@ export const exams = pgTable(
       sql`${table.status} IN ('DRAFT', 'INCOMPLETE', 'ANALYZED', 'CORRECTED')`,
     ),
     index('exams_user_taken_at_idx').on(table.userId, table.takenAt),
+    index('exams_user_archived_taken_idx').on(table.userId, table.archivedAt, table.takenAt),
     index('exams_user_board_contest_idx').on(table.userId, table.board, table.contestName),
   ],
 );
@@ -142,6 +150,7 @@ export const examEvaluations = pgTable(
     officialAnswersHash: text('official_answers_hash').notNull(),
     scoringSnapshotJson: jsonb('scoring_snapshot_json').notNull(),
     summaryJson: jsonb('summary_json').notNull(),
+    detailsSnapshotJson: jsonb('details_snapshot_json'),
     evaluatedAt: timestamp('evaluated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

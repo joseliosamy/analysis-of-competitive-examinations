@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import {
   ASSESSMENT_ENGINE_VERSION,
   type AssessmentSummary,
@@ -167,7 +167,7 @@ export class AnalyticsService {
       this.db
         .select()
         .from(exams)
-        .where(eq(exams.userId, validUserId))
+        .where(and(eq(exams.userId, validUserId), isNull(exams.archivedAt)))
         .orderBy(desc(exams.takenAt), desc(exams.createdAt)),
       new TaxonomyService(this.db).getTaxonomyTree(validUserId, { includeInactive: true }),
     ]);

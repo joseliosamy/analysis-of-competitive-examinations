@@ -841,6 +841,8 @@ export class ImportService {
             name: validPayload.exam.title,
             contestName: validPayload.exam.contest ?? null,
             board: validPayload.exam.board ?? null,
+            institution: validPayload.exam.institution ?? null,
+            examYear: validPayload.exam.year ?? null,
             takenAt: deriveTakenAtDate(validPayload.exam),
             description: buildExamDescription(validPayload),
             expectedQuestionCount:

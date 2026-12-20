@@ -38,3 +38,15 @@ export const updateExamScoringSchema = z
   .strict();
 
 export type UpdateExamScoringInput = z.infer<typeof updateExamScoringSchema>;
+
+export const updateQuestionOfficialKeySchema = z
+  .object({
+    isVoid: z.boolean(),
+    officialAnswer: z.string().trim().min(1).max(16).nullable().optional(),
+    voidCustomPoints: z.number().finite().min(0).max(1000).nullable().optional(),
+    reason: z.string().trim().min(1).max(500).optional(),
+    expectedVersion: z.number().int().min(1).optional(),
+  })
+  .strict();
+
+export type UpdateQuestionOfficialKeyInput = z.infer<typeof updateQuestionOfficialKeySchema>;

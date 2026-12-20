@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { AuditRepository } from '@/server/audit/repository';
 import { type AppDatabase, withTransaction } from '@/server/db';
 import {
@@ -34,6 +34,8 @@ import {
   saveQuestionAnswerSchema,
   type UpdateExamScoringInput,
   updateExamScoringSchema,
+  type UpdateQuestionOfficialKeyInput,
+  updateQuestionOfficialKeySchema,
 } from './schemas';
 
 export interface ExamScoringDto {
@@ -65,6 +67,7 @@ export interface ExamQuestionAssessmentItemDto {
   questionType: QuestionType;
   statement: string | null;
   complementaryContent: string | null;
+  comment: string | null;
   options: QuestionOptionItem[];
   answerState: UserAnswerState;
   selectedAnswer: string | null;
@@ -98,12 +101,37 @@ export interface EvaluationSnapshotMetaDto {
   evaluatedAt: string;
 }
 
+export interface EvaluationSnapshotQuestionItemDto {
+  questionId: string;
+  questionNumber: number;
+  answerState: UserAnswerState;
+  selectedAnswer: string | null;
+  officialAnswer: string | null;
+  isVoid: boolean;
+  voidCustomPoints: number | null;
+  weight: number;
+  outcome: QuestionOutcome;
+  awardedPoints: number;
+  maxPoints: number;
+  classification: {
+    subjectId: string;
+    topicNodeId: string | null;
+    fullPathAtEvaluation: string;
+  } | null;
+}
+
+export interface EvaluationSnapshotDetailsDto {
+  questions: EvaluationSnapshotQuestionItemDto[];
+}
+
 export interface ExamAssessmentDetailDto {
   exam: {
     id: string;
     name: string;
     contestName: string | null;
     board: string | null;
+    institution: string | null;
+    examYear: number | null;
     takenAt: string;
     description: string | null;
     expectedQuestionCount: number | null;
@@ -111,6 +139,7 @@ export interface ExamAssessmentDetailDto {
     evaluationMode: string;
     status: string;
     version: number;
+    archivedAt: string | null;
     scoring: ExamScoringDto;
   };
   engineVersion: string;
@@ -193,7 +222,7 @@ export class AssessmentService {
     const examRows = await this.db
       .select()
       .from(exams)
-      .where(eq(exams.userId, validUserId))
+      .where(and(eq(exams.userId, validUserId), isNull(exams.archivedAt)))
       .orderBy(desc(exams.takenAt), desc(exams.createdAt));
 
     if (examRows.length === 0) {
@@ -435,6 +464,7 @@ export class AssessmentService {
         statement: q.statement,
         complementaryContent:
           typeof addInfo.complementaryContent === 'string' ? addInfo.complementaryContent : null,
+        comment: typeof addInfo.comment === 'string' ? addInfo.comment : null,
         options: opts,
         answerState: q.answerState as UserAnswerState,
         selectedAnswer: q.selectedAnswer,
@@ -469,6 +499,8 @@ export class AssessmentService {
         name: examRow.name,
         contestName: examRow.contestName,
         board: examRow.board,
+        institution: examRow.institution,
+        examYear: examRow.examYear,
         takenAt: examRow.takenAt,
         description: examRow.description,
         expectedQuestionCount: examRow.expectedQuestionCount,
@@ -476,6 +508,7 @@ export class AssessmentService {
         evaluationMode: examRow.evaluationMode,
         status: examRow.status,
         version: examRow.version,
+        archivedAt: examRow.archivedAt ? examRow.archivedAt.toISOString() : null,
         scoring: {
           pointsPerCorrect: Number(examRow.pointsPerCorrect),
           pointsPerWrong: Number(examRow.pointsPerWrong),
@@ -514,6 +547,29 @@ export class AssessmentService {
     detail: ExamAssessmentDetailDto,
     triggerReason: string,
   ): Promise<EvaluationSnapshotMetaDto> {
+    const detailsSnapshot: EvaluationSnapshotDetailsDto = {
+      questions: detail.questions.map((q) => ({
+        questionId: q.id,
+        questionNumber: q.questionNumber,
+        answerState: q.answerState,
+        selectedAnswer: q.selectedAnswer,
+        officialAnswer: q.officialAnswer,
+        isVoid: q.isVoid,
+        voidCustomPoints: q.voidCustomPoints,
+        weight: q.weight,
+        outcome: q.evaluation.outcome,
+        awardedPoints: q.evaluation.awardedPoints,
+        maxPoints: q.evaluation.maxPoints,
+        classification: q.classification
+          ? {
+              subjectId: q.classification.subjectId,
+              topicNodeId: q.classification.topicNodeId,
+              fullPathAtEvaluation: q.classification.fullPath,
+            }
+          : null,
+      })),
+    };
+
     const [inserted] = await tx
       .insert(examEvaluations)
       .values({
@@ -525,6 +581,7 @@ export class AssessmentService {
         officialAnswersHash: detail.officialAnswersHash,
         scoringSnapshotJson: detail.exam.scoring,
         summaryJson: detail.summary,
+        detailsSnapshotJson: detailsSnapshot,
       })
       .returning();
 
@@ -883,6 +940,162 @@ export class AssessmentService {
           validUserId,
           refreshed,
           'SCORING_RULE_UPDATED',
+        );
+        return {
+          ...refreshed,
+          lastSnapshot: snap,
+        };
+      }
+
+      return refreshed;
+    });
+  }
+
+  /**
+   * Correcao controlada de gabarito oficial ou anulacao posterior de questao (BR-020 / Marco 9 §15.2).
+   * Preserva integralmente os snapshots historicos anteriores em `exam_evaluations` (imutaveis)
+   * e adiciona um novo snapshot rastreavel + registro em `audit_events` quando a prova ja foi avaliada.
+   */
+  async updateQuestionOfficialKey(
+    userId: string,
+    examId: string,
+    questionId: string,
+    rawInput: UpdateQuestionOfficialKeyInput,
+  ): Promise<ExamAssessmentDetailDto> {
+    const validUserId = assertValidUuid(userId, 'userId');
+    const validExamId = assertValidUuid(examId, 'examId');
+    const validQuestionId = assertValidUuid(questionId, 'questionId');
+
+    const parsed = updateQuestionOfficialKeySchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new AssessmentError(
+        'VALIDATION_ERROR',
+        422,
+        parsed.error.issues[0]?.message ?? 'Dados de gabarito oficial ou anulação inválidos.',
+      );
+    }
+    const input = parsed.data;
+
+    return withTransaction(this.db, async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${validUserId}))`);
+
+      const [examRow] = await tx
+        .select()
+        .from(exams)
+        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
+        .limit(1);
+
+      if (!examRow) {
+        throw new AssessmentError('NOT_FOUND', 404, 'Prova não encontrada.');
+      }
+
+      const [qRow] = await tx
+        .select()
+        .from(examQuestions)
+        .where(
+          and(
+            eq(examQuestions.id, validQuestionId),
+            eq(examQuestions.examId, validExamId),
+            eq(examQuestions.userId, validUserId),
+          ),
+        )
+        .limit(1);
+
+      if (!qRow) {
+        throw new AssessmentError('NOT_FOUND', 404, 'Questão não encontrada nesta prova.');
+      }
+
+      if (input.expectedVersion !== undefined && input.expectedVersion !== qRow.version) {
+        throw new AssessmentError(
+          'VERSION_CONFLICT',
+          409,
+          'Esta questão foi atualizada por outra requisição. Recarregue antes de salvar.',
+          { currentVersion: qRow.version, expectedVersion: input.expectedVersion },
+        );
+      }
+
+      const options = extractOptionsForQuestion(qRow.questionType, qRow.optionsJson);
+      const validKeys = new Set(options.map((o) => o.key.trim().toUpperCase()));
+
+      let normalizedOfficial: string | null = null;
+      if (!input.isVoid && input.officialAnswer != null && input.officialAnswer.trim().length > 0) {
+        normalizedOfficial = normalizeQuestionAnswer(
+          input.officialAnswer,
+          qRow.questionType as QuestionType,
+        );
+        if (!normalizedOfficial || (validKeys.size > 0 && !validKeys.has(normalizedOfficial))) {
+          throw new AssessmentError(
+            'INVALID_OFFICIAL_OPTION',
+            422,
+            `O gabarito oficial "${input.officialAnswer}" não pertence às opções válidas desta questão (${Array.from(validKeys).join(', ')}).`,
+          );
+        }
+      }
+
+      const nextVoidCustomPoints =
+        input.isVoid && input.voidCustomPoints != null ? input.voidCustomPoints.toFixed(4) : null;
+
+      await tx
+        .update(examQuestions)
+        .set({
+          isVoid: input.isVoid,
+          officialAnswer: input.isVoid ? null : normalizedOfficial,
+          voidCustomPoints: nextVoidCustomPoints,
+          needsReview: !input.isVoid && normalizedOfficial === null,
+          reviewReason: !input.isVoid && normalizedOfficial === null ? 'Gabarito ausente' : null,
+          dataSource: 'MANUAL_EDIT',
+          version: qRow.version + 1,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(examQuestions.id, validQuestionId), eq(examQuestions.userId, validUserId)));
+
+      const wasEvaluated = examRow.status === 'ANALYZED' || examRow.status === 'CORRECTED';
+      const nextExamVersion = examRow.version + 1;
+      const nextExamStatus = wasEvaluated ? 'CORRECTED' : examRow.status;
+
+      await tx
+        .update(exams)
+        .set({
+          status: nextExamStatus,
+          version: nextExamVersion,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)));
+
+      const actionName =
+        input.isVoid !== qRow.isVoid ? 'QUESTION_VOID_UPDATED' : 'QUESTION_OFFICIAL_KEY_UPDATED';
+
+      await this.auditRepo.record(
+        validUserId,
+        {
+          entityType: 'QUESTION',
+          entityId: validQuestionId,
+          action: actionName,
+          reason: input.reason ?? null,
+          beforeJson: {
+            isVoid: qRow.isVoid,
+            officialAnswer: qRow.officialAnswer,
+            voidCustomPoints: qRow.voidCustomPoints,
+            version: qRow.version,
+          },
+          afterJson: {
+            isVoid: input.isVoid,
+            officialAnswer: input.isVoid ? null : normalizedOfficial,
+            voidCustomPoints: nextVoidCustomPoints,
+            version: qRow.version + 1,
+          },
+        },
+        tx,
+      );
+
+      const refreshed = await this.assembleDetailFromConn(tx, validUserId, validExamId);
+
+      if (wasEvaluated) {
+        const snap = await this.recordEvaluationSnapshotInTx(
+          tx,
+          validUserId,
+          refreshed,
+          actionName,
         );
         return {
           ...refreshed,

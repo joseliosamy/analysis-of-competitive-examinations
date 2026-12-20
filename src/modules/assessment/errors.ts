@@ -2,6 +2,7 @@ export type AssessmentErrorCode =
   | 'NOT_FOUND'
   | 'VALIDATION_ERROR'
   | 'INVALID_ANSWER_OPTION'
+  | 'INVALID_OFFICIAL_OPTION'
   | 'VERSION_CONFLICT'
   | 'RATE_LIMITED'
   | 'INTERNAL_ERROR';
