@@ -4,3 +4,4 @@ export * from './exams';
 export * from './imports';
 export * from './questions';
 export * from './audit';
+export * from './cutoff-simulator';

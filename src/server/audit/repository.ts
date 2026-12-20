@@ -5,7 +5,8 @@ import { type AuditEventRecord, auditEvents } from '@/server/db/schema';
 import { assertValidUuid } from '@/server/repositories/base';
 
 export interface RecordAuditEventInput {
-  entityType: 'USER' | 'EXAM' | 'QUESTION' | 'SUBJECT' | 'TOPIC_NODE' | 'IMPORT_BATCH';
+  entityType:
+    'USER' | 'EXAM' | 'QUESTION' | 'SUBJECT' | 'TOPIC_NODE' | 'IMPORT_BATCH' | 'HISTORICAL_CONTEST';
   entityId: string;
   action: string;
   beforeJson?: Record<string, unknown> | null;
