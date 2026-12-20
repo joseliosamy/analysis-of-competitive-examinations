@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BarChart3, Settings, ShieldCheck } from 'lucide-react';
+import { BarChart3, FolderTree, Settings, ShieldCheck } from 'lucide-react';
 import { LogoutButton } from '@/components/auth/logout-button';
 import { requireUser } from '@/server/auth/session';
 
@@ -44,6 +44,13 @@ export default async function ProtectedAppLayout({ children }: { children: React
                 Área Privada
               </Link>
               <Link
+                href="/taxonomy"
+                className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <FolderTree className="h-3.5 w-3.5" aria-hidden="true" />
+                Taxonomia
+              </Link>
+              <Link
                 href="/settings"
                 className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-sm font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
               >
@@ -65,15 +72,35 @@ export default async function ProtectedAppLayout({ children }: { children: React
                 </p>
               </div>
             </div>
-            <Link
-              href="/settings"
-              className="inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-[var(--border-strong)] px-2.5 text-xs font-medium text-[var(--text-primary)] sm:hidden"
-            >
-              Conta
-            </Link>
             <LogoutButton />
           </div>
         </div>
+
+        <nav
+          aria-label="Navegação móvel"
+          className="flex items-center gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-4 py-1.5 sm:hidden"
+        >
+          <Link
+            href="/dashboard"
+            className="rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            Área Privada
+          </Link>
+          <Link
+            href="/taxonomy"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <FolderTree className="h-3.5 w-3.5" aria-hidden="true" />
+            Taxonomia
+          </Link>
+          <Link
+            href="/settings"
+            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            Conta
+          </Link>
+        </nav>
       </header>
 
       <main id="main-content" className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">

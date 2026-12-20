@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { CheckCircle2, Database, Lock, Settings, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Database, FolderTree, Lock, Settings, ShieldCheck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { requireUser } from '@/server/auth/session';
@@ -27,13 +27,22 @@ export default async function ProtectedDashboardPage() {
           </p>
         </div>
 
-        <Link
-          href="/settings"
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)]"
-        >
-          <Settings className="h-4 w-4" aria-hidden="true" />
-          Gerenciar conta e sessões
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/taxonomy"
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--brand-primary)] px-4 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-primary-hover)]"
+          >
+            <FolderTree className="h-4 w-4" aria-hidden="true" />
+            Gerenciar Taxonomia
+          </Link>
+          <Link
+            href="/settings"
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)]"
+          >
+            <Settings className="h-4 w-4" aria-hidden="true" />
+            Conta e sessões
+          </Link>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -100,11 +109,16 @@ export default async function ProtectedDashboardPage() {
           </div>
         </CardHeader>
         <CardContent className="text-sm leading-relaxed text-[var(--text-secondary)]">
-          O banco relacional (15 tabelas e migrations versionadas), a autenticação Better Auth e o
-          isolamento por usuário estão operacionais. A partir do{' '}
-          <strong className="text-[var(--text-primary)]">Marco 5 — Taxonomia Hierárquica</strong>,
-          os módulos funcionais de matérias, assuntos, importação JSON, motor de avaliação e
-          dashboard analítico serão habilitados sobre esta base.
+          O banco relacional, a autenticação Better Auth, o isolamento multi-tenant e a{' '}
+          <strong className="text-[var(--text-primary)]">
+            Taxonomia Hierárquica de Profundidade Variável
+          </strong>{' '}
+          estão operacionais. A partir do{' '}
+          <strong className="text-[var(--text-primary)]">
+            Marco 6 — JSON, Prompt Mestre e Importação
+          </strong>
+          , o fluxo de ingestão de provas, motor de avaliação e dashboard analítico serão integrados
+          sobre esta estrutura.
         </CardContent>
       </Card>
     </div>
