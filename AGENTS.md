@@ -69,16 +69,17 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── architecture/         # Marco 2 — Arquitetura, modelo de dados, ADRs e roadmap
 │   └── ux/                   # Marco 2 — UX/UI, telas, Design System e acessibilidade
 ├── src/
-│   ├── app/                  # App Router (paginas, layout, robots.ts, api/health)
-│   ├── components/ui/        # Primitivos do Design System
-│   ├── lib/                  # Utilitarios puros (cn, formatadores, Result)
-│   ├── server/               # Codigo server-only (env.ts, db/)
+│   ├── app/                  # App Router (paginas, layout, /taxonomy, robots.ts, api/health, api/taxonomy/*)
+│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/)
+│   ├── lib/                  # Utilitarios puros (cn, formatadores, Result, auth-client)
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/)
+│   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/)
 │   └── styles/               # Design Tokens CSS
 ├── tests/
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql, 0001_curly_piledriver.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento
