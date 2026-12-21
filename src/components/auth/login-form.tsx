@@ -11,7 +11,7 @@ import { authClient } from '@/lib/auth-client';
 
 function getSafeCallbackUrl(raw: string | null): string {
   if (!raw || !raw.startsWith('/') || raw.startsWith('//')) {
-    return '/dashboard';
+    return '/provas';
   }
   return raw;
 }

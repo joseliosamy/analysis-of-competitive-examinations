@@ -1,0 +1,1065 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  AlertCircle,
+  Ban,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  CircleDashed,
+  HelpCircle,
+  Loader2,
+  MoreVertical,
+  Pencil,
+  SlidersHorizontal,
+  Target,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import { DistributionDonutChart } from '@/components/dashboard/distribution-donut-chart';
+import { formatIsoDatePtBr } from '@/components/history/history-formatters';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import {
+  formatAnswerLabel,
+  formatPctHuman,
+  formatScoreHuman,
+  formatScoringRuleHuman,
+  formatVoidPolicyHuman,
+  normalizeSubjectDisplayName,
+} from '@/lib/human-formatters';
+import type { QuestionOutcome, VoidPolicy } from '@/modules/assessment/engine';
+import type { SubjectPerformanceNode, TopicPerformanceNode } from '@/modules/assessment/rollup';
+import type {
+  ExamAssessmentDetailDto,
+  ExamQuestionAssessmentItemDto,
+} from '@/modules/assessment/service';
+
+interface ResultadoProvaWorkspaceProps {
+  initialDetail: ExamAssessmentDetailDto;
+  initialTab?: 'geral' | 'materias' | 'questoes';
+}
+
+type ResultTab = 'geral' | 'materias' | 'questoes';
+type QuestionFilter = 'ALL' | QuestionOutcome;
+type SubjectSort = 'lowest' | 'highest' | 'most';
+
+const OUTCOME_BADGE: Record<
+  QuestionOutcome,
+  { label: string; variant: 'correct' | 'incorrect' | 'blank' | 'void' | 'pending' }
+> = {
+  CORRECT: { label: 'Acerto', variant: 'correct' },
+  INCORRECT: { label: 'Erro', variant: 'incorrect' },
+  BLANK: { label: 'Em branco', variant: 'blank' },
+  VOID: { label: 'Anulada', variant: 'void' },
+  PENDING: { label: 'Pendente', variant: 'pending' },
+};
+
+function OutcomeIcon({ outcome }: { outcome: QuestionOutcome }) {
+  switch (outcome) {
+    case 'CORRECT':
+      return <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'INCORRECT':
+      return <XCircle className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'BLANK':
+      return <CircleDashed className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'VOID':
+      return <Ban className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'PENDING':
+      return <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />;
+  }
+}
+
+function getSubjectNameFromPath(fullPath: string | null | undefined): string {
+  if (!fullPath) return 'Sem matéria definida';
+  const firstSegment = fullPath.split(' > ')[0] ?? fullPath;
+  return normalizeSubjectDisplayName(firstSegment);
+}
+
+function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: number }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const nonEmptyChildren = node.children.filter((c) => c.summary.totalQuestions > 0);
+  const hasChildren = nonEmptyChildren.length > 0;
+  const pct = node.summary.overallAccuracyPct ?? 0;
+
+  return (
+    <div className="border-t border-[var(--border-subtle)] first:border-t-0">
+      <div
+        className="flex flex-col gap-2 py-2.5 pr-3 sm:flex-row sm:items-center sm:justify-between"
+        style={{ paddingLeft: `${Math.min(depth * 16 + 12, 64)}px` }}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          {hasChildren ? (
+            <button
+              type="button"
+              onClick={() => setExpanded((p) => !p)}
+              aria-expanded={expanded}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]"
+            >
+              {expanded ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+            </button>
+          ) : (
+            <span className="inline-block w-6 shrink-0" />
+          )}
+          <span className="truncate text-sm text-[var(--text-primary)]">{node.name}</span>
+        </div>
+
+        <div className="flex items-center gap-4 pl-7 sm:pl-0">
+          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+            {node.summary.correctCount} acertos · {node.summary.incorrectCount} erros ·{' '}
+            {node.summary.blankCount} em branco
+          </span>
+          <div className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-[var(--bg-surface-subtle)] sm:block">
+            <div
+              className="h-full rounded-full bg-[var(--brand-primary)]"
+              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+            />
+          </div>
+          <span className="w-12 text-right text-xs font-semibold text-[var(--text-primary)] tabular-nums">
+            {formatPctHuman(node.summary.overallAccuracyPct)}
+          </span>
+        </div>
+      </div>
+
+      {hasChildren && expanded ? (
+        <div>
+          {nonEmptyChildren.map((child) => (
+            <TopicBranchRow key={child.id} node={child} depth={depth + 1} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function SubjectAccordionCard({ subject }: { subject: SubjectPerformanceNode }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const nonEmptyNodes = subject.topics.filter((n) => n.summary.totalQuestions > 0);
+  const hasChildren = nonEmptyNodes.length > 0;
+  const pct = subject.summary.overallAccuracyPct ?? 0;
+
+  return (
+    <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <button
+        type="button"
+        onClick={() => hasChildren && setExpanded((p) => !p)}
+        aria-expanded={hasChildren ? expanded : undefined}
+        className="flex w-full flex-col gap-2 p-4 text-left sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {hasChildren ? (
+            expanded ? (
+              <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+            ) : (
+              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+            )
+          ) : (
+            <span className="inline-block w-4 shrink-0" />
+          )}
+          <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+            {normalizeSubjectDisplayName(subject.name)}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-4 pl-6 sm:pl-0">
+          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+            {subject.summary.correctCount} acertos · {subject.summary.incorrectCount} erros ·{' '}
+            {subject.summary.blankCount} em branco
+          </span>
+          <div className="hidden h-2 w-24 overflow-hidden rounded-full bg-[var(--bg-surface-subtle)] sm:block">
+            <div
+              className="h-full rounded-full bg-[var(--brand-primary)]"
+              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+            />
+          </div>
+          <span className="w-12 text-right text-sm font-semibold text-[var(--text-primary)] tabular-nums">
+            {formatPctHuman(subject.summary.overallAccuracyPct)}
+          </span>
+        </div>
+      </button>
+
+      {hasChildren && expanded ? (
+        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/40">
+          {nonEmptyNodes.map((node) => (
+            <TopicBranchRow key={node.id} node={node} depth={1} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function ResultadoProvaWorkspace({
+  initialDetail,
+  initialTab = 'geral',
+}: ResultadoProvaWorkspaceProps) {
+  const router = useRouter();
+  const [detail, setDetail] = React.useState<ExamAssessmentDetailDto>(initialDetail);
+  const [activeTab, setActiveTab] = React.useState<ResultTab>(initialTab);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+
+  const [subjectSort, setSubjectSort] = React.useState<SubjectSort>('lowest');
+  const [questionFilter, setQuestionFilter] = React.useState<QuestionFilter>('ALL');
+  const [subjectFilter, setSubjectFilter] = React.useState<string>('ALL');
+  const [savingQuestionId, setSavingQuestionId] = React.useState<string | null>(null);
+  const [actionError, setActionError] = React.useState<string | null>(null);
+
+  const [editModalOpen, setEditModalOpen] = React.useState(false);
+  const [editName, setEditName] = React.useState(initialDetail.exam.name);
+  const [editContest, setEditContest] = React.useState(initialDetail.exam.contestName ?? '');
+  const [editBoard, setEditBoard] = React.useState(initialDetail.exam.board ?? '');
+  const [editDate, setEditDate] = React.useState(initialDetail.exam.takenAt);
+  const [isSavingMeta, setIsSavingMeta] = React.useState(false);
+
+  const [scoringModalOpen, setScoringModalOpen] = React.useState(false);
+  const [ptsCorrect, setPtsCorrect] = React.useState(
+    String(initialDetail.exam.scoring.pointsPerCorrect),
+  );
+  const [ptsWrong, setPtsWrong] = React.useState(String(initialDetail.exam.scoring.pointsPerWrong));
+  const [ptsBlank, setPtsBlank] = React.useState(String(initialDetail.exam.scoring.pointsPerBlank));
+  const [voidPolicy, setVoidPolicy] = React.useState<VoidPolicy>(
+    initialDetail.exam.scoring.voidPolicy,
+  );
+  const [isSavingScoring, setIsSavingScoring] = React.useState(false);
+
+  const [deleteModalOpen, setDeleteModalOpen] = React.useState(false);
+  const [isDeleting, setIsDeleting] = React.useState(false);
+
+  React.useEffect(() => {
+    function handleOutside() {
+      setMenuOpen(false);
+    }
+    if (menuOpen) {
+      document.addEventListener('click', handleOutside);
+      return () => document.removeEventListener('click', handleOutside);
+    }
+    return undefined;
+  }, [menuOpen]);
+
+  const { exam, summary, questions, taxonomyRollup } = detail;
+
+  const nonEmptySubjects = React.useMemo(
+    () => taxonomyRollup.subjects.filter((s) => s.summary.totalQuestions > 0),
+    [taxonomyRollup.subjects],
+  );
+
+  const sortedSubjects = React.useMemo(() => {
+    return [...nonEmptySubjects].sort((a, b) => {
+      if (subjectSort === 'highest') {
+        return (b.summary.overallAccuracyPct ?? -1) - (a.summary.overallAccuracyPct ?? -1);
+      }
+      if (subjectSort === 'most') {
+        return b.summary.totalQuestions - a.summary.totalQuestions;
+      }
+      return (a.summary.overallAccuracyPct ?? 999) - (b.summary.overallAccuracyPct ?? 999);
+    });
+  }, [nonEmptySubjects, subjectSort]);
+
+  const subjectsWithPct = React.useMemo(
+    () => nonEmptySubjects.filter((s) => s.summary.overallAccuracyPct !== null),
+    [nonEmptySubjects],
+  );
+  const bestSubjects = React.useMemo(
+    () =>
+      [...subjectsWithPct]
+        .sort((a, b) => (b.summary.overallAccuracyPct ?? 0) - (a.summary.overallAccuracyPct ?? 0))
+        .slice(0, 3),
+    [subjectsWithPct],
+  );
+  const attentionSubjects = React.useMemo(
+    () =>
+      [...subjectsWithPct]
+        .sort((a, b) => (a.summary.overallAccuracyPct ?? 0) - (b.summary.overallAccuracyPct ?? 0))
+        .slice(0, 3),
+    [subjectsWithPct],
+  );
+
+  const questionSubjects = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const q of questions) {
+      const label = getSubjectNameFromPath(q.classification?.fullPath);
+      map.set(label, label);
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [questions]);
+
+  const filteredQuestions = React.useMemo(() => {
+    return questions.filter((q) => {
+      if (questionFilter !== 'ALL' && q.evaluation.outcome !== questionFilter) return false;
+      if (
+        subjectFilter !== 'ALL' &&
+        getSubjectNameFromPath(q.classification?.fullPath) !== subjectFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [questions, questionFilter, subjectFilter]);
+
+  async function handleAnswerChange(
+    question: ExamQuestionAssessmentItemDto,
+    answerState: 'ANSWERED' | 'BLANK' | 'MISSING',
+    selectedAnswer: string | null,
+  ) {
+    setActionError(null);
+    setSavingQuestionId(question.id);
+    try {
+      const res = await fetch(`/api/exams/${exam.id}/questions/${question.id}/answer`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answerState,
+          selectedAnswer,
+          expectedVersion: question.version,
+        }),
+      });
+      const payload = (await res.json()) as {
+        ok: boolean;
+        data?: { detail: ExamAssessmentDetailDto };
+        error?: { message: string };
+      };
+      if (!res.ok || !payload.ok || !payload.data) {
+        setActionError(payload.error?.message ?? 'Não foi possível salvar a resposta.');
+        return;
+      }
+      setDetail(payload.data.detail);
+    } catch {
+      setActionError('Erro de comunicação ao atualizar a resposta.');
+    } finally {
+      setSavingQuestionId(null);
+    }
+  }
+
+  async function handleSaveMeta(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editName.trim()) return;
+    setIsSavingMeta(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/history/${exam.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editName.trim(),
+          contestName: editContest.trim() || null,
+          board: editBoard.trim() || null,
+          takenAt: editDate,
+        }),
+      });
+      if (!res.ok) {
+        setActionError('Não foi possível atualizar as informações da prova.');
+        return;
+      }
+      setDetail((prev) => ({
+        ...prev,
+        exam: {
+          ...prev.exam,
+          name: editName.trim(),
+          contestName: editContest.trim() || null,
+          board: editBoard.trim() || null,
+          takenAt: editDate,
+        },
+      }));
+      setEditModalOpen(false);
+    } catch {
+      setActionError('Erro ao salvar alterações.');
+    } finally {
+      setIsSavingMeta(false);
+    }
+  }
+
+  async function handleSaveScoring(e: React.FormEvent) {
+    e.preventDefault();
+    setIsSavingScoring(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/exams/${exam.id}/scoring`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pointsPerCorrect: Number(ptsCorrect),
+          pointsPerWrong: Number(ptsWrong),
+          pointsPerBlank: Number(ptsBlank),
+          voidPolicy,
+          allowNegativeScore: exam.scoring.allowNegativeScore,
+        }),
+      });
+      const payload = (await res.json()) as {
+        ok: boolean;
+        data?: { detail: ExamAssessmentDetailDto };
+        error?: { message: string };
+      };
+      if (!res.ok || !payload.ok || !payload.data) {
+        setActionError(payload.error?.message ?? 'Não foi possível atualizar as regras.');
+        return;
+      }
+      setDetail(payload.data.detail);
+      setScoringModalOpen(false);
+    } catch {
+      setActionError('Erro ao salvar regras de pontuação.');
+    } finally {
+      setIsSavingScoring(false);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    setIsDeleting(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/history/${exam.id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmationText: exam.name }),
+      });
+      if (!res.ok) {
+        setActionError('Não foi possível excluir a prova.');
+        return;
+      }
+      router.push('/provas');
+      router.refresh();
+    } catch {
+      setActionError('Erro ao excluir a prova.');
+    } finally {
+      setIsDeleting(false);
+    }
+  }
+
+  const subtitleParts = [
+    exam.contestName,
+    exam.board,
+    formatIsoDatePtBr(exam.takenAt),
+    formatScoringRuleHuman(exam.scoring),
+  ].filter(Boolean);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <nav aria-label="Navegação estrutural" className="text-xs text-[var(--text-secondary)]">
+            <Link href="/provas" className="hover:text-[var(--text-primary)] hover:underline">
+              Minhas Provas
+            </Link>{' '}
+            / <span className="text-[var(--text-primary)]">{exam.name}</span>
+          </nav>
+          <h1 className="mt-1 truncate text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            {exam.name}
+          </h1>
+          <p className="mt-1 text-xs text-[var(--text-secondary)] sm:text-sm">
+            {subtitleParts.join(' · ')}
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <Link
+            href={`/notas-de-corte?examId=${exam.id}`}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)]"
+          >
+            <Target className="h-3.5 w-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+            Comparar com notas de corte
+          </Link>
+
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Mais opções da prova"
+              aria-expanded={menuOpen}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setMenuOpen((p) => !p);
+              }}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <MoreVertical className="h-4 w-4" aria-hidden="true" />
+            </button>
+
+            {menuOpen ? (
+              <div
+                role="menu"
+                onClick={(ev) => ev.stopPropagation()}
+                className="absolute right-0 z-20 mt-1 w-52 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-lg"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setEditModalOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-sm text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  Editar informações
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setScoringModalOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-sm text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  Regras de pontuação
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setDeleteModalOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-sm text-[var(--status-incorrect-fg)] hover:bg-[var(--bg-surface-subtle)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Excluir prova
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {actionError ? (
+        <Alert variant="error" role="alert" className="flex items-start gap-2">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{actionError}</span>
+        </Alert>
+      ) : null}
+
+      <div
+        role="tablist"
+        aria-label="Seções do resultado da prova"
+        className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)]"
+      >
+        {[
+          { id: 'geral' as const, label: 'Resultado Geral' },
+          { id: 'materias' as const, label: 'Por Matéria e Assunto' },
+          { id: 'questoes' as const, label: `Gabarito e Questões (${summary.totalQuestions})` },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`border-b-2 px-3.5 py-2.5 text-sm font-medium whitespace-nowrap transition-colors ${
+              activeTab === tab.id
+                ? 'border-[var(--brand-primary)] text-[var(--brand-primary)]'
+                : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'geral' ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">Aproveitamento</p>
+              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
+                {formatPctHuman(summary.overallAccuracyPct)}
+              </p>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                {summary.validQuestions} questões válidas
+              </p>
+            </div>
+
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">Pontuação Final</p>
+              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
+                {formatScoreHuman(summary.netScore)}
+              </p>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                de {formatScoreHuman(summary.maxPossibleScore)} pontos possíveis
+              </p>
+            </div>
+
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">Acertos e Erros</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums">
+                <span className="text-[var(--status-correct-fg)]">{summary.correctCount}</span>
+                <span className="mx-1.5 text-base font-normal text-[var(--text-muted)]">/</span>
+                <span className="text-[var(--status-incorrect-fg)]">{summary.incorrectCount}</span>
+              </p>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                Precisão nas respondidas: {formatPctHuman(summary.answeredPrecisionPct)}
+              </p>
+            </div>
+
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">
+                Em branco e Anuladas
+              </p>
+              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
+                {summary.blankCount}
+                <span className="mx-1.5 text-base font-normal text-[var(--text-muted)]">·</span>
+                <span className="text-[var(--brand-primary)]">{summary.voidCount}</span>
+              </p>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                {summary.pendingCount > 0
+                  ? `${summary.pendingCount} pendente(s) · Total: ${summary.totalQuestions}`
+                  : `${formatVoidPolicyHuman(exam.scoring.voidPolicy)} · Total: ${summary.totalQuestions}`}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <DistributionDonutChart
+              totalQuestions={summary.totalQuestions}
+              correctCount={summary.correctCount}
+              incorrectCount={summary.incorrectCount}
+              blankCount={summary.blankCount}
+              voidCount={summary.voidCount}
+              pendingCount={summary.pendingCount}
+              overallAccuracyPct={summary.overallAccuracyPct}
+            />
+
+            <Card>
+              <CardHeader className="flex-row items-center justify-between">
+                <CardTitle className="text-base">Destaques por matéria</CardTitle>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('materias')}
+                  className="text-xs font-medium text-[var(--brand-primary)] hover:underline"
+                >
+                  Ver todas
+                </button>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                {subjectsWithPct.length === 0 ? (
+                  <p className="text-sm text-[var(--text-secondary)]">
+                    Ainda não há dados por matéria suficientes para exibir destaques.
+                  </p>
+                ) : (
+                  <>
+                    <div>
+                      <p className="mb-2 text-xs font-semibold tracking-wide text-[var(--status-correct-fg)] uppercase">
+                        Melhores matérias
+                      </p>
+                      <ul className="space-y-2">
+                        {bestSubjects.map((s) => (
+                          <li
+                            key={`best-${s.id}`}
+                            className="flex items-center justify-between gap-2 text-sm"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('materias')}
+                              className="truncate text-left text-[var(--text-primary)] hover:text-[var(--brand-primary)]"
+                            >
+                              {normalizeSubjectDisplayName(s.name)}
+                            </button>
+                            <span className="shrink-0 font-semibold text-[var(--status-correct-fg)] tabular-nums">
+                              {formatPctHuman(s.summary.overallAccuracyPct)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="border-t border-[var(--border-subtle)] pt-4">
+                      <p className="mb-2 text-xs font-semibold tracking-wide text-[var(--status-incorrect-fg)] uppercase">
+                        Matérias que precisam de atenção
+                      </p>
+                      <ul className="space-y-2">
+                        {attentionSubjects.map((s) => (
+                          <li
+                            key={`att-${s.id}`}
+                            className="flex items-center justify-between gap-2 text-sm"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('materias')}
+                              className="truncate text-left text-[var(--text-primary)] hover:text-[var(--brand-primary)]"
+                            >
+                              {normalizeSubjectDisplayName(s.name)}
+                            </button>
+                            <span className="shrink-0 font-semibold text-[var(--status-incorrect-fg)] tabular-nums">
+                              {formatPctHuman(s.summary.overallAccuracyPct)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      ) : null}
+
+      {activeTab === 'materias' ? (
+        <div className="space-y-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-[var(--text-secondary)]">
+              Clique em uma matéria para expandir assuntos e subassuntos.
+            </p>
+            <select
+              aria-label="Ordenar matérias"
+              value={subjectSort}
+              onChange={(e) => setSubjectSort(e.target.value as SubjectSort)}
+              className="h-9 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
+            >
+              <option value="lowest">Menor aproveitamento</option>
+              <option value="highest">Maior aproveitamento</option>
+              <option value="most">Mais questões</option>
+            </select>
+          </div>
+
+          {sortedSubjects.length === 0 ? (
+            <Card>
+              <CardContent className="py-10 text-center text-sm text-[var(--text-secondary)]">
+                Nenhuma questão classificada por matéria nesta prova.
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-2.5">
+              {sortedSubjects.map((subject) => (
+                <SubjectAccordionCard key={subject.id} subject={subject} />
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {activeTab === 'questoes' ? (
+        <div className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'ALL', label: `Todas (${summary.totalQuestions})` },
+                  { id: 'INCORRECT', label: `Erros (${summary.incorrectCount})` },
+                  { id: 'CORRECT', label: `Acertos (${summary.correctCount})` },
+                  { id: 'BLANK', label: `Em branco (${summary.blankCount})` },
+                  { id: 'VOID', label: `Anuladas (${summary.voidCount})` },
+                  ...(summary.pendingCount > 0
+                    ? [{ id: 'PENDING' as const, label: `Pendentes (${summary.pendingCount})` }]
+                    : []),
+                ] as Array<{ id: QuestionFilter; label: string }>
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setQuestionFilter(pill.id)}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    questionFilter === pill.id
+                      ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              aria-label="Filtrar questões por matéria"
+              value={subjectFilter}
+              onChange={(e) => setSubjectFilter(e.target.value)}
+              className="h-9 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs text-[var(--text-primary)]"
+            >
+              <option value="ALL">Todas as matérias</option>
+              {questionSubjects.map((subj) => (
+                <option key={subj} value={subj}>
+                  {subj}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <p className="text-xs text-[var(--text-secondary)]">
+            Qualquer alteração nas suas respostas é salva e recalculada automaticamente.
+          </p>
+
+          <div className="space-y-2">
+            {filteredQuestions.map((q) => {
+              const badge = OUTCOME_BADGE[q.evaluation.outcome];
+              const isSaving = savingQuestionId === q.id;
+              const isBoolean = q.questionType === 'TRUE_FALSE';
+              const options: Array<{ value: string; label: string }> = isBoolean
+                ? [
+                    { value: 'TRUE', label: 'Certo' },
+                    { value: 'FALSE', label: 'Errado' },
+                  ]
+                : q.options.length > 0
+                  ? q.options.map((a) => ({ value: a.key, label: a.key }))
+                  : ['A', 'B', 'C', 'D', 'E'].map((l) => ({ value: l, label: l }));
+
+              return (
+                <div
+                  key={q.id}
+                  className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 sm:p-4"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-[var(--text-primary)] tabular-nums">
+                          Questão {q.questionNumber}
+                        </span>
+                        <Badge variant={badge.variant}>
+                          <OutcomeIcon outcome={q.evaluation.outcome} />
+                          <span className="ml-1">{badge.label}</span>
+                        </Badge>
+                        <span className="text-xs text-[var(--text-secondary)]">
+                          {q.classification?.fullPath
+                            ? normalizeSubjectDisplayName(q.classification.fullPath)
+                            : 'Sem matéria definida'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)] tabular-nums">
+                        <span>
+                          Sua resposta:{' '}
+                          <strong className="text-[var(--text-primary)]">
+                            {q.answerState === 'BLANK'
+                              ? 'Em branco'
+                              : q.answerState === 'MISSING'
+                                ? 'Não informada'
+                                : formatAnswerLabel(q.selectedAnswer, q.questionType)}
+                          </strong>
+                        </span>
+                        <span>
+                          Gabarito:{' '}
+                          <strong className="text-[var(--text-primary)]">
+                            {q.isVoid
+                              ? 'Anulada'
+                              : formatAnswerLabel(q.officialAnswer, q.questionType)}
+                          </strong>
+                        </span>
+                        <span>
+                          Pontos:{' '}
+                          <strong className="text-[var(--text-primary)]">
+                            {formatScoreHuman(q.evaluation.awardedPoints)}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {options.map((opt) => {
+                        const selected =
+                          q.answerState === 'ANSWERED' &&
+                          q.selectedAnswer?.toUpperCase() === opt.value.toUpperCase();
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() => handleAnswerChange(q, 'ANSWERED', opt.value)}
+                            className={`h-8 rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                              selected
+                                ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleAnswerChange(q, 'BLANK', null)}
+                        className={`h-8 rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                          q.answerState === 'BLANK'
+                            ? 'border-[var(--text-secondary)] bg-[var(--text-secondary)] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        Branco
+                      </button>
+                      {isSaving ? (
+                        <Loader2
+                          className="h-4 w-4 animate-spin text-[var(--brand-primary)]"
+                          aria-label="Salvando"
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <Dialog
+        open={editModalOpen}
+        onClose={() => setEditModalOpen(false)}
+        title="Editar informações da prova"
+      >
+        <form onSubmit={handleSaveMeta} className="space-y-4">
+          <div className="space-y-1.5">
+            <label htmlFor="res-edit-name" className="block text-sm font-medium">
+              Nome da prova
+            </label>
+            <Input
+              id="res-edit-name"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              required
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label htmlFor="res-edit-contest" className="block text-sm font-medium">
+                Concurso / Cargo
+              </label>
+              <Input
+                id="res-edit-contest"
+                value={editContest}
+                onChange={(e) => setEditContest(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="res-edit-board" className="block text-sm font-medium">
+                Banca
+              </label>
+              <Input
+                id="res-edit-board"
+                value={editBoard}
+                onChange={(e) => setEditBoard(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="res-edit-date" className="block text-sm font-medium">
+              Data
+            </label>
+            <Input
+              id="res-edit-date"
+              type="date"
+              value={editDate}
+              onChange={(e) => setEditDate(e.target.value)}
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setEditModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={isSavingMeta}>
+              {isSavingMeta ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
+              Salvar
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={scoringModalOpen}
+        onClose={() => setScoringModalOpen(false)}
+        title="Regras de pontuação da prova"
+      >
+        <form onSubmit={handleSaveScoring} className="space-y-4">
+          <div className="grid grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="pts-correct" className="block text-xs font-medium">
+                Acerto
+              </label>
+              <Input
+                id="pts-correct"
+                type="number"
+                step="0.01"
+                value={ptsCorrect}
+                onChange={(e) => setPtsCorrect(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="pts-wrong" className="block text-xs font-medium">
+                Erro
+              </label>
+              <Input
+                id="pts-wrong"
+                type="number"
+                step="0.01"
+                value={ptsWrong}
+                onChange={(e) => setPtsWrong(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="pts-blank" className="block text-xs font-medium">
+                Em branco
+              </label>
+              <Input
+                id="pts-blank"
+                type="number"
+                step="0.01"
+                value={ptsBlank}
+                onChange={(e) => setPtsBlank(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="void-policy" className="block text-xs font-medium">
+              Questões anuladas
+            </label>
+            <select
+              id="void-policy"
+              value={voidPolicy}
+              onChange={(e) => setVoidPolicy(e.target.value as VoidPolicy)}
+              className="h-10 w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm"
+            >
+              <option value="EXCLUDE_FROM_TOTAL">Excluir do cálculo (0 pts)</option>
+              <option value="AWARD_ALL">Contar ponto para todos</option>
+              <option value="CUSTOM_POINTS">Pontuação personalizada por questão</option>
+            </select>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setScoringModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" disabled={isSavingScoring}>
+              {isSavingScoring ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
+              Salvar e recalcular
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={deleteModalOpen}
+        onClose={() => setDeleteModalOpen(false)}
+        title="Excluir prova"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--text-secondary)]">
+            Deseja realmente excluir <strong>{exam.name}</strong>? Esta ação não pode ser desfeita.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setDeleteModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={handleConfirmDelete}
+              disabled={isDeleting}
+            >
+              {isDeleting ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
+              Excluir prova
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}

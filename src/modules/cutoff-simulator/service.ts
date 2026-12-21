@@ -184,6 +184,7 @@ export interface EditionSeriesItemDto {
   contestName: string;
   examYear: number;
   board: string | null;
+  localityName: string;
   observationType: string;
   scoreValue: number | null;
   maxScore: number | null;
@@ -1288,6 +1289,7 @@ export class CutoffSimulatorService {
           contestName: c.name,
           examYear: c.examYear,
           board: c.board,
+          localityName: localityById.get(o.localityId)?.name ?? 'Não informada',
           observationType: o.observationType,
           scoreValue: sv,
           maxScore: ms,

@@ -55,7 +55,7 @@ export function RegisterForm() {
         return;
       }
 
-      router.push('/dashboard');
+      router.push('/provas');
       router.refresh();
     } catch {
       setError('Erro ao criar conta. Tente novamente em instantes.');
