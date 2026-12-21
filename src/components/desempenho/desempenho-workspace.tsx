@@ -4,6 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { ChevronDown, ChevronRight, Filter, Loader2, Plus, RotateCcw } from 'lucide-react';
 import { DistributionDonutChart } from '@/components/dashboard/distribution-donut-chart';
+import { SubjectRadarChart } from './subject-radar-chart';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -192,6 +193,18 @@ export function DesempenhoWorkspace({ initialData }: DesempenhoWorkspaceProps) {
     });
   }, [taxonomyRollup.subjects, subjectSort]);
 
+  const radarSubjects = React.useMemo(
+    () =>
+      sortedSubjects
+        .filter((s) => s.summary.overallAccuracyPct !== null)
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          accuracyPct: s.summary.overallAccuracyPct ?? 0,
+        })),
+    [sortedSubjects],
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -314,39 +327,6 @@ export function DesempenhoWorkspace({ initialData }: DesempenhoWorkspaceProps) {
       ) : (
         <>
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-1">
-              <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                <p className="text-xs font-medium text-[var(--text-secondary)]">
-                  Aproveitamento geral
-                </p>
-                <p className="mt-1 text-3xl font-semibold text-[var(--text-primary)] tabular-nums">
-                  {formatPctHuman(overview.overallAccuracyPct)}
-                </p>
-                <p className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
-                  Precisão nas respondidas: {formatPctHuman(overview.answeredPrecisionPct)}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                  <p className="text-xs font-medium text-[var(--text-secondary)]">
-                    Questões válidas
-                  </p>
-                  <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
-                    {overview.validQuestions.toLocaleString('pt-BR')}
-                  </p>
-                </div>
-                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                  <p className="text-xs font-medium text-[var(--text-secondary)]">
-                    Provas no recorte
-                  </p>
-                  <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
-                    {overview.totalExamsCount}
-                  </p>
-                </div>
-              </div>
-            </div>
-
             <DistributionDonutChart
               totalQuestions={overview.totalQuestions}
               correctCount={overview.correctCount}
@@ -356,6 +336,43 @@ export function DesempenhoWorkspace({ initialData }: DesempenhoWorkspaceProps) {
               pendingCount={overview.pendingCount}
               overallAccuracyPct={overview.overallAccuracyPct}
             />
+
+            {radarSubjects.length >= 3 && radarSubjects.length <= 10 ? (
+              <SubjectRadarChart subjects={radarSubjects} />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-1">
+                <div className="prism-surface rounded-[var(--radius-lg)] p-5">
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">
+                    Aproveitamento geral
+                  </p>
+                  <p className="mt-1 text-3xl font-bold text-[var(--text-primary)] tabular-nums">
+                    {formatPctHuman(overview.overallAccuracyPct)}
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
+                    Precisão nas respondidas: {formatPctHuman(overview.answeredPrecisionPct)}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="prism-surface rounded-[var(--radius-lg)] p-4">
+                    <p className="text-xs font-medium text-[var(--text-secondary)]">
+                      Questões válidas
+                    </p>
+                    <p className="mt-1 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+                      {overview.validQuestions.toLocaleString('pt-BR')}
+                    </p>
+                  </div>
+                  <div className="prism-surface rounded-[var(--radius-lg)] p-4">
+                    <p className="text-xs font-medium text-[var(--text-secondary)]">
+                      Provas no recorte
+                    </p>
+                    <p className="mt-1 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+                      {overview.totalExamsCount}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           <section aria-labelledby="subjects-heading" className="space-y-3">

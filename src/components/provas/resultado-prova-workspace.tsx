@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowUpRight,
   Ban,
   CheckCircle2,
   ChevronDown,
@@ -14,6 +16,7 @@ import {
   Loader2,
   MoreVertical,
   Pencil,
+  ShieldCheck,
   SlidersHorizontal,
   Target,
   Trash2,
@@ -24,7 +27,7 @@ import { formatIsoDatePtBr } from '@/components/history/history-formatters';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import {
@@ -207,6 +210,7 @@ export function ResultadoProvaWorkspace({
   const router = useRouter();
   const [detail, setDetail] = React.useState<ExamAssessmentDetailDto>(initialDetail);
   const [activeTab, setActiveTab] = React.useState<ResultTab>(initialTab);
+  const [heroMetric, setHeroMetric] = React.useState<'score' | 'pct'>('score');
   const [menuOpen, setMenuOpen] = React.useState(false);
 
   const [subjectSort, setSubjectSort] = React.useState<SubjectSort>('lowest');
@@ -538,10 +542,11 @@ export function ResultadoProvaWorkspace({
         </Alert>
       ) : null}
 
+      {/* Pill Tabs (EduMate + Prism) */}
       <div
         role="tablist"
         aria-label="Seções do resultado da prova"
-        className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)]"
+        className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1"
       >
         {[
           { id: 'geral' as const, label: 'Resultado Geral' },
@@ -554,10 +559,10 @@ export function ResultadoProvaWorkspace({
             role="tab"
             aria-selected={activeTab === tab.id}
             onClick={() => setActiveTab(tab.id)}
-            className={`border-b-2 px-3.5 py-2.5 text-sm font-medium whitespace-nowrap transition-colors ${
+            className={`rounded-[var(--radius-pill)] px-4 py-1.5 text-sm font-medium whitespace-nowrap transition-all ${
               activeTab === tab.id
-                ? 'border-[var(--brand-primary)] text-[var(--brand-primary)]'
-                : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                ? 'bg-[var(--brand-primary)] text-white shadow-[0_2px_10px_-2px_var(--accent-prism-glow)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             {tab.label}
@@ -567,139 +572,170 @@ export function ResultadoProvaWorkspace({
 
       {activeTab === 'geral' ? (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <p className="text-xs font-medium text-[var(--text-secondary)]">Aproveitamento</p>
-              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
-                {formatPctHuman(summary.overallAccuracyPct)}
-              </p>
-              <p className="mt-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
-                {summary.validQuestions} questões válidas
-              </p>
-            </div>
+          {/* HERO CARD DE PONTUACAO (Qconcursos + Prism) */}
+          <section className="prism-hero p-5 sm:p-6">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
+              {/* Coluna Esquerda: Destaque Numerico */}
+              <div className="space-y-3 lg:col-span-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
+                    Pontuação
+                  </span>
+                  <div className="inline-flex rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setHeroMetric('score')}
+                      className={`rounded-[var(--radius-pill)] px-2.5 py-1 font-medium transition-colors ${
+                        heroMetric === 'score'
+                          ? 'bg-[var(--brand-primary)] text-white'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      Nota Líquida
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHeroMetric('pct')}
+                      className={`rounded-[var(--radius-pill)] px-2.5 py-1 font-medium transition-colors ${
+                        heroMetric === 'pct'
+                          ? 'bg-[var(--brand-primary)] text-white'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      Aproveitamento %
+                    </button>
+                  </div>
+                </div>
 
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <p className="text-xs font-medium text-[var(--text-secondary)]">Pontuação Final</p>
-              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
-                {formatScoreHuman(summary.netScore)}
-              </p>
-              <p className="mt-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
-                de {formatScoreHuman(summary.maxPossibleScore)} pontos possíveis
-              </p>
-            </div>
+                <div className="flex items-baseline gap-2 tabular-nums">
+                  <span className="text-4xl font-bold tracking-tight text-[var(--text-primary)] sm:text-5xl">
+                    {heroMetric === 'score'
+                      ? formatScoreHuman(summary.netScore)
+                      : formatPctHuman(summary.overallAccuracyPct)}
+                  </span>
+                  <span className="text-sm font-medium text-[var(--text-secondary)]">
+                    {heroMetric === 'score'
+                      ? `/ ${formatScoreHuman(summary.maxPossibleScore)} pts`
+                      : `em ${summary.validQuestions} válidas`}
+                  </span>
+                </div>
 
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <p className="text-xs font-medium text-[var(--text-secondary)]">Acertos e Erros</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">
-                <span className="text-[var(--status-correct-fg)]">{summary.correctCount}</span>
-                <span className="mx-1.5 text-base font-normal text-[var(--text-muted)]">/</span>
-                <span className="text-[var(--status-incorrect-fg)]">{summary.incorrectCount}</span>
-              </p>
-              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                Precisão nas respondidas: {formatPctHuman(summary.answeredPrecisionPct)}
-              </p>
-            </div>
+                <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+                  {heroMetric === 'score'
+                    ? `Aproveitamento: ${formatPctHuman(summary.overallAccuracyPct)} · Precisão nas respondidas: ${formatPctHuman(summary.answeredPrecisionPct)}`
+                    : `Nota líquida: ${formatScoreHuman(summary.netScore)} / ${formatScoreHuman(summary.maxPossibleScore)} pts · ${formatVoidPolicyHuman(exam.scoring.voidPolicy)}`}
+                </p>
+              </div>
 
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <p className="text-xs font-medium text-[var(--text-secondary)]">
-                Em branco e Anuladas
-              </p>
-              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
-                {summary.blankCount}
-                <span className="mx-1.5 text-base font-normal text-[var(--text-muted)]">·</span>
-                <span className="text-[var(--brand-primary)]">{summary.voidCount}</span>
-              </p>
-              <p className="mt-1 text-[11px] text-[var(--text-secondary)] tabular-nums">
-                {summary.pendingCount > 0
-                  ? `${summary.pendingCount} pendente(s) · Total: ${summary.totalQuestions}`
-                  : `${formatVoidPolicyHuman(exam.scoring.voidPolicy)} · Total: ${summary.totalQuestions}`}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <DistributionDonutChart
-              totalQuestions={summary.totalQuestions}
-              correctCount={summary.correctCount}
-              incorrectCount={summary.incorrectCount}
-              blankCount={summary.blankCount}
-              voidCount={summary.voidCount}
-              pendingCount={summary.pendingCount}
-              overallAccuracyPct={summary.overallAccuracyPct}
-            />
-
-            <Card>
-              <CardHeader className="flex-row items-center justify-between">
-                <CardTitle className="text-base">Destaques por matéria</CardTitle>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('materias')}
-                  className="text-xs font-medium text-[var(--brand-primary)] hover:underline"
-                >
-                  Ver todas
-                </button>
-              </CardHeader>
-              <CardContent className="space-y-5">
-                {subjectsWithPct.length === 0 ? (
-                  <p className="text-sm text-[var(--text-secondary)]">
-                    Ainda não há dados por matéria suficientes para exibir destaques.
+              {/* Coluna Direita: 4 Mini-cards flutuantes */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:col-span-7">
+                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5">
+                  <div className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--status-correct-bg)] text-[var(--status-correct-fg)]">
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2.5 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+                    {summary.correctCount}
                   </p>
-                ) : (
-                  <>
-                    <div>
-                      <p className="mb-2 text-xs font-semibold tracking-wide text-[var(--status-correct-fg)] uppercase">
-                        Melhores matérias
-                      </p>
-                      <ul className="space-y-2">
-                        {bestSubjects.map((s) => (
-                          <li
-                            key={`best-${s.id}`}
-                            className="flex items-center justify-between gap-2 text-sm"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('materias')}
-                              className="truncate text-left text-[var(--text-primary)] hover:text-[var(--brand-primary)]"
-                            >
-                              {normalizeSubjectDisplayName(s.name)}
-                            </button>
-                            <span className="shrink-0 font-semibold text-[var(--status-correct-fg)] tabular-nums">
-                              {formatPctHuman(s.summary.overallAccuracyPct)}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                  <p className="text-xs text-[var(--text-secondary)]">Acertos</p>
+                </div>
 
-                    <div className="border-t border-[var(--border-subtle)] pt-4">
-                      <p className="mb-2 text-xs font-semibold tracking-wide text-[var(--status-incorrect-fg)] uppercase">
-                        Matérias que precisam de atenção
-                      </p>
-                      <ul className="space-y-2">
-                        {attentionSubjects.map((s) => (
-                          <li
-                            key={`att-${s.id}`}
-                            className="flex items-center justify-between gap-2 text-sm"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('materias')}
-                              className="truncate text-left text-[var(--text-primary)] hover:text-[var(--brand-primary)]"
-                            >
-                              {normalizeSubjectDisplayName(s.name)}
-                            </button>
-                            <span className="shrink-0 font-semibold text-[var(--status-incorrect-fg)] tabular-nums">
-                              {formatPctHuman(s.summary.overallAccuracyPct)}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  </>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5">
+                  <div className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--status-incorrect-bg)] text-[var(--status-incorrect-fg)]">
+                    <XCircle className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2.5 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+                    {summary.incorrectCount}
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">Erros</p>
+                </div>
+
+                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5">
+                  <div className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--status-blank-bg)] text-[var(--status-blank-fg)]">
+                    <CircleDashed className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2.5 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+                    {summary.blankCount}
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">Em branco</p>
+                </div>
+
+                <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5">
+                  <div className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--status-void-bg)] text-[var(--status-void-fg)]">
+                    <Ban className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <p className="mt-2.5 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+                    {summary.voidCount > 0 ? summary.voidCount : summary.validQuestions}
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {summary.voidCount > 0 ? 'Anuladas' : 'Válidas'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* ANALISE RAPIDA: PONTO FORTE vs PONTO DE MELHORIA (Qconcursos) */}
+          {bestSubjects[0] && attentionSubjects[0] ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('materias')}
+                className="group flex items-start justify-between gap-4 rounded-[var(--radius-lg)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] p-5 text-left transition-all hover:brightness-95"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--status-correct-fg)]">
+                    <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Ponto forte
+                  </div>
+                  <p className="truncate text-base font-semibold text-[var(--text-primary)]">
+                    {normalizeSubjectDisplayName(bestSubjects[0].name)}
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+                    {bestSubjects[0].summary.correctCount}/{bestSubjects[0].summary.validQuestions}{' '}
+                    acertos
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1 text-2xl font-bold text-[var(--status-correct-fg)] tabular-nums">
+                  {formatPctHuman(bestSubjects[0].summary.overallAccuracyPct)}
+                  <ArrowUpRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('materias')}
+                className="group flex items-start justify-between gap-4 rounded-[var(--radius-lg)] border border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] p-5 text-left transition-all hover:brightness-95"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--status-incorrect-fg)]">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Ponto de melhoria
+                  </div>
+                  <p className="truncate text-base font-semibold text-[var(--text-primary)]">
+                    {normalizeSubjectDisplayName(attentionSubjects[0].name)}
+                  </p>
+                  <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+                    {attentionSubjects[0].summary.correctCount}/
+                    {attentionSubjects[0].summary.validQuestions} acertos
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1 text-2xl font-bold text-[var(--status-incorrect-fg)] tabular-nums">
+                  {formatPctHuman(attentionSubjects[0].summary.overallAccuracyPct)}
+                  <ArrowUpRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                </div>
+              </button>
+            </div>
+          ) : null}
+
+          <DistributionDonutChart
+            totalQuestions={summary.totalQuestions}
+            correctCount={summary.correctCount}
+            incorrectCount={summary.incorrectCount}
+            blankCount={summary.blankCount}
+            voidCount={summary.voidCount}
+            pendingCount={summary.pendingCount}
+            overallAccuracyPct={summary.overallAccuracyPct}
+          />
         </div>
       ) : null}
 

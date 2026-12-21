@@ -16,9 +16,28 @@
 
   body {
     min-height: 100dvh;
-    background-color: var(--bg-canvas);
+    background: var(--prism-canvas-bg);
+    background-attachment: fixed;
     color: var(--text-primary);
+    transition:
+      background-color 200ms var(--prism-ease),
+      color 200ms var(--prism-ease);
   }
+}
+
+.prism-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(12px);
+  transition:
+    border-color 180ms var(--prism-ease),
+    background-color 180ms var(--prism-ease);
+}
+
+.prism-hero {
+  background: var(--prism-hero-bg);
+  border: 1px solid var(--prism-hero-border);
+  border-radius: var(--radius-xl);
 }
 
 .tabular-nums {
@@ -46,4 +65,14 @@
   left: 0.75rem;
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

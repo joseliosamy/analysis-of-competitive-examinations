@@ -201,7 +201,7 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
         </div>
       </div>
 
-      {/* Stepper de 3 etapas */}
+      {/* Stepper minimalista em pilulas */}
       <ol className="grid grid-cols-3 gap-2" aria-label="Etapas para adicionar prova">
         {[
           { num: 1, label: '1. Dados e Materiais' },
@@ -213,9 +213,9 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
           return (
             <li
               key={item.num}
-              className={`rounded-[var(--radius-sm)] border px-3 py-2 text-center text-xs font-medium sm:text-sm ${
+              className={`rounded-[var(--radius-pill)] border px-3 py-2 text-center text-xs font-medium transition-all sm:text-sm ${
                 isCurrent
-                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
+                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white shadow-[0_2px_10px_-2px_var(--accent-prism-glow)]'
                   : isDone
                     ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] text-[var(--status-correct-fg)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
@@ -287,7 +287,11 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
                   ].map((mat) => (
                     <div
                       key={mat.title}
-                      className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3"
+                      className={`rounded-[var(--radius-md)] border p-3.5 transition-all ${
+                        hasStructuredContent
+                          ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)]'
+                          : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)]'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[var(--text-primary)]">

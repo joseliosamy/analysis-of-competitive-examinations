@@ -1,15 +1,16 @@
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import type { Metadata } from 'next';
+import { ThemeProvider } from '@/components/theme/theme-provider';
 import './globals.css';
 
 export const metadata: Metadata = {
   title: {
-    default: 'Análise de Provas e Simulados de Concursos',
-    template: '%s | Análise de Concursos',
+    default: 'Concurso Analytics — Análise de Provas e Simulados',
+    template: '%s | Concurso Analytics',
   },
   description:
-    'Plataforma web de diagnóstico de aprendizagem para provas e simulados de concursos públicos com taxonomia hierárquica dinâmica e importação JSON validada.',
+    'Plataforma de diagnóstico de desempenho para provas e simulados de concursos públicos por matéria, assunto e notas de corte históricas.',
 };
 
 export default function RootLayout({
@@ -18,12 +19,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="pt-BR">
+    <html lang="pt-BR" suppressHydrationWarning>
       <body className="min-h-dvh antialiased">
-        <a href="#main-content" className="skip-link">
-          Pular para o conteúdo principal
-        </a>
-        {children}
+        <ThemeProvider>
+          <a href="#main-content" className="skip-link">
+            Pular para o conteúdo principal
+          </a>
+          {children}
+        </ThemeProvider>
       </body>
     </html>
   );

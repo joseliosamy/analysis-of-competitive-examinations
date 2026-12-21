@@ -236,46 +236,46 @@ export function MinhasProvasWorkspace({
         </Card>
       ) : (
         <>
-          {/* Faixa de resumo enxuta (3 indicadores) */}
+          {/* Faixa de resumo enxuta (3 indicadores Prism) */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5">
+            <div className="prism-surface rounded-[var(--radius-lg)] px-5 py-4">
               <p className="text-xs font-medium text-[var(--text-secondary)]">Provas registradas</p>
-              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
+              <p className="mt-1 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
                 {totalExams}
               </p>
             </div>
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5">
+            <div className="prism-surface rounded-[var(--radius-lg)] px-5 py-4">
               <p className="text-xs font-medium text-[var(--text-secondary)]">
                 Aproveitamento médio
               </p>
-              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
+              <p className="mt-1 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
                 {formatPctHuman(avgAccuracy)}
               </p>
             </div>
-            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5">
+            <div className="prism-surface rounded-[var(--radius-lg)] px-5 py-4">
               <p className="text-xs font-medium text-[var(--text-secondary)]">Total de questões</p>
-              <p className="mt-1 text-2xl font-semibold text-[var(--text-primary)] tabular-nums">
+              <p className="mt-1 text-2xl font-bold text-[var(--text-primary)] tabular-nums">
                 {totalQuestions.toLocaleString('pt-BR')}
               </p>
             </div>
           </div>
 
-          {/* Abas apenas quando houver >= 2 provas */}
+          {/* Pill Tabs apenas quando houver >= 2 provas */}
           {totalExams >= 2 ? (
             <div
               role="tablist"
               aria-label="Visualização das provas"
-              className="flex items-center gap-1 border-b border-[var(--border-subtle)]"
+              className="inline-flex items-center gap-1 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'lista'}
                 onClick={() => setActiveTab('lista')}
-                className={`border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+                className={`rounded-[var(--radius-pill)] px-4 py-1.5 text-sm font-medium transition-all ${
                   activeTab === 'lista'
-                    ? 'border-[var(--brand-primary)] text-[var(--brand-primary)]'
-                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--brand-primary)] text-white shadow-[0_2px_10px_-2px_var(--accent-prism-glow)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 Lista de Provas
@@ -285,10 +285,10 @@ export function MinhasProvasWorkspace({
                 role="tab"
                 aria-selected={activeTab === 'evolucao'}
                 onClick={() => setActiveTab('evolucao')}
-                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] px-4 py-1.5 text-sm font-medium transition-all ${
                   activeTab === 'evolucao'
-                    ? 'border-[var(--brand-primary)] text-[var(--brand-primary)]'
-                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--brand-primary)] text-white shadow-[0_2px_10px_-2px_var(--accent-prism-glow)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <TrendingUp className="h-4 w-4" aria-hidden="true" />
@@ -372,7 +372,7 @@ export function MinhasProvasWorkspace({
                     return (
                       <div
                         key={exam.id}
-                        className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 transition-colors hover:border-[var(--border-strong)] sm:p-5"
+                        className="prism-surface rounded-[var(--radius-lg)] p-4 hover:border-[var(--brand-primary)] sm:p-5"
                       >
                         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                           <div className="min-w-0 flex-1 space-y-1.5">
