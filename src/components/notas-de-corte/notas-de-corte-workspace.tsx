@@ -116,14 +116,15 @@ export function NotasDeCorteWorkspace({
       });
       const json = (await res.json()) as {
         ok: boolean;
-        data?: { simulation: SimulationResultDto };
+        data?: { result: SimulationResultDto };
         error?: { message: string };
       };
-      if (!res.ok || !json.ok || !json.data) {
+      if (!res.ok || !json.ok || !json.data?.result) {
         setErrorMessage(json.error?.message ?? 'Não foi possível consultar as notas de corte.');
+        setResult(null);
         return;
       }
-      setResult(json.data.simulation);
+      setResult(json.data.result);
     } catch {
       setErrorMessage('Erro de comunicação ao consultar notas de corte.');
     } finally {
