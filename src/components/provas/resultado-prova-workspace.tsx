@@ -330,14 +330,30 @@ export function ResultadoProvaWorkspace({
       });
       const payload = (await res.json()) as {
         ok: boolean;
-        data?: { detail: ExamAssessmentDetailDto };
+        data?: {
+          question: ExamQuestionAssessmentItemDto;
+          examStatus: string;
+          summary: ExamAssessmentDetailDto['summary'];
+          taxonomyRollup: ExamAssessmentDetailDto['taxonomyRollup'];
+          lastSnapshot: ExamAssessmentDetailDto['lastSnapshot'];
+        };
         error?: { message: string };
       };
-      if (!res.ok || !payload.ok || !payload.data) {
+      if (!res.ok || !payload.ok || !payload.data?.question) {
         setActionError(payload.error?.message ?? 'Não foi possível salvar a resposta.');
         return;
       }
-      setDetail(payload.data.detail);
+      const updated = payload.data;
+      setDetail((prev) => ({
+        ...prev,
+        exam: { ...prev.exam, status: updated.examStatus },
+        summary: updated.summary,
+        taxonomyRollup: updated.taxonomyRollup,
+        lastSnapshot: updated.lastSnapshot,
+        questions: prev.questions.map((item) =>
+          item.id === updated.question.id ? updated.question : item,
+        ),
+      }));
     } catch {
       setActionError('Erro de comunicação ao atualizar a resposta.');
     } finally {
