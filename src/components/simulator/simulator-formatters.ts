@@ -18,6 +18,8 @@ export const OBSERVATION_TYPE_LABELS: Record<ObservationType, string> = {
   LAST_SWORN_IN: 'Último empossado',
   STAGE_REFERENCE: 'Referência de etapa',
   RANKED_COUNT: 'Total de classificados',
+  STATE_SUMMARY_CUTOFF: 'Referência estadual agregada (secundária)',
+  HISTORICAL_REFERENCE_SCORE: 'Referência histórica',
 };
 
 export const SCORE_SCOPE_LABELS: Record<ScoreScope, string> = {

@@ -51,9 +51,14 @@ export const historicalContests = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    externalKey: text('external_key'),
     name: text('name').notNull(),
     institution: text('institution').notNull(),
     institutionAcronym: text('institution_acronym'),
+    boardKey: text('board_key'),
+    institutionKey: text('institution_key'),
+    domainCategory: text('domain_category'),
+    originalStatus: text('original_status'),
     administrativeSphere: text('administrative_sphere').notNull().default('FEDERAL'),
     board: text('board'),
     editalNumber: text('edital_number'),
@@ -111,7 +116,10 @@ export const contestSources = pgTable(
     contestId: uuid('contest_id')
       .notNull()
       .references(() => historicalContests.id, { onDelete: 'cascade' }),
+    externalKey: text('external_key'),
     sourceCategory: text('source_category').notNull(),
+    documentType: text('document_type'),
+    originalPublicationDate: text('original_publication_date'),
     title: text('title').notNull(),
     url: text('url'),
     publisher: text('publisher'),
@@ -149,6 +157,8 @@ export const contestRoles = pgTable(
     contestId: uuid('contest_id')
       .notNull()
       .references(() => historicalContests.id, { onDelete: 'cascade' }),
+    externalKey: text('external_key'),
+    equivalenceGroup: text('equivalence_group'),
     name: text('name').notNull(),
     code: text('code'),
     specialty: text('specialty'),
@@ -172,10 +182,15 @@ export const contestLocalities = pgTable(
     contestId: uuid('contest_id')
       .notNull()
       .references(() => historicalContests.id, { onDelete: 'cascade' }),
+    externalKey: text('external_key'),
     scopeLevel: text('scope_level').notNull().default('ASSIGNMENT_LOCALITY'),
+    originalLocationType: text('original_location_type'),
     name: text('name').notNull(),
     stateCode: text('state_code'),
+    municipality: text('municipality'),
+    ibgeCode: text('ibge_code'),
     regionName: text('region_name'),
+    gerenciaExecutiva: text('gerencia_executiva'),
     administrativeUnit: text('administrative_unit'),
     /** Separado explicitamente da localidade de lotacao/concorrencia (§5.3) */
     applicationCitiesNote: text('application_cities_note'),
@@ -219,15 +234,16 @@ export const contestVacancies = pgTable(
     contestId: uuid('contest_id')
       .notNull()
       .references(() => historicalContests.id, { onDelete: 'cascade' }),
-    roleId: uuid('role_id')
-      .notNull()
-      .references(() => contestRoles.id, { onDelete: 'cascade' }),
+    roleId: uuid('role_id').references(() => contestRoles.id, { onDelete: 'cascade' }),
     localityId: uuid('locality_id')
       .notNull()
       .references(() => contestLocalities.id, { onDelete: 'cascade' }),
     modalityId: uuid('modality_id')
       .notNull()
       .references(() => contestModalities.id, { onDelete: 'cascade' }),
+    externalKey: text('external_key'),
+    vacancyScope: text('vacancy_scope'),
+    additionalAuthorizedVacancies: integer('additional_authorized_vacancies'),
     immediateVacancies: integer('immediate_vacancies'),
     reservedVacancies: integer('reserved_vacancies'),
     reserveListLimit: integer('reserve_list_limit'),
@@ -279,6 +295,9 @@ export const contestCutoffObservations = pgTable(
     modalityId: uuid('modality_id')
       .notNull()
       .references(() => contestModalities.id, { onDelete: 'cascade' }),
+    externalKey: text('external_key'),
+    scoringKey: text('scoring_key'),
+    originalComponent: text('original_component'),
     observationType: text('observation_type').notNull(),
     stageName: text('stage_name').notNull().default('Resultado Final'),
     scoreScope: text('score_scope').notNull().default('OBJECTIVE'),
@@ -309,7 +328,7 @@ export const contestCutoffObservations = pgTable(
   (table) => [
     check(
       'contest_cutoff_obs_type_check',
-      sql`${table.observationType} IN ('MINIMUM_PASSING_SCORE', 'IMMEDIATE_VACANCIES_CUTOFF', 'RESERVE_LIST_CUTOFF', 'LAST_RANKED', 'LAST_SUMMONED', 'LAST_APPOINTED', 'LAST_SWORN_IN', 'STAGE_REFERENCE', 'RANKED_COUNT')`,
+      sql`${table.observationType} IN ('MINIMUM_PASSING_SCORE', 'IMMEDIATE_VACANCIES_CUTOFF', 'RESERVE_LIST_CUTOFF', 'LAST_RANKED', 'LAST_SUMMONED', 'LAST_APPOINTED', 'LAST_SWORN_IN', 'STAGE_REFERENCE', 'RANKED_COUNT', 'STATE_SUMMARY_CUTOFF', 'HISTORICAL_REFERENCE_SCORE')`,
     ),
     check(
       'contest_cutoff_obs_scope_check',
@@ -349,17 +368,19 @@ export const contestSummonsEvents = pgTable(
     contestId: uuid('contest_id')
       .notNull()
       .references(() => historicalContests.id, { onDelete: 'cascade' }),
-    roleId: uuid('role_id')
-      .notNull()
-      .references(() => contestRoles.id, { onDelete: 'cascade' }),
+    roleId: uuid('role_id').references(() => contestRoles.id, { onDelete: 'cascade' }),
     localityId: uuid('locality_id')
       .notNull()
       .references(() => contestLocalities.id, { onDelete: 'cascade' }),
     modalityId: uuid('modality_id')
       .notNull()
       .references(() => contestModalities.id, { onDelete: 'cascade' }),
+    externalKey: text('external_key'),
+    originalEventType: text('original_event_type'),
+    documentRef: text('document_ref'),
     eventType: text('event_type').notNull(),
-    eventDate: date('event_date').notNull(),
+    eventDate: date('event_date'),
+    publishedAt: date('published_at'),
     label: text('label').notNull(),
     reachedRankPosition: integer('reached_rank_position'),
     reachedScore: numeric('reached_score', { precision: 10, scale: 4 }),
@@ -456,6 +477,75 @@ export const contestScoreDistributions = pgTable(
   ],
 );
 
+export const contestScoringRules = pgTable(
+  'contest_scoring_rules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    contestId: uuid('contest_id')
+      .notNull()
+      .references(() => historicalContests.id, { onDelete: 'cascade' }),
+    roleId: uuid('role_id').references(() => contestRoles.id, { onDelete: 'cascade' }),
+    externalKey: text('external_key'),
+    stageName: text('stage_name').notNull(),
+    scoreType: text('score_type').notNull(),
+    maxScore: numeric('max_score', { precision: 10, scale: 4 }),
+    minScore: numeric('min_score', { precision: 10, scale: 4 }),
+    questionCount: integer('question_count'),
+    formula: text('formula'),
+    weightsJson: jsonb('weights_json'),
+    wrongAnswerHandling: text('wrong_answer_handling'),
+    blankAnswerHandling: text('blank_answer_handling'),
+    comparabilityClass: text('comparability_class'),
+    sourceId: uuid('source_id').references(() => contestSources.id, { onDelete: 'set null' }),
+    importBatchId: uuid('import_batch_id').references(() => historicalImportBatches.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('contest_scoring_rules_lookup_idx').on(table.userId, table.contestId, table.externalKey),
+  ],
+);
+
+/**
+ * Tabela de staging/pendencias/classificacoes agregadas para preservar 100% da rastreabilidade
+ * sem descartar registros silenciosamente nem poluir as tabelas oficiais do simulador (§8.11).
+ */
+export const historicalStagingRecords = pgTable(
+  'historical_staging_records',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    importBatchId: uuid('import_batch_id').references(() => historicalImportBatches.id, {
+      onDelete: 'set null',
+    }),
+    recordKind: text('record_kind').notNull(),
+    externalKey: text('external_key'),
+    status: text('status').notNull().default('PENDING_REVIEW'),
+    reason: text('reason'),
+    rawPayloadJson: jsonb('raw_payload_json').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'historical_staging_kind_check',
+      sql`${table.recordKind} IN ('AGGREGATE_CLASSIFICATION', 'PENDING_ITEM', 'INCONSISTENCY', 'DUPLICATE', 'CONFLICT', 'REJECTED')`,
+    ),
+    check(
+      'historical_staging_status_check',
+      sql`${table.status} IN ('PENDING_REVIEW', 'RESOLVED', 'IGNORED', 'WAITING_OFFICIAL_SOURCE')`,
+    ),
+    index('historical_staging_user_kind_idx').on(table.userId, table.recordKind, table.status),
+  ],
+);
+
 export type HistoricalContestRecord = typeof historicalContests.$inferSelect;
 export type ContestCutoffObservationRecord = typeof contestCutoffObservations.$inferSelect;
 export type ContestSummonsEventRecord = typeof contestSummonsEvents.$inferSelect;
+export type ContestScoringRuleRecord = typeof contestScoringRules.$inferSelect;
+export type HistoricalStagingRecord = typeof historicalStagingRecords.$inferSelect;

@@ -138,6 +138,8 @@ const OBSERVATION_OBJECTIVE_LABEL: Record<ObservationType, string> = {
   LAST_SWORN_IN: 'nota do último candidato empossado',
   STAGE_REFERENCE: 'nota de referência da etapa',
   RANKED_COUNT: 'contagem de candidatos classificados',
+  STATE_SUMMARY_CUTOFF: 'nota de referência estadual agregada (fonte secundária)',
+  HISTORICAL_REFERENCE_SCORE: 'pontuação de referência histórica',
 };
 
 export function compareUserScoreWithObservation(params: {
@@ -322,7 +324,7 @@ export function estimateRankRangeFromDistribution(
 export interface SummonsEventForScenario {
   id: string;
   eventType: SummonsEventType;
-  eventDate: string;
+  eventDate: string | null;
   label: string;
   reachedRankPosition: number | null;
   reachedScore: number | null;
@@ -370,7 +372,12 @@ export function analyzeSummonsScenario(params: {
     'Convocação, nomeação e posse são etapas distintas e não devem ser tratadas como equivalentes.',
   ];
 
-  const orderedEvents = [...params.events].sort((a, b) => a.eventDate.localeCompare(b.eventDate));
+  const orderedEvents = [...params.events].sort((a, b) => {
+    if (!a.eventDate && !b.eventDate) return 0;
+    if (!a.eventDate) return 1;
+    if (!b.eventDate) return -1;
+    return a.eventDate.localeCompare(b.eventDate);
+  });
 
   const summonsRanks = orderedEvents
     .filter((e) => e.eventType === 'SUMMONS' && e.reachedRankPosition !== null)

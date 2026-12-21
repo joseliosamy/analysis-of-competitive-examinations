@@ -21,7 +21,8 @@
     "test:e2e": "playwright test",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "import:historical": "tsx --conditions=react-server scripts/import-historical-package.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.5",

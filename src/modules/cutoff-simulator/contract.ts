@@ -77,6 +77,8 @@ export const OBSERVATION_TYPES = [
   'LAST_SWORN_IN',
   'STAGE_REFERENCE',
   'RANKED_COUNT',
+  'STATE_SUMMARY_CUTOFF',
+  'HISTORICAL_REFERENCE_SCORE',
 ] as const;
 export type ObservationType = (typeof OBSERVATION_TYPES)[number];
 
