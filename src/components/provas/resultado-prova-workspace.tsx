@@ -907,7 +907,8 @@ export function ResultadoProvaWorkspace({
                       {options.map((opt) => {
                         const selected =
                           q.answerState === 'ANSWERED' &&
-                          q.selectedAnswer?.toUpperCase() === opt.value.toUpperCase();
+                          (q.selectedAnswer?.toUpperCase() === opt.value.toUpperCase() ||
+                            formatAnswerLabel(q.selectedAnswer, q.questionType) === opt.label);
                         return (
                           <button
                             key={opt.value}
