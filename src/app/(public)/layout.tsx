@@ -11,7 +11,7 @@ export const metadata: Metadata = {
 
 export default function PublicAuthLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="relative flex min-h-dvh flex-col text-[var(--text-primary)]">
+    <div className="relative isolate flex min-h-dvh flex-col text-[var(--text-primary)]">
       <PrismBackground />
 
       <div className="fixed top-4 right-4 z-20 sm:top-5 sm:right-6">
@@ -20,7 +20,7 @@ export default function PublicAuthLayout({ children }: { children: React.ReactNo
 
       <main
         id="main-content"
-        className="mx-auto flex w-full max-w-md flex-1 items-center justify-center px-4 py-10 sm:px-6"
+        className="relative z-10 mx-auto flex w-full max-w-md flex-1 items-center justify-center px-4 py-10 sm:px-6"
       >
         <div className="w-full">{children}</div>
       </main>
