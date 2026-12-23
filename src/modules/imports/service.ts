@@ -265,7 +265,7 @@ export class ImportService {
     if (!validation.parsedPayload) {
       return {
         previewBatchId: null,
-        schemaVersion: IMPORT_SCHEMA_VERSION,
+        schemaVersion: validation.detectedSchemaVersion ?? IMPORT_SCHEMA_VERSION,
         promptVersion: null,
         inputMethod: input.inputMethod,
         fileName: safeFileName,
@@ -334,7 +334,7 @@ export class ImportService {
         .insert(importBatches)
         .values({
           userId: validUserId,
-          schemaVersion: payload.schema_version,
+          schemaVersion: validation.detectedSchemaVersion ?? payload.schema_version,
           promptVersion: payload.prompt_version ?? null,
           inputMethod: input.inputMethod,
           fileName: safeFileName,
@@ -382,7 +382,7 @@ export class ImportService {
 
     return {
       previewBatchId: batchId,
-      schemaVersion: payload.schema_version,
+      schemaVersion: validation.detectedSchemaVersion ?? payload.schema_version,
       promptVersion: payload.prompt_version ?? null,
       inputMethod: input.inputMethod,
       fileName: safeFileName,

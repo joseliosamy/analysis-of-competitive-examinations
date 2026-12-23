@@ -5,6 +5,7 @@ import {
   type SubjectTreeDto,
   type TopicNodeTreeDto,
 } from '@/modules/taxonomy/normalize';
+import { adaptCompactV2ToExamImportPayload, COMPACT_V2_SCHEMA_VERSION } from './compact-v2-adapter';
 import {
   examImportPayloadSchema,
   IMPORT_SCHEMA_VERSION,
@@ -76,6 +77,7 @@ export interface UnknownCategoryGroup {
 
 export interface ValidationPipelineResult {
   parsedPayload: ExamImportPayload | null;
+  detectedSchemaVersion?: '1.0' | '2.0';
   sourceHash: string;
   issues: ImportValidationIssue[];
   blockingErrorCount: number;
@@ -741,15 +743,19 @@ export function runImportValidationPipeline(
 
   // Camada 2: versao do contrato e limite de questoes
   const rawVersion = rootObj.schema_version;
-  if (typeof rawVersion !== 'string' || !SUPPORTED_SCHEMA_VERSIONS.includes(rawVersion as '1.0')) {
+  const isV2 = rawVersion === COMPACT_V2_SCHEMA_VERSION;
+  const isV1 =
+    typeof rawVersion === 'string' && SUPPORTED_SCHEMA_VERSIONS.includes(rawVersion as '1.0');
+
+  if (!isV1 && !isV2) {
     issues.push({
       code: 'UNSUPPORTED_SCHEMA_VERSION',
       layer: 2,
       severity: 'ERROR',
       questionNumber: null,
       fieldPath: 'schema_version',
-      message: `Versão de contrato incompatível ou ausente: "${String(rawVersion ?? '')}". Versão suportada: "${IMPORT_SCHEMA_VERSION}".`,
-      resolutionHint: `Defina "schema_version": "${IMPORT_SCHEMA_VERSION}" no topo do documento JSON.`,
+      message: `Versão de contrato incompatível ou ausente: "${String(rawVersion ?? '')}". Versões suportadas: "${IMPORT_SCHEMA_VERSION}", "${COMPACT_V2_SCHEMA_VERSION}".`,
+      resolutionHint: `Defina "schema_version": "${COMPACT_V2_SCHEMA_VERSION}" (ou "${IMPORT_SCHEMA_VERSION}") no topo do documento JSON.`,
     });
   }
 
@@ -765,52 +771,77 @@ export function runImportValidationPipeline(
     });
   }
 
-  // Camada 3: validacao estrutural Zod
-  const parsedResult = examImportPayloadSchema.safeParse(rawParsed);
-  if (!parsedResult.success) {
-    for (const zIssue of parsedResult.error.issues) {
-      const pathStr = zIssue.path.length > 0 ? zIssue.path.join('.') : '$';
-      const qIdx =
-        zIssue.path[0] === 'questions' && typeof zIssue.path[1] === 'number'
-          ? zIssue.path[1]
-          : null;
-      const qNum =
-        qIdx !== null && Array.isArray(rootObj.questions)
-          ? typeof (rootObj.questions[qIdx] as Record<string, unknown> | undefined)
-              ?.question_number === 'number'
-            ? ((rootObj.questions[qIdx] as Record<string, unknown>).question_number as number)
-            : null
-          : null;
+  // Camada 3: validacao estrutural Zod (roteando v1.0 vs compacto v2.0)
+  let payload: ExamImportPayload;
 
-      issues.push({
-        code: 'SCHEMA_VALIDATION_ERROR',
-        layer: 3,
-        severity: 'ERROR',
-        questionNumber: qNum,
-        fieldPath: pathStr,
-        message: zIssue.message,
-        resolutionHint: 'Ajuste o campo indicado para respeitar o contrato oficial v1.0.',
-      });
+  if (isV2) {
+    const v2Result = adaptCompactV2ToExamImportPayload(rawParsed);
+    issues.push(...v2Result.issues);
+    if (!v2Result.payload) {
+      const blockingErrorCount = issues.filter((i) => i.severity === 'ERROR').length;
+      const warningCount = issues.filter((i) => i.severity === 'WARNING').length;
+      const infoCount = issues.filter((i) => i.severity === 'INFO').length;
+      return {
+        parsedPayload: null,
+        detectedSchemaVersion: '2.0',
+        sourceHash: computeCanonicalSourceHash(rawParsed),
+        issues,
+        blockingErrorCount,
+        warningCount,
+        infoCount,
+        questionPreviews: [],
+        unknownCategories: [],
+        summary: emptySummary,
+      };
     }
+    payload = v2Result.payload;
+  } else {
+    const parsedResult = examImportPayloadSchema.safeParse(rawParsed);
+    if (!parsedResult.success) {
+      for (const zIssue of parsedResult.error.issues) {
+        const pathStr = zIssue.path.length > 0 ? zIssue.path.join('.') : '$';
+        const qIdx =
+          zIssue.path[0] === 'questions' && typeof zIssue.path[1] === 'number'
+            ? zIssue.path[1]
+            : null;
+        const qNum =
+          qIdx !== null && Array.isArray(rootObj.questions)
+            ? typeof (rootObj.questions[qIdx] as Record<string, unknown> | undefined)
+                ?.question_number === 'number'
+              ? ((rootObj.questions[qIdx] as Record<string, unknown>).question_number as number)
+              : null
+            : null;
 
-    const blockingErrorCount = issues.filter((i) => i.severity === 'ERROR').length;
-    const warningCount = issues.filter((i) => i.severity === 'WARNING').length;
-    const infoCount = issues.filter((i) => i.severity === 'INFO').length;
+        issues.push({
+          code: 'SCHEMA_VALIDATION_ERROR',
+          layer: 3,
+          severity: 'ERROR',
+          questionNumber: qNum,
+          fieldPath: pathStr,
+          message: zIssue.message,
+          resolutionHint: 'Ajuste o campo indicado para respeitar o contrato oficial v1.0 ou v2.0.',
+        });
+      }
 
-    return {
-      parsedPayload: null,
-      sourceHash: computeCanonicalSourceHash(rawParsed),
-      issues,
-      blockingErrorCount,
-      warningCount,
-      infoCount,
-      questionPreviews: [],
-      unknownCategories: [],
-      summary: emptySummary,
-    };
+      const blockingErrorCount = issues.filter((i) => i.severity === 'ERROR').length;
+      const warningCount = issues.filter((i) => i.severity === 'WARNING').length;
+      const infoCount = issues.filter((i) => i.severity === 'INFO').length;
+
+      return {
+        parsedPayload: null,
+        sourceHash: computeCanonicalSourceHash(rawParsed),
+        issues,
+        blockingErrorCount,
+        warningCount,
+        infoCount,
+        questionPreviews: [],
+        unknownCategories: [],
+        summary: emptySummary,
+      };
+    }
+    payload = parsedResult.data;
   }
 
-  const payload = parsedResult.data;
   const sourceHash = computeCanonicalSourceHash(payload);
 
   // Validacao XSS nos metadados da prova
@@ -988,6 +1019,7 @@ export function runImportValidationPipeline(
 
   return {
     parsedPayload: payload,
+    detectedSchemaVersion: isV2 ? '2.0' : '1.0',
     sourceHash,
     issues,
     blockingErrorCount,

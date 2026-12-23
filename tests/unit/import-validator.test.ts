@@ -93,7 +93,7 @@ describe('Contrato JSON, Validador em 9 Camadas e Prompt Mestre', () => {
     expect(malformed.issues[0]?.code).toBe('INVALID_JSON_SYNTAX');
 
     const badVersion = runImportValidationPipeline(
-      JSON.stringify({ schema_version: '2.0', exam: { title: 'X' }, questions: [] }),
+      JSON.stringify({ schema_version: '9.9', exam: { title: 'X' }, questions: [] }),
       [],
     );
     expect(badVersion.issues.some((i) => i.code === 'UNSUPPORTED_SCHEMA_VERSION')).toBe(true);

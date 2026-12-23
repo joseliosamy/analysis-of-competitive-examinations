@@ -399,13 +399,19 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
       {step === 2 && preview ? (
         <Card>
           <CardContent className="space-y-5 pt-6">
-            <div>
-              <h2 className="text-lg font-semibold text-[var(--text-primary)]">
-                Confira os dados antes de calcular
-              </h2>
-              <p className="mt-1 text-sm text-[var(--text-secondary)]">
-                Revise o resumo abaixo. Após confirmar, calcularemos seu resultado automaticamente.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-semibold text-[var(--text-primary)]">
+                  Confira os dados antes de calcular
+                </h2>
+                <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                  Revise o resumo abaixo. Após confirmar, calcularemos seu resultado
+                  automaticamente.
+                </p>
+              </div>
+              {preview.schemaVersion ? (
+                <Badge variant="info">Formato v{preview.schemaVersion}</Badge>
+              ) : null}
             </div>
 
             {preview.duplicateNotice ? (
