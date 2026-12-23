@@ -5,6 +5,7 @@ import * as React from 'react';
 export type ThemeMode = 'light' | 'dark';
 
 const STORAGE_KEY = 'concurso-analytics-theme';
+const THEME_EVENT = 'concurso-analytics-theme-change';
 
 interface ThemeContextValue {
   theme: ThemeMode;
@@ -29,33 +30,49 @@ function applyThemeToDom(mode: ThemeMode) {
   }
 }
 
-function getInitialTheme(): ThemeMode {
+function readStoredTheme(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
   const stored = window.localStorage.getItem(STORAGE_KEY);
   if (stored === 'dark' || stored === 'light') return stored;
-  return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+  return 'light';
+}
+
+function subscribeTheme(callback: () => void): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === STORAGE_KEY) callback();
+  };
+  window.addEventListener('storage', onStorage);
+  window.addEventListener(THEME_EVENT, callback);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(THEME_EVENT, callback);
+  };
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = React.useState<ThemeMode>(getInitialTheme);
+  const theme = React.useSyncExternalStore<ThemeMode>(
+    subscribeTheme,
+    readStoredTheme,
+    () => 'light',
+  );
 
   React.useEffect(() => {
     applyThemeToDom(theme);
   }, [theme]);
 
   const setTheme = React.useCallback((next: ThemeMode) => {
-    setThemeState(next);
     window.localStorage.setItem(STORAGE_KEY, next);
     applyThemeToDom(next);
+    window.dispatchEvent(new Event(THEME_EVENT));
   }, []);
 
   const toggleTheme = React.useCallback(() => {
-    setThemeState((prev) => {
-      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
-      window.localStorage.setItem(STORAGE_KEY, next);
-      applyThemeToDom(next);
-      return next;
-    });
+    const current = readStoredTheme();
+    const next: ThemeMode = current === 'dark' ? 'light' : 'dark';
+    window.localStorage.setItem(STORAGE_KEY, next);
+    applyThemeToDom(next);
+    window.dispatchEvent(new Event(THEME_EVENT));
   }, []);
 
   const value = React.useMemo(
