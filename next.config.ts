@@ -18,6 +18,14 @@ const privateRouteHeaders = [
 
 const PRIVATE_PREFIXES = [
   '/api/:path*',
+  '/provas/:path*',
+  '/provas',
+  '/desempenho/:path*',
+  '/desempenho',
+  '/notas-de-corte/:path*',
+  '/notas-de-corte',
+  '/conta/:path*',
+  '/conta',
   '/dashboard/:path*',
   '/dashboard',
   '/settings/:path*',
@@ -27,6 +35,8 @@ const PRIVATE_PREFIXES = [
   '/imports/:path*',
   '/history/:path*',
   '/taxonomy/:path*',
+  '/simulator/:path*',
+  '/simulator',
 ];
 
 const nextConfig: NextConfig = {

@@ -10,8 +10,24 @@ import { getAuthSecret, parsePublicEnv, parseServerEnv } from '@/server/env';
 export function createAuthInstance(db: AppDatabase) {
   const publicEnv = parsePublicEnv();
   const serverEnv = parseServerEnv();
+  const vercelUrl = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null;
+  const vercelProductionUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : null;
+  const isVercelPreview = process.env.VERCEL_ENV === 'preview';
+
+  const effectiveBaseUrl = isVercelPreview && vercelUrl ? vercelUrl : publicEnv.NEXT_PUBLIC_APP_URL;
+
+  const trustedOrigins = Array.from(
+    new Set(
+      [publicEnv.NEXT_PUBLIC_APP_URL, vercelUrl, vercelProductionUrl].filter(
+        (origin): origin is string => Boolean(origin),
+      ),
+    ),
+  );
+
   const isHttpsProduction =
-    serverEnv.NODE_ENV === 'production' && publicEnv.NEXT_PUBLIC_APP_URL.startsWith('https://');
+    serverEnv.NODE_ENV === 'production' && effectiveBaseUrl.startsWith('https://');
 
   return betterAuth({
     database: drizzleAdapter(db, {
@@ -24,8 +40,8 @@ export function createAuthInstance(db: AppDatabase) {
       },
     }),
     secret: getAuthSecret(),
-    baseURL: publicEnv.NEXT_PUBLIC_APP_URL,
-    trustedOrigins: [publicEnv.NEXT_PUBLIC_APP_URL],
+    baseURL: effectiveBaseUrl,
+    trustedOrigins,
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 8,
