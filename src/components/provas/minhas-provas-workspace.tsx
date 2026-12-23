@@ -167,7 +167,7 @@ export function MinhasProvasWorkspace({
       const res = await fetch(`/api/history/${deletingExam.id}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmationText: deletingExam.name }),
+        body: JSON.stringify({ confirm: true }),
       });
       if (!res.ok) {
         setFeedbackError('Não foi possível excluir a prova. Tente novamente.');

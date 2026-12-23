@@ -440,7 +440,7 @@ export function ResultadoProvaWorkspace({
       const res = await fetch(`/api/history/${exam.id}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmationText: exam.name }),
+        body: JSON.stringify({ confirm: true }),
       });
       if (!res.ok) {
         setActionError('Não foi possível excluir a prova.');
