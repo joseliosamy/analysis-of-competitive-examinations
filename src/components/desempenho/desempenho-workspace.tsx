@@ -4,6 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { ChevronDown, ChevronRight, Filter, Loader2, Plus, RotateCcw } from 'lucide-react';
 import { DistributionDonutChart } from '@/components/dashboard/distribution-donut-chart';
+import { SegmentedStatusBar, StatusCountersRow } from '@/components/results/result-status';
 import { SubjectRadarChart } from './subject-radar-chart';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -22,12 +23,18 @@ function TopicRow({ node, depth }: { node: TopicPerformanceNode; depth: number }
   const [expanded, setExpanded] = React.useState(false);
   const children = node.children.filter((c) => c.summary.totalQuestions > 0);
   const hasChildren = children.length > 0;
-  const pct = node.summary.overallAccuracyPct ?? 0;
+  const counts = {
+    correctCount: node.summary.correctCount,
+    incorrectCount: node.summary.incorrectCount,
+    blankCount: node.summary.blankCount,
+    voidCount: node.summary.voidCount,
+    pendingCount: node.summary.pendingCount,
+  };
 
   return (
     <div className="border-t border-[var(--border-subtle)] first:border-t-0">
       <div
-        className="flex flex-col gap-2 py-2.5 pr-3 sm:flex-row sm:items-center sm:justify-between"
+        className="flex flex-col gap-2 py-2.5 pr-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
         style={{ paddingLeft: `${Math.min(depth * 16 + 12, 64)}px` }}
       >
         <div className="flex min-w-0 items-center gap-1.5">
@@ -50,20 +57,14 @@ function TopicRow({ node, depth }: { node: TopicPerformanceNode; depth: number }
           <span className="truncate text-sm text-[var(--text-primary)]">{node.name}</span>
         </div>
 
-        <div className="flex items-center gap-4 pl-7 sm:pl-0">
-          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-            {node.summary.correctCount} acertos · {node.summary.incorrectCount} erros ·{' '}
-            {node.summary.blankCount} em branco
-          </span>
-          <div className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-[var(--bg-surface-subtle)] sm:block">
-            <div
-              className="h-full rounded-full bg-[var(--brand-primary)]"
-              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
-            />
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-7 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
+          <StatusCountersRow counts={counts} compact />
+          <div className="flex items-center gap-3">
+            <SegmentedStatusBar counts={counts} className="hidden h-2 w-28 sm:flex lg:w-32" />
+            <span className="w-12 text-right text-xs font-semibold text-[var(--text-primary)] tabular-nums">
+              {formatPctHuman(node.summary.overallAccuracyPct)}
+            </span>
           </div>
-          <span className="w-12 text-right text-xs font-semibold text-[var(--text-primary)] tabular-nums">
-            {formatPctHuman(node.summary.overallAccuracyPct)}
-          </span>
         </div>
       </div>
       {hasChildren && expanded ? (
@@ -81,7 +82,13 @@ function SubjectRow({ subject }: { subject: SubjectPerformanceNode }) {
   const [expanded, setExpanded] = React.useState(false);
   const nodes = subject.topics.filter((n) => n.summary.totalQuestions > 0);
   const hasChildren = nodes.length > 0;
-  const pct = subject.summary.overallAccuracyPct ?? 0;
+  const counts = {
+    correctCount: subject.summary.correctCount,
+    incorrectCount: subject.summary.incorrectCount,
+    blankCount: subject.summary.blankCount,
+    voidCount: subject.summary.voidCount,
+    pendingCount: subject.summary.pendingCount,
+  };
 
   return (
     <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -89,7 +96,7 @@ function SubjectRow({ subject }: { subject: SubjectPerformanceNode }) {
         type="button"
         onClick={() => hasChildren && setExpanded((p) => !p)}
         aria-expanded={hasChildren ? expanded : undefined}
-        className="flex w-full flex-col gap-2 p-4 text-left sm:flex-row sm:items-center sm:justify-between"
+        className="flex w-full flex-col gap-2 p-4 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-4"
       >
         <div className="flex min-w-0 items-center gap-2">
           {hasChildren ? (
@@ -106,20 +113,14 @@ function SubjectRow({ subject }: { subject: SubjectPerformanceNode }) {
           </span>
         </div>
 
-        <div className="flex items-center gap-4 pl-6 sm:pl-0">
-          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-            {subject.summary.correctCount} acertos · {subject.summary.incorrectCount} erros ·{' '}
-            {subject.summary.blankCount} em branco
-          </span>
-          <div className="hidden h-2 w-24 overflow-hidden rounded-full bg-[var(--bg-surface-subtle)] sm:block">
-            <div
-              className="h-full rounded-full bg-[var(--brand-primary)]"
-              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
-            />
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-6 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
+          <StatusCountersRow counts={counts} />
+          <div className="flex items-center gap-3">
+            <SegmentedStatusBar counts={counts} className="hidden h-2 w-28 sm:flex lg:w-32" />
+            <span className="w-12 text-right text-sm font-semibold text-[var(--text-primary)] tabular-nums">
+              {formatPctHuman(subject.summary.overallAccuracyPct)}
+            </span>
           </div>
-          <span className="w-12 text-right text-sm font-semibold text-[var(--text-primary)] tabular-nums">
-            {formatPctHuman(subject.summary.overallAccuracyPct)}
-          </span>
         </div>
       </button>
 
