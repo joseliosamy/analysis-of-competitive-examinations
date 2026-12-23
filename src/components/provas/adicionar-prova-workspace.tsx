@@ -18,7 +18,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { formatScoringRuleHuman } from '@/lib/human-formatters';
+import { formatScoringRuleHuman, formatVoidPolicyHuman } from '@/lib/human-formatters';
+import type { VoidPolicy } from '@/modules/assessment/engine';
 import type { CategoryResolutionItem } from '@/modules/imports/contract';
 import type { ImportPreviewResult } from '@/modules/imports/service';
 
@@ -452,6 +453,11 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
                       })
                     : 'Padrão da prova'}
                 </dd>
+                {preview.examPreview?.scoringRule.voidPolicy ? (
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    {formatVoidPolicyHuman(preview.examPreview.scoringRule.voidPolicy as VoidPolicy)}
+                  </p>
+                ) : null}
               </div>
             </dl>
 
@@ -465,7 +471,12 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
               <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] p-3 text-center">
                 <p className="text-xs text-[var(--text-secondary)]">Válidas</p>
                 <p className="mt-1 text-xl font-semibold text-[var(--text-primary)] tabular-nums">
-                  {preview.summary.validQuestions}
+                  {Math.max(
+                    0,
+                    preview.summary.totalQuestions -
+                      preview.summary.voidQuestionsCount -
+                      preview.summary.missingOfficialAnswerCount,
+                  )}
                 </p>
               </div>
               <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] p-3 text-center">
