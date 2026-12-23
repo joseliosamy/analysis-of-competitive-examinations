@@ -57,6 +57,13 @@
       "when": 1797996386984,
       "tag": "0007_nostalgic_prima",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798005784055,
+      "tag": "0008_acoustic_slipstream",
+      "breakpoints": true
     }
   ]
 }

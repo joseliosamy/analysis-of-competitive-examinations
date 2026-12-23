@@ -301,3 +301,42 @@ export const qbUserAttemptAnswers = pgTable(
     ),
   ],
 );
+
+/**
+ * Respostas individuais do usuario no Banco de Questoes compartilhado (/questoes).
+ * Totalmente isolada de exam_questions/exams para nunca alterar notas de "Minhas Provas".
+ */
+export const userQuestionResponses = pgTable(
+  'user_question_responses',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    questionKey: text('question_key').notNull(),
+    sourceQuestionId: uuid('source_question_id').references(() => examQuestions.id, {
+      onDelete: 'set null',
+    }),
+    answerState: text('answer_state').notNull(),
+    selectedAnswer: text('selected_answer'),
+    outcome: text('outcome').notNull(),
+    attemptsCount: integer('attempts_count').notNull().default(1),
+    correctCount: integer('correct_count').notNull().default(0),
+    incorrectCount: integer('incorrect_count').notNull().default(0),
+    answeredAt: timestamp('answered_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('user_question_responses_user_key_unique').on(table.userId, table.questionKey),
+    check('user_question_responses_state_check', sql`${table.answerState} IN ('ANSWERED', 'BLANK')`),
+    check(
+      'user_question_responses_outcome_check',
+      sql`${table.outcome} IN ('CORRECT', 'INCORRECT', 'BLANK', 'VOID')`,
+    ),
+    index('user_question_responses_user_outcome_idx').on(table.userId, table.outcome),
+    index('user_question_responses_user_updated_idx').on(table.userId, table.updatedAt),
+  ],
+);
+
+export type UserQuestionResponseRecord = typeof userQuestionResponses.$inferSelect;
+export type NewUserQuestionResponseRecord = typeof userQuestionResponses.$inferInsert;

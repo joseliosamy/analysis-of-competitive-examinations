@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { BarChart3, ClipboardList, Loader2, LogOut, Moon, Plus, Sun, Target, User } from 'lucide-react';
+import { BarChart3, BookOpen, ClipboardList, Loader2, LogOut, Moon, Plus, Sun, Target, User } from 'lucide-react';
 import { useTheme } from '@/components/theme/theme-provider';
 import { authClient } from '@/lib/auth-client';
 import { cn } from '@/lib/utils';
@@ -16,6 +16,7 @@ interface AppShellProps {
 
 const NAV_ITEMS = [
   { href: '/provas', label: 'Minhas Provas', shortLabel: 'Provas', icon: ClipboardList },
+  { href: '/questoes', label: 'Questões', shortLabel: 'Questões', icon: BookOpen },
   { href: '/desempenho', label: 'Desempenho', shortLabel: 'Desempenho', icon: BarChart3 },
   { href: '/notas-de-corte', label: 'Notas de Corte', shortLabel: 'Cortes', icon: Target },
 ] as const;
@@ -209,7 +210,7 @@ export function AppShell({ userName, userEmail, children }: AppShellProps) {
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[var(--brand-primary)] to-indigo-600 text-white shadow-[0_0_16px_-3px_var(--accent-prism-glow)] lg:h-8 lg:w-8">
               <PrismLogoIcon className="h-4 w-4" />
             </div>
-            <span className="text-xs font-semibold tracking-tight whitespace-nowrap text-[var(--text-primary)] lg:text-sm">
+            <span className="hidden text-xs font-semibold tracking-tight whitespace-nowrap text-[var(--text-primary)] lg:inline lg:text-sm">
               Concurso Analytics
             </span>
           </Link>
@@ -390,7 +391,7 @@ export function AppShell({ userName, userEmail, children }: AppShellProps) {
       >
         <div
           className={cn(
-            'pointer-events-auto mx-auto grid max-w-md grid-cols-4 items-center gap-1 rounded-full p-1.5',
+            'pointer-events-auto mx-auto grid max-w-md grid-cols-5 items-center gap-0.5 rounded-full p-1.5',
             GLASS_SURFACE,
           )}
         >

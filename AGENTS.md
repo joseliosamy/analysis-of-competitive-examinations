@@ -69,17 +69,17 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── architecture/         # Marco 2 — Arquitetura, modelo de dados, ADRs e roadmap
 │   └── ux/                   # Marco 2 — UX/UI, telas, Design System e acessibilidade
 ├── src/
-│   ├── app/                  # App Router (paginas, layout, /dashboard, /taxonomy, /imports, /exams, /history, /simulator, robots.ts, api/health, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*, api/history/*, api/simulator/*)
-│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, taxonomy/, imports/, exams/, dashboard/, history/, simulator/)
-│   ├── lib/                  # Utilitarios puros (cn, formatadores, Result, auth-client)
-│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/)
+│   ├── app/                  # App Router (paginas, layout, /provas, /questoes, /desempenho, /notas-de-corte, /conta, /dashboard, /taxonomy, /imports, /exams, /history, /simulator, robots.ts, api/health, api/question-bank/*, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*, api/history/*, api/simulator/*)
+│   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (auth/, layout/, provas/, questoes/, results/, desempenho/, notas-de-corte/, taxonomy/, imports/, exams/, dashboard/, history/, simulator/)
+│   ├── lib/                  # Utilitarios puros (cn, formatadores, theme, Result, auth-client)
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/, question-bank/)
 │   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/)
 │   └── styles/               # Design Tokens CSS
 ├── tests/
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0005_watery_magdalene.sql)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0008_acoustic_slipstream.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento
