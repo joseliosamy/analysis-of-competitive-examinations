@@ -5,8 +5,6 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertCircle, Loader2, LogIn } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { authClient } from '@/lib/auth-client';
 
 function getSafeCallbackUrl(raw: string | null): string {
@@ -15,6 +13,9 @@ function getSafeCallbackUrl(raw: string | null): string {
   }
   return raw;
 }
+
+const PRISM_INPUT_CLASS =
+  'h-11 w-full rounded-xl border border-slate-300/80 bg-white/80 px-3.5 text-sm text-slate-950 placeholder:text-slate-400 shadow-xs transition-all focus:border-blue-500/80 focus:bg-white focus:ring-2 focus:ring-cyan-500/25 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/15 dark:bg-slate-900/65 dark:text-slate-50 dark:placeholder:text-slate-400 dark:focus:border-cyan-400/70 dark:focus:bg-slate-900/90 dark:focus:ring-cyan-400/25';
 
 export function LoginForm() {
   const router = useRouter();
@@ -50,14 +51,14 @@ export function LoginForm() {
           return;
         }
         // Mensagem generica anti-enumeracao de usuarios
-        setError('E-mail ou senha invalidos. Verifique suas credenciais e tente novamente.');
+        setError('E-mail ou senha inválidos. Verifique suas credenciais e tente novamente.');
         return;
       }
 
       router.push(callbackUrl);
       router.refresh();
     } catch {
-      setError('Nao foi possivel concluir o login agora. Tente novamente.');
+      setError('Não foi possível concluir o login agora. Tente novamente.');
     } finally {
       setIsSubmitting(false);
     }
@@ -75,11 +76,11 @@ export function LoginForm() {
       <div className="space-y-1.5">
         <label
           htmlFor="login-email"
-          className="block text-sm font-medium text-[var(--text-primary)]"
+          className="block text-sm font-medium text-slate-800 dark:text-slate-100"
         >
           E-mail
         </label>
-        <Input
+        <input
           id="login-email"
           name="email"
           type="email"
@@ -91,6 +92,7 @@ export function LoginForm() {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           disabled={isSubmitting}
+          className={PRISM_INPUT_CLASS}
         />
       </div>
 
@@ -98,18 +100,18 @@ export function LoginForm() {
         <div className="flex items-center justify-between gap-2">
           <label
             htmlFor="login-password"
-            className="block text-sm font-medium text-[var(--text-primary)]"
+            className="block text-sm font-medium text-slate-800 dark:text-slate-100"
           >
             Senha
           </label>
           <Link
             href="/forgot-password"
-            className="text-xs font-medium text-[var(--brand-primary)] hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+            className="text-xs font-medium text-blue-700 hover:underline focus-visible:ring-2 focus-visible:ring-cyan-500/40 focus-visible:outline-none dark:text-sky-300"
           >
             Esqueci minha senha
           </Link>
         </div>
-        <Input
+        <input
           id="login-password"
           name="password"
           type="password"
@@ -121,10 +123,15 @@ export function LoginForm() {
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           disabled={isSubmitting}
+          className={PRISM_INPUT_CLASS}
         />
       </div>
 
-      <Button type="submit" className="w-full" disabled={isSubmitting}>
+      <button
+        type="submit"
+        disabled={isSubmitting}
+        className="mt-1 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white shadow-[0_8px_24px_-6px_rgba(37,99,235,0.55)] transition-all hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:bg-blue-500 dark:shadow-[0_8px_28px_-6px_rgba(56,189,248,0.45)] dark:hover:bg-blue-400"
+      >
         {isSubmitting ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -136,13 +143,13 @@ export function LoginForm() {
             Entrar na plataforma
           </>
         )}
-      </Button>
+      </button>
 
-      <p className="text-center text-sm text-[var(--text-secondary)]">
+      <p className="pt-1 text-center text-sm text-slate-600 dark:text-slate-300">
         Ainda não tem conta?{' '}
         <Link
           href="/register"
-          className="font-medium text-[var(--brand-primary)] hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+          className="font-semibold text-blue-700 hover:underline focus-visible:ring-2 focus-visible:ring-cyan-500/40 focus-visible:outline-none dark:text-sky-300"
         >
           Criar conta
         </Link>
