@@ -145,6 +145,7 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
         categoryResolutions[c.pathKey] = { action: 'CREATE_CATEGORY' };
       }
 
+      // Atualiza o progresso visual caso a gravacao de muitas questoes leve alguns segundos
       const commitRes = await fetch('/api/imports/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -513,8 +514,9 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
             <h2 className="mt-4 text-base font-semibold text-[var(--text-primary)]">
               Calculando resultado da sua prova...
             </h2>
-            <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              Você será redirecionado automaticamente em instantes.
+            <p className="mt-1 max-w-md text-sm text-[var(--text-secondary)]">
+              Salvando as questões, organizando matérias e calculando seu desempenho. Isso pode
+              levar alguns instantes em provas grandes.
             </p>
           </CardContent>
         </Card>

@@ -1029,22 +1029,29 @@ export class ImportService {
           await hooks.beforeFinalCommit();
         }
 
-        // 4. Atualiza `import_items` com os vinculos persistidos
-        for (const upd of itemUpdates) {
-          await tx
-            .update(importItems)
-            .set({
-              resolvedSubjectId: upd.resolvedSubjectId,
-              resolvedTopicNodeId: upd.resolvedTopicNodeId,
-              resolutionAction: upd.resolutionAction,
-              examQuestionId: upd.examQuestionId,
-            })
-            .where(
-              and(
-                eq(importItems.batchId, claimedBatch.id),
-                eq(importItems.questionNumber, upd.questionNumber),
-              ),
-            );
+        // 4. Atualiza `import_items` em lote unico (evita N round-trips em bancos remotos como Neon)
+        if (itemUpdates.length > 0) {
+          const valuesTuples = itemUpdates.map(
+            (upd) =>
+              sql`(${upd.questionNumber}::int, ${upd.resolvedSubjectId}::uuid, ${upd.resolvedTopicNodeId}::uuid, ${upd.resolutionAction}::text, ${upd.examQuestionId}::uuid)`,
+          );
+          await tx.execute(sql`
+            UPDATE import_items AS ii
+            SET
+              resolved_subject_id = v.resolved_subject_id,
+              resolved_topic_node_id = v.resolved_topic_node_id,
+              resolution_action = v.resolution_action,
+              exam_question_id = v.exam_question_id
+            FROM (VALUES ${sql.join(valuesTuples, sql`, `)}) AS v(
+              question_number,
+              resolved_subject_id,
+              resolved_topic_node_id,
+              resolution_action,
+              exam_question_id
+            )
+            WHERE ii.batch_id = ${claimedBatch.id}::uuid
+              AND ii.question_number = v.question_number
+          `);
         }
 
         // 5. Finaliza lote como COMMITTED
