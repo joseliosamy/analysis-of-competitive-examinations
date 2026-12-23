@@ -13,6 +13,7 @@ import {
   ChevronRight,
   CircleDashed,
   Loader2,
+  Maximize2,
   MoreVertical,
   Pencil,
   ShieldCheck,
@@ -28,6 +29,7 @@ import {
   SegmentedStatusBar,
   StatusCountersRow,
 } from '@/components/results/result-status';
+import { QuestionViewer } from './question-viewer';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -52,6 +54,7 @@ import type {
 interface ResultadoProvaWorkspaceProps {
   initialDetail: ExamAssessmentDetailDto;
   initialTab?: 'geral' | 'materias' | 'questoes';
+  initialQuestionNumber?: number | null;
 }
 
 type ResultTab = 'geral' | 'materias' | 'questoes';
@@ -199,6 +202,7 @@ function SubjectAccordionCard({ subject }: { subject: SubjectPerformanceNode }) 
 export function ResultadoProvaWorkspace({
   initialDetail,
   initialTab = 'geral',
+  initialQuestionNumber = null,
 }: ResultadoProvaWorkspaceProps) {
   const router = useRouter();
   const [detail, setDetail] = React.useState<ExamAssessmentDetailDto>(initialDetail);
@@ -210,6 +214,9 @@ export function ResultadoProvaWorkspace({
   const [questionFilter, setQuestionFilter] = React.useState<QuestionFilter>('ALL');
   const [subjectFilter, setSubjectFilter] = React.useState<string>('ALL');
   const [savingQuestionId, setSavingQuestionId] = React.useState<string | null>(null);
+  const [viewerQuestionNumber, setViewerQuestionNumber] = React.useState<number | null>(
+    initialQuestionNumber,
+  );
   const [actionError, setActionError] = React.useState<string | null>(null);
 
   const [editModalOpen, setEditModalOpen] = React.useState(false);
@@ -447,6 +454,32 @@ export function ResultadoProvaWorkspace({
       setIsDeleting(false);
     }
   }
+
+  const syncQuestionParam = React.useCallback((questionNumber: number | null) => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (questionNumber === null) {
+      url.searchParams.delete('questao');
+    } else {
+      url.searchParams.set('questao', String(questionNumber));
+    }
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  }, []);
+
+  function openViewer(questionNumber: number) {
+    setViewerQuestionNumber(questionNumber);
+    syncQuestionParam(questionNumber);
+  }
+
+  function closeViewer() {
+    setViewerQuestionNumber(null);
+    syncQuestionParam(null);
+  }
+
+  const viewerIndex = React.useMemo(() => {
+    if (viewerQuestionNumber === null) return -1;
+    return filteredQuestions.findIndex((q) => q.questionNumber === viewerQuestionNumber);
+  }, [filteredQuestions, viewerQuestionNumber]);
 
   const subtitleParts = [
     exam.contestName,
@@ -880,7 +913,16 @@ export function ResultadoProvaWorkspace({
               return (
                 <div
                   key={q.id}
-                  className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 sm:p-4"
+                  onClick={() => openViewer(q.questionNumber)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(ev) => {
+                    if (ev.key === 'Enter' || ev.key === ' ') {
+                      ev.preventDefault();
+                      openViewer(q.questionNumber);
+                    }
+                  }}
+                  className="cursor-pointer rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-subtle)]/40 sm:p-4"
                 >
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 space-y-1">
@@ -927,7 +969,19 @@ export function ResultadoProvaWorkspace({
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div
+                      className="flex flex-wrap items-center gap-1.5"
+                      onClick={(ev) => ev.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openViewer(q.questionNumber)}
+                        title="Abrir questão completa"
+                        className="inline-flex h-8 items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="hidden sm:inline">Abrir</span>
+                      </button>
                       {options.map((opt) => {
                         const selected =
                           q.answerState === 'ANSWERED' &&
@@ -974,6 +1028,25 @@ export function ResultadoProvaWorkspace({
             })}
           </div>
         </div>
+      ) : null}
+
+      {viewerIndex >= 0 && filteredQuestions[viewerIndex] ? (
+        <QuestionViewer
+          exam={exam}
+          summary={summary}
+          questions={filteredQuestions}
+          currentIndex={viewerIndex}
+          savingQuestionId={savingQuestionId}
+          onSelectIndex={(nextIdx) => {
+            const nextQ = filteredQuestions[nextIdx];
+            if (nextQ) {
+              setViewerQuestionNumber(nextQ.questionNumber);
+              syncQuestionParam(nextQ.questionNumber);
+            }
+          }}
+          onClose={closeViewer}
+          onSaveAnswer={handleAnswerChange}
+        />
       ) : null}
 
       <Dialog

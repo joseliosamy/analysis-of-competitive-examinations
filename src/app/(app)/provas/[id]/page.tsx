@@ -17,7 +17,7 @@ export default async function ResultadoProvaPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ aba?: string }>;
+  searchParams: Promise<{ aba?: string; questao?: string }>;
 }) {
   const { id } = await params;
   const resolved = await searchParams;
@@ -35,8 +35,24 @@ export default async function ResultadoProvaPage({
     throw err;
   }
 
-  const initialTab =
-    resolved.aba === 'materias' ? 'materias' : resolved.aba === 'questoes' ? 'questoes' : 'geral';
+  const parsedQuestao = resolved.questao ? Number.parseInt(resolved.questao, 10) : NaN;
+  const initialQuestionNumber =
+    Number.isFinite(parsedQuestao) && parsedQuestao > 0 ? parsedQuestao : null;
 
-  return <ResultadoProvaWorkspace initialDetail={detail} initialTab={initialTab} />;
+  const initialTab =
+    initialQuestionNumber !== null
+      ? 'questoes'
+      : resolved.aba === 'materias'
+        ? 'materias'
+        : resolved.aba === 'questoes'
+          ? 'questoes'
+          : 'geral';
+
+  return (
+    <ResultadoProvaWorkspace
+      initialDetail={detail}
+      initialTab={initialTab}
+      initialQuestionNumber={initialQuestionNumber}
+    />
+  );
 }
