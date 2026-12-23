@@ -1,10 +1,16 @@
 'use client';
 
 import * as React from 'react';
-import { Ban, CheckCircle2, CircleDashed, HelpCircle, Table, XCircle } from 'lucide-react';
+import { Table } from 'lucide-react';
+import {
+  RESULT_STATUS_META,
+  RESULT_STATUS_ORDER,
+  ResultStatusIcon,
+} from '@/components/results/result-status';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatPctOrDash } from '@/components/exams/formatters';
+import type { QuestionOutcome } from '@/modules/assessment/engine';
 
 interface DistributionDonutChartProps {
   totalQuestions: number;
@@ -17,7 +23,7 @@ interface DistributionDonutChartProps {
 }
 
 interface SegmentItem {
-  key: 'CORRECT' | 'INCORRECT' | 'BLANK' | 'VOID' | 'PENDING';
+  key: QuestionOutcome;
   label: string;
   count: number;
   pctOfTotal: number;
@@ -38,53 +44,27 @@ export function DistributionDonutChart({
   const [showTable, setShowTable] = React.useState(false);
 
   const segments: SegmentItem[] = React.useMemo(() => {
-    const raw: Array<Omit<SegmentItem, 'pctOfTotal'>> = [
-      {
-        key: 'CORRECT',
-        label: 'Corretas',
-        count: correctCount,
-        strokeColor: 'var(--status-correct-fg)',
-        bgClass: 'bg-[var(--status-correct-bg)]',
-        textClass: 'text-[var(--status-correct-fg)]',
-      },
-      {
-        key: 'INCORRECT',
-        label: 'Incorretas',
-        count: incorrectCount,
-        strokeColor: 'var(--status-incorrect-fg)',
-        bgClass: 'bg-[var(--status-incorrect-bg)]',
-        textClass: 'text-[var(--status-incorrect-fg)]',
-      },
-      {
-        key: 'BLANK',
-        label: 'Em branco',
-        count: blankCount,
-        strokeColor: 'var(--status-blank-fg)',
-        bgClass: 'bg-[var(--status-blank-bg)]',
-        textClass: 'text-[var(--status-blank-fg)]',
-      },
-      {
-        key: 'VOID',
-        label: 'Anuladas',
-        count: voidCount,
-        strokeColor: 'var(--status-void-fg)',
-        bgClass: 'bg-[var(--status-void-bg)]',
-        textClass: 'text-[var(--status-void-fg)]',
-      },
-      {
-        key: 'PENDING',
-        label: 'Pendentes',
-        count: pendingCount,
-        strokeColor: 'var(--status-pending-fg)',
-        bgClass: 'bg-[var(--status-pending-bg)]',
-        textClass: 'text-[var(--status-pending-fg)]',
-      },
-    ];
+    const countsByKey: Record<QuestionOutcome, number> = {
+      CORRECT: correctCount,
+      INCORRECT: incorrectCount,
+      BLANK: blankCount,
+      VOID: voidCount,
+      PENDING: pendingCount,
+    };
 
-    return raw.map((item) => ({
-      ...item,
-      pctOfTotal: totalQuestions > 0 ? Math.round((item.count * 10_000) / totalQuestions) / 100 : 0,
-    }));
+    return RESULT_STATUS_ORDER.map((key) => {
+      const meta = RESULT_STATUS_META[key];
+      const count = countsByKey[key];
+      return {
+        key,
+        label: meta.label,
+        count,
+        strokeColor: meta.colorVar,
+        bgClass: meta.bgClass,
+        textClass: meta.textClass,
+        pctOfTotal: totalQuestions > 0 ? Math.round((count * 10_000) / totalQuestions) / 100 : 0,
+      };
+    });
   }, [totalQuestions, correctCount, incorrectCount, blankCount, voidCount, pendingCount]);
 
   // Geometria do donut SVG (raio 52, circunferencia ~326.73)
@@ -106,14 +86,6 @@ export function DistributionDonutChart({
       return item;
     });
   }, [segments, totalQuestions, circumference]);
-
-  function renderIcon(key: SegmentItem['key']) {
-    if (key === 'CORRECT') return <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />;
-    if (key === 'INCORRECT') return <XCircle className="h-3.5 w-3.5" aria-hidden="true" />;
-    if (key === 'BLANK') return <CircleDashed className="h-3.5 w-3.5" aria-hidden="true" />;
-    if (key === 'VOID') return <Ban className="h-3.5 w-3.5" aria-hidden="true" />;
-    return <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />;
-  }
 
   return (
     <Card className="flex flex-col">
@@ -214,7 +186,7 @@ export function DistributionDonutChart({
                   className="flex list-none items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2.5 py-1.5"
                 >
                   <span className={`inline-flex items-center gap-1.5 font-medium ${seg.textClass}`}>
-                    {renderIcon(seg.key)}
+                    <ResultStatusIcon status={seg.key} />
                     {seg.label}
                   </span>
                   <span className="font-semibold text-[var(--text-primary)] tabular-nums">

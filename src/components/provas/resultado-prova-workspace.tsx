@@ -12,7 +12,6 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDashed,
-  HelpCircle,
   Loader2,
   MoreVertical,
   Pencil,
@@ -24,6 +23,11 @@ import {
 } from 'lucide-react';
 import { DistributionDonutChart } from '@/components/dashboard/distribution-donut-chart';
 import { formatIsoDatePtBr } from '@/components/history/history-formatters';
+import {
+  ResultStatusIcon,
+  SegmentedStatusBar,
+  StatusCountersRow,
+} from '@/components/results/result-status';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -66,18 +70,7 @@ const OUTCOME_BADGE: Record<
 };
 
 function OutcomeIcon({ outcome }: { outcome: QuestionOutcome }) {
-  switch (outcome) {
-    case 'CORRECT':
-      return <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />;
-    case 'INCORRECT':
-      return <XCircle className="h-3.5 w-3.5" aria-hidden="true" />;
-    case 'BLANK':
-      return <CircleDashed className="h-3.5 w-3.5" aria-hidden="true" />;
-    case 'VOID':
-      return <Ban className="h-3.5 w-3.5" aria-hidden="true" />;
-    case 'PENDING':
-      return <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />;
-  }
+  return <ResultStatusIcon status={outcome} className="h-3.5 w-3.5" />;
 }
 
 function getSubjectNameFromPath(fullPath: string | null | undefined): string {
@@ -90,12 +83,18 @@ function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: nu
   const [expanded, setExpanded] = React.useState(false);
   const nonEmptyChildren = node.children.filter((c) => c.summary.totalQuestions > 0);
   const hasChildren = nonEmptyChildren.length > 0;
-  const pct = node.summary.overallAccuracyPct ?? 0;
+  const counts = {
+    correctCount: node.summary.correctCount,
+    incorrectCount: node.summary.incorrectCount,
+    blankCount: node.summary.blankCount,
+    voidCount: node.summary.voidCount,
+    pendingCount: node.summary.pendingCount,
+  };
 
   return (
     <div className="border-t border-[var(--border-subtle)] first:border-t-0">
       <div
-        className="flex flex-col gap-2 py-2.5 pr-3 sm:flex-row sm:items-center sm:justify-between"
+        className="flex flex-col gap-2 py-2.5 pr-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
         style={{ paddingLeft: `${Math.min(depth * 16 + 12, 64)}px` }}
       >
         <div className="flex min-w-0 items-center gap-1.5">
@@ -118,20 +117,14 @@ function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: nu
           <span className="truncate text-sm text-[var(--text-primary)]">{node.name}</span>
         </div>
 
-        <div className="flex items-center gap-4 pl-7 sm:pl-0">
-          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-            {node.summary.correctCount} acertos · {node.summary.incorrectCount} erros ·{' '}
-            {node.summary.blankCount} em branco
-          </span>
-          <div className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-[var(--bg-surface-subtle)] sm:block">
-            <div
-              className="h-full rounded-full bg-[var(--brand-primary)]"
-              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
-            />
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-7 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
+          <StatusCountersRow counts={counts} compact />
+          <div className="flex items-center gap-3">
+            <SegmentedStatusBar counts={counts} className="hidden h-1.5 w-20 sm:flex" />
+            <span className="w-12 text-right text-xs font-semibold text-[var(--text-primary)] tabular-nums">
+              {formatPctHuman(node.summary.overallAccuracyPct)}
+            </span>
           </div>
-          <span className="w-12 text-right text-xs font-semibold text-[var(--text-primary)] tabular-nums">
-            {formatPctHuman(node.summary.overallAccuracyPct)}
-          </span>
         </div>
       </div>
 
@@ -150,7 +143,13 @@ function SubjectAccordionCard({ subject }: { subject: SubjectPerformanceNode }) 
   const [expanded, setExpanded] = React.useState(false);
   const nonEmptyNodes = subject.topics.filter((n) => n.summary.totalQuestions > 0);
   const hasChildren = nonEmptyNodes.length > 0;
-  const pct = subject.summary.overallAccuracyPct ?? 0;
+  const counts = {
+    correctCount: subject.summary.correctCount,
+    incorrectCount: subject.summary.incorrectCount,
+    blankCount: subject.summary.blankCount,
+    voidCount: subject.summary.voidCount,
+    pendingCount: subject.summary.pendingCount,
+  };
 
   return (
     <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
@@ -158,7 +157,7 @@ function SubjectAccordionCard({ subject }: { subject: SubjectPerformanceNode }) 
         type="button"
         onClick={() => hasChildren && setExpanded((p) => !p)}
         aria-expanded={hasChildren ? expanded : undefined}
-        className="flex w-full flex-col gap-2 p-4 text-left sm:flex-row sm:items-center sm:justify-between"
+        className="flex w-full flex-col gap-2 p-4 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-4"
       >
         <div className="flex min-w-0 items-center gap-2">
           {hasChildren ? (
@@ -175,20 +174,14 @@ function SubjectAccordionCard({ subject }: { subject: SubjectPerformanceNode }) 
           </span>
         </div>
 
-        <div className="flex items-center gap-4 pl-6 sm:pl-0">
-          <span className="text-xs text-[var(--text-secondary)] tabular-nums">
-            {subject.summary.correctCount} acertos · {subject.summary.incorrectCount} erros ·{' '}
-            {subject.summary.blankCount} em branco
-          </span>
-          <div className="hidden h-2 w-24 overflow-hidden rounded-full bg-[var(--bg-surface-subtle)] sm:block">
-            <div
-              className="h-full rounded-full bg-[var(--brand-primary)]"
-              style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
-            />
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-6 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
+          <StatusCountersRow counts={counts} />
+          <div className="flex items-center gap-3">
+            <SegmentedStatusBar counts={counts} className="hidden h-2 w-24 sm:flex" />
+            <span className="w-12 text-right text-sm font-semibold text-[var(--text-primary)] tabular-nums">
+              {formatPctHuman(subject.summary.overallAccuracyPct)}
+            </span>
           </div>
-          <span className="w-12 text-right text-sm font-semibold text-[var(--text-primary)] tabular-nums">
-            {formatPctHuman(subject.summary.overallAccuracyPct)}
-          </span>
         </div>
       </button>
 
@@ -730,7 +723,7 @@ export function ResultadoProvaWorkspace({
                   </p>
                   <p className="text-xs text-[var(--text-secondary)] tabular-nums">
                     {bestSubjects[0].summary.correctCount}/{bestSubjects[0].summary.validQuestions}{' '}
-                    acertos
+                    {bestSubjects[0].summary.validQuestions === 1 ? 'acerto' : 'acertos'}
                   </p>
                 </div>
                 <div className="relative z-10 flex shrink-0 items-center gap-1 text-2xl font-bold text-[var(--status-correct-fg)] tabular-nums">
@@ -762,7 +755,8 @@ export function ResultadoProvaWorkspace({
                   </p>
                   <p className="text-xs text-[var(--text-secondary)] tabular-nums">
                     {attentionSubjects[0].summary.correctCount}/
-                    {attentionSubjects[0].summary.validQuestions} acertos
+                    {attentionSubjects[0].summary.validQuestions}{' '}
+                    {attentionSubjects[0].summary.validQuestions === 1 ? 'acerto' : 'acertos'}
                   </p>
                 </div>
                 <div className="relative z-10 flex shrink-0 items-center gap-1 text-2xl font-bold text-[var(--status-incorrect-fg)] tabular-nums">
