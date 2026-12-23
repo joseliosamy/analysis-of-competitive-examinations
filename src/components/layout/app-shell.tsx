@@ -3,23 +3,97 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { BarChart3, BookOpen, ClipboardList, Loader2, LogOut, Moon, Plus, Sun, Target, User } from 'lucide-react';
+import {
+  BarChart3,
+  BookOpen,
+  ClipboardList,
+  Loader2,
+  LogOut,
+  Moon,
+  Plus,
+  Shield,
+  Sun,
+  Target,
+  User,
+} from 'lucide-react';
+import {
+  AdminMaintenanceBanner,
+  MaintenanceScreen,
+} from '@/components/maintenance/maintenance-screen';
 import { useTheme } from '@/components/theme/theme-provider';
 import { authClient } from '@/lib/auth-client';
 import { cn } from '@/lib/utils';
+import {
+  createDefaultMaintenanceConfig,
+  evaluateMaintenanceAccess,
+  MAINTENANCE_SECTION_LIST,
+  type MaintenanceSectionKey,
+  type SystemMaintenanceConfig,
+  type UserRole,
+} from '@/modules/maintenance/types';
 
 interface AppShellProps {
   userName: string;
   userEmail: string;
+  userRole?: UserRole;
+  maintenanceConfig?: SystemMaintenanceConfig;
   children: React.ReactNode;
 }
 
 const NAV_ITEMS = [
-  { href: '/provas', label: 'Minhas Provas', shortLabel: 'Provas', icon: ClipboardList },
-  { href: '/questoes', label: 'Questões', shortLabel: 'Questões', icon: BookOpen },
-  { href: '/desempenho', label: 'Desempenho', shortLabel: 'Desempenho', icon: BarChart3 },
-  { href: '/notas-de-corte', label: 'Notas de Corte', shortLabel: 'Cortes', icon: Target },
+  {
+    href: '/provas',
+    label: 'Minhas Provas',
+    shortLabel: 'Provas',
+    sectionKey: 'provas' as MaintenanceSectionKey,
+    icon: ClipboardList,
+  },
+  {
+    href: '/questoes',
+    label: 'Questões',
+    shortLabel: 'Questões',
+    sectionKey: 'questoes' as MaintenanceSectionKey,
+    icon: BookOpen,
+  },
+  {
+    href: '/desempenho',
+    label: 'Desempenho',
+    shortLabel: 'Desempenho',
+    sectionKey: 'desempenho' as MaintenanceSectionKey,
+    icon: BarChart3,
+  },
+  {
+    href: '/notas-de-corte',
+    label: 'Notas de Corte',
+    shortLabel: 'Cortes',
+    sectionKey: 'notas_corte' as MaintenanceSectionKey,
+    icon: Target,
+  },
 ] as const;
+
+function resolveSectionFromPathname(pathname: string): MaintenanceSectionKey | undefined {
+  if (pathname === '/provas/nova' || pathname.startsWith('/imports')) return 'adicionar_prova';
+  if (pathname === '/provas' || pathname.startsWith('/provas/') || pathname.startsWith('/exams')) {
+    return 'provas';
+  }
+  if (pathname === '/questoes' || pathname.startsWith('/questoes/')) return 'questoes';
+  if (
+    pathname === '/desempenho' ||
+    pathname.startsWith('/desempenho/') ||
+    pathname.startsWith('/dashboard') ||
+    pathname.startsWith('/history')
+  ) {
+    return 'desempenho';
+  }
+  if (
+    pathname === '/notas-de-corte' ||
+    pathname.startsWith('/notas-de-corte/') ||
+    pathname.startsWith('/simulator')
+  ) {
+    return 'notas_corte';
+  }
+  return undefined;
+}
 
 const GLASS_SURFACE =
   'border border-slate-200/80 bg-white/75 shadow-[0_8px_30px_rgba(15,23,42,0.06)] backdrop-blur-md dark:border-white/10 dark:bg-slate-900/65 dark:shadow-[0_12px_36px_rgba(0,0,0,0.42)]';
@@ -46,7 +120,14 @@ function getInitials(name: string): string {
   return `${parts[0]![0]}${parts[parts.length - 1]![0]}`.toUpperCase();
 }
 
-export function AppShell({ userName, userEmail, children }: AppShellProps) {
+export function AppShell({
+  userName,
+  userEmail,
+  userRole = 'USER',
+  maintenanceConfig,
+  children,
+}: AppShellProps) {
+  const effectiveMaintenance = maintenanceConfig ?? createDefaultMaintenanceConfig();
   const pathname = usePathname();
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
@@ -153,6 +234,16 @@ export function AppShell({ userName, userEmail, children }: AppShellProps) {
 
   const initials = getInitials(userName);
 
+  const currentSection = resolveSectionFromPathname(pathname);
+  const maintenanceDecision = evaluateMaintenanceAccess(
+    effectiveMaintenance,
+    userRole,
+    currentSection,
+  );
+  const currentSectionMeta = currentSection
+    ? MAINTENANCE_SECTION_LIST.find((s) => s.key === currentSection)
+    : undefined;
+
   const userDropdown = (
     <div
       role="menu"
@@ -167,6 +258,16 @@ export function AppShell({ userName, userEmail, children }: AppShellProps) {
         <p className="truncate text-[11px] text-[var(--text-secondary)]">{userEmail}</p>
       </div>
       <div className="pt-1">
+        {userRole === 'ADMIN' ? (
+          <Link
+            href="/admin"
+            role="menuitem"
+            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-sm font-medium text-[var(--brand-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)] dark:text-sky-400"
+          >
+            <Shield className="h-4 w-4" aria-hidden="true" />
+            Painel Admin
+          </Link>
+        ) : null}
         <Link
           href="/conta"
           role="menuitem"
@@ -244,6 +345,7 @@ export function AppShell({ userName, userEmail, children }: AppShellProps) {
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = activeNavHref === item.href;
+                const inMaint = effectiveMaintenance.sections[item.sectionKey]?.enabled;
                 return (
                   <Link
                     key={item.href}
@@ -251,6 +353,7 @@ export function AppShell({ userName, userEmail, children }: AppShellProps) {
                       linkRefs.current[item.href] = el;
                     }}
                     href={item.href}
+                    title={inMaint ? `${item.label} — Em manutenção` : item.label}
                     aria-current={active ? 'page' : undefined}
                     className={cn(
                       'relative z-10 inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none motion-reduce:transition-none lg:h-10 lg:gap-2 lg:px-4 lg:text-sm',
@@ -267,6 +370,12 @@ export function AppShell({ userName, userEmail, children }: AppShellProps) {
                       aria-hidden="true"
                     />
                     <span>{item.label}</span>
+                    {inMaint ? (
+                      <span
+                        aria-label="Em manutenção"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+                      />
+                    ) : null}
                   </Link>
                 );
               })}
@@ -438,7 +547,27 @@ export function AppShell({ userName, userEmail, children }: AppShellProps) {
         id="main-content"
         className="min-w-0 flex-1 px-4 pt-20 pb-24 sm:px-6 md:pt-22 md:pb-10 lg:px-8 lg:pt-24"
       >
-        <div className="mx-auto max-w-7xl">{children}</div>
+        <div className="mx-auto max-w-7xl">
+          {!maintenanceDecision.blocked && maintenanceDecision.adminBypassScope === 'GLOBAL' ? (
+            <AdminMaintenanceBanner scope="GLOBAL" />
+          ) : null}
+          {!maintenanceDecision.blocked &&
+          maintenanceDecision.adminBypassScope === 'SECTION' &&
+          currentSectionMeta ? (
+            <AdminMaintenanceBanner scope="SECTION" sectionLabel={currentSectionMeta.label} />
+          ) : null}
+
+          {maintenanceDecision.blocked ? (
+            <MaintenanceScreen
+              scope={maintenanceDecision.scope}
+              sectionLabel={currentSectionMeta?.label}
+              message={maintenanceDecision.message}
+              allowSignOut={maintenanceDecision.scope === 'GLOBAL'}
+            />
+          ) : (
+            children
+          )}
+        </div>
       </main>
     </div>
   );

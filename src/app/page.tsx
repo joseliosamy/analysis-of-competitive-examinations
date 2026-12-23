@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { AuthThemeToggle } from '@/components/auth/auth-theme-toggle';
 import { PrismBackground } from '@/components/auth/prism-background';
+import { getMaintenanceConfig } from '@/modules/maintenance/service';
+import { DEFAULT_GLOBAL_MAINTENANCE_MESSAGE } from '@/modules/maintenance/types';
 import { getServerAuthContext } from '@/server/auth/session';
 
 export const dynamic = 'force-dynamic';
@@ -77,8 +79,41 @@ const SUBJECT_PREVIEW_ROWS = [
 ] as const;
 
 export default async function HomePage() {
-  const authContext = await getServerAuthContext();
+  const [authContext, maintenance] = await Promise.all([
+    getServerAuthContext(),
+    getMaintenanceConfig(),
+  ]);
   const isAuthenticated = Boolean(authContext);
+
+  if (maintenance.globalMaintenance && authContext?.user.role !== 'ADMIN') {
+    return (
+      <div className="relative isolate flex min-h-dvh flex-col items-center justify-center px-4 text-[var(--text-primary)]">
+        <PrismBackground />
+        <div className="fixed top-4 right-4 z-20">
+          <AuthThemeToggle rounded="full" />
+        </div>
+        <div className="relative z-10 w-full max-w-lg rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-8 text-center shadow-lg">
+          <p className="text-xs font-semibold tracking-wider text-amber-600 uppercase dark:text-amber-400">
+            Manutenção programada
+          </p>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+            Concurso Analytics em Manutenção
+          </h1>
+          <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">
+            {maintenance.globalMessage || DEFAULT_GLOBAL_MAINTENANCE_MESSAGE}
+          </p>
+          <div className="mt-6">
+            <Link
+              href="/login"
+              className="text-xs font-medium text-[var(--text-muted)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline"
+            >
+              Acesso administrativo
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="relative isolate flex min-h-dvh flex-col text-[var(--text-primary)]">

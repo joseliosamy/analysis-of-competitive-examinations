@@ -7,7 +7,7 @@ import { getDb } from '@/server/db';
 const NO_INDEX_HEADERS = { 'X-Robots-Tag': 'noindex, nofollow' };
 
 export async function POST(request: Request) {
-  const auth = await requireApiUser(request.headers);
+  const auth = await requireApiUser(request.headers, { section: 'questoes' });
   if (!auth.ok) {
     return auth.response;
   }

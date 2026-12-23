@@ -1,6 +1,16 @@
 import { toNextJsHandler } from 'better-auth/next-js';
+import { sql } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
+import { getMaintenanceConfig } from '@/modules/maintenance/service';
+import {
+  canLoginDuringMaintenance,
+  canRegisterDuringMaintenance,
+  DEFAULT_GLOBAL_MAINTENANCE_MESSAGE,
+  type UserRole,
+} from '@/modules/maintenance/types';
 import { getAuth } from '@/server/auth/config';
+import { getDb } from '@/server/db';
+import { users } from '@/server/db/schema';
 import { checkRateLimit, extractClientIp } from '@/server/security/rate-limit';
 
 export const dynamic = 'force-dynamic';
@@ -61,6 +71,70 @@ export async function POST(request: Request): Promise<Response> {
           },
         },
       );
+    }
+  }
+
+  // Bloqueio server-side durante Manutencao Global
+  if (url.pathname.endsWith('/sign-up/email') || url.pathname.endsWith('/sign-in/email')) {
+    const maintenance = await getMaintenanceConfig();
+    if (maintenance.globalMaintenance) {
+      if (url.pathname.endsWith('/sign-up/email') && !canRegisterDuringMaintenance(maintenance)) {
+        return NextResponse.json(
+          {
+            code: 'MAINTENANCE_MODE',
+            message:
+              maintenance.globalMessage ||
+              'Cadastro temporariamente suspenso: sistema em manutenção.',
+          },
+          {
+            status: 503,
+            headers: {
+              'Cache-Control': 'no-store',
+              'X-Robots-Tag': 'noindex, nofollow',
+            },
+          },
+        );
+      }
+
+      if (url.pathname.endsWith('/sign-in/email')) {
+        let email = '';
+        try {
+          const cloned = request.clone();
+          const body = (await cloned.json()) as { email?: unknown };
+          email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+        } catch {
+          email = '';
+        }
+
+        let userRole: UserRole | null = null;
+        if (email) {
+          const db = await getDb();
+          const found = await db
+            .select({ role: users.role })
+            .from(users)
+            .where(sql`lower(${users.email}) = ${email}`)
+            .limit(1);
+          userRole = found[0]?.role === 'ADMIN' ? 'ADMIN' : found[0] ? 'USER' : null;
+        }
+
+        if (!canLoginDuringMaintenance(maintenance, userRole)) {
+          return NextResponse.json(
+            {
+              code: 'MAINTENANCE_MODE',
+              message:
+                maintenance.globalMessage ||
+                `${DEFAULT_GLOBAL_MAINTENANCE_MESSAGE} Apenas administradores podem acessar no momento.`,
+            },
+            {
+              status: 503,
+              headers: {
+                'Cache-Control': 'no-store',
+                'X-Robots-Tag': 'noindex, nofollow',
+              },
+            },
+          );
+        }
+      }
     }
   }
 

@@ -9,11 +9,13 @@ export const users = pgTable(
     email: text('email').notNull().unique(),
     emailVerified: boolean('email_verified').notNull().default(false),
     image: text('image'),
+    role: text('role').notNull().default('USER'),
     accountStatus: text('account_status').notNull().default('ACTIVE'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    check('users_role_check', sql`${table.role} IN ('USER', 'ADMIN')`),
     check('users_account_status_check', sql`${table.accountStatus} IN ('ACTIVE', 'SUSPENDED')`),
   ],
 );

@@ -6,7 +6,7 @@ import { assessmentOk, handleAssessmentApiError } from './_helpers';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  const auth = await requireApiUser(request.headers);
+  const auth = await requireApiUser(request.headers, { section: 'provas' });
   if (!auth.ok) return auth.response;
 
   try {

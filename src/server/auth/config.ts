@@ -57,6 +57,12 @@ export function createAuthInstance(db: AppDatabase) {
     },
     user: {
       additionalFields: {
+        role: {
+          type: 'string',
+          required: false,
+          defaultValue: 'USER',
+          input: false,
+        },
         accountStatus: {
           type: 'string',
           required: false,

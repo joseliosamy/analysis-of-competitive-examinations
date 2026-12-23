@@ -14,7 +14,7 @@ const PRIVATE_HEADERS = {
 };
 
 export async function GET(request: Request) {
-  const auth = await requireApiUser(request.headers);
+  const auth = await requireApiUser(request.headers, { section: 'desempenho' });
   if (!auth.ok) return auth.response;
 
   try {

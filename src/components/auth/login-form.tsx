@@ -42,6 +42,13 @@ export function LoginForm() {
       });
 
       if (result.error) {
+        if (result.error.status === 503) {
+          setError(
+            result.error.message ||
+              'Sistema em manutenção. Apenas administradores podem acessar no momento.',
+          );
+          return;
+        }
         if (result.error.status === 429) {
           setError(
             'Muitas tentativas em curto intervalo. Aguarde alguns segundos e tente novamente.',

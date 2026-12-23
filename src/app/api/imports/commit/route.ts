@@ -6,7 +6,7 @@ import { checkRateLimit } from '@/server/security/rate-limit';
 import { handleImportApiError, importOk } from '../_helpers';
 
 export async function POST(request: Request) {
-  const auth = await requireApiUser(request.headers);
+  const auth = await requireApiUser(request.headers, { section: 'adicionar_prova' });
   if (!auth.ok) {
     return auth.response;
   }

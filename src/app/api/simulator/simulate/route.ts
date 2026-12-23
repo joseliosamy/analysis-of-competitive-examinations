@@ -4,7 +4,7 @@ import { getDb } from '@/server/db';
 import { handleSimulatorApiError, parseSimulatorJsonBody, simulatorOk } from '../_helpers';
 
 export async function POST(request: Request) {
-  const auth = await requireApiUser(request.headers);
+  const auth = await requireApiUser(request.headers, { section: 'notas_corte' });
   if (!auth.ok) return auth.response;
 
   const parsed = await parseSimulatorJsonBody(request);
