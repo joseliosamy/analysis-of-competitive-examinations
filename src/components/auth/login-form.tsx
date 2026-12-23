@@ -15,7 +15,7 @@ function getSafeCallbackUrl(raw: string | null): string {
 }
 
 const MATTE_INPUT_CLASS =
-  'h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-3.5 text-sm text-slate-950 placeholder:text-slate-400 transition-colors focus:border-slate-400 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/10 dark:bg-[#1b1d22] dark:text-white dark:placeholder:text-zinc-500 dark:focus:border-white/30 dark:focus:bg-[#202228] dark:focus:ring-white/10';
+  'h-11 w-full rounded-lg border border-slate-200 bg-slate-50 pl-10 pr-3.5 text-sm text-slate-950 placeholder:text-slate-400 transition-colors focus:border-slate-400 focus:bg-white focus:ring-2 focus:ring-slate-900/10 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:border-white/10 dark:bg-[#1b1d22] dark:text-white dark:placeholder:text-zinc-500 dark:focus:border-white/30 dark:focus:bg-[#202228] dark:focus:ring-white/10';
 
 export function LoginForm() {
   const router = useRouter();
@@ -136,7 +136,7 @@ export function LoginForm() {
       <button
         type="submit"
         disabled={isSubmitting}
-        className="mt-2 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-slate-950 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2 focus-visible:ring-offset-white focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 dark:focus-visible:ring-white/50 dark:focus-visible:ring-offset-[#121316]"
+        className="mt-2 inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2 focus-visible:ring-offset-white focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 dark:focus-visible:ring-white/50 dark:focus-visible:ring-offset-[#121316]"
       >
         {isSubmitting ? (
           <>
