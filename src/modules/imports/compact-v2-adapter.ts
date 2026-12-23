@@ -9,15 +9,15 @@ export const COMPACT_V2_SCHEMA_VERSION = '2.0' as const;
 
 const compactBookletSchema = z.object({
   id: z.string().trim().min(1),
-  code: z.string().trim().min(1).optional(),
-  version: z.union([z.string(), z.number()]).optional(),
+  code: z.string().trim().min(1).nullable().optional(),
+  version: z.union([z.string(), z.number()]).nullable().optional(),
   expected_questions: z.number().int().positive().nullable().optional(),
 });
 
 const compactDocumentSchema = z.object({
   id: z.string().trim().min(1),
   kind: z.string().trim().min(1).default('OTHER'),
-  file_name: z.string().trim().min(1),
+  file_name: z.string().trim().nullable().optional(),
 });
 
 const compactMaterialSchema = z.object({
@@ -25,7 +25,10 @@ const compactMaterialSchema = z.object({
   type: z.string().trim().default('TEXT'),
   content: z.string().min(1),
   document_ref: z.string().trim().nullable().optional(),
-  pages: z.union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))]).optional(),
+  pages: z
+    .union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))])
+    .nullable()
+    .optional(),
   title: z.string().trim().nullable().optional(),
 });
 
@@ -33,7 +36,7 @@ const compactTaxonomySchema = z.object({
   id: z.string().trim().min(1),
   subject: z.string().trim().min(1),
   path: z.array(z.string().trim().min(1)).default([]),
-  confidence: z.enum(['HIGH', 'MEDIUM', 'LOW']).optional(),
+  confidence: z.enum(['HIGH', 'MEDIUM', 'LOW']).nullable().optional(),
 });
 
 const compactAnswerSchema = z.object({
@@ -47,14 +50,20 @@ const compactQuestionSchema = z.object({
   booklet: z.string().trim().nullable().optional(),
   t: z.string().trim().min(1),
   s: z.string().min(1),
-  a: z.array(z.tuple([z.string(), z.string().nullable()])).optional(),
+  a: z
+    .array(z.tuple([z.string(), z.string().nullable()]))
+    .nullable()
+    .optional(),
   m: z.array(z.string()).default([]),
-  p: z.union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))]).optional(),
+  p: z
+    .union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))])
+    .nullable()
+    .optional(),
   c: z.array(z.string()).default([]),
   g: compactAnswerSchema.default({ status: 'UNKNOWN', value: null }),
   g_history: z.array(z.record(z.string(), z.unknown())).optional(),
   u: compactAnswerSchema.default({ status: 'NOT_PROVIDED', value: null }),
-  w: z.number().positive().optional(),
+  w: z.number().positive().nullable().optional(),
   r: z.union([z.string(), z.boolean(), z.null()]).optional(),
 });
 

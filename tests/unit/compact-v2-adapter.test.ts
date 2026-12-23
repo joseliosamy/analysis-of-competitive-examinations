@@ -68,6 +68,7 @@ describe('Compact JSON v2.0 — pipeline real (runImportValidationPipeline)', ()
       documents: [
         { id: 'D001', kind: 'EXAM', file_name: 'inss_2016_caderno.pdf' },
         { id: 'D002', kind: 'OFFICIAL_ANSWER_KEY', file_name: 'inss_2016_gabarito.pdf' },
+        { id: 'D003', kind: 'CANDIDATE_ANSWERS', file_name: null },
       ],
       materials,
       taxonomies,
