@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
+import { AuthCardShell } from '@/components/auth/auth-card-shell';
 import { RegisterForm } from '@/components/auth/register-form';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { getServerAuthContext } from '@/server/auth/session';
 
 export const dynamic = 'force-dynamic';
@@ -17,16 +17,12 @@ export default async function RegisterPage() {
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <h1 className="text-xl font-semibold text-[var(--text-primary)]">Criar conta</h1>
-        <CardTitle className="text-sm font-normal text-[var(--text-secondary)]">
-          Seus dados de desempenho ficam isolados e protegidos na sua conta individual.
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
-        <RegisterForm />
-      </CardContent>
-    </Card>
+    <AuthCardShell
+      mode="register"
+      title="Criar sua conta"
+      subtitle="Seus dados de desempenho ficam isolados e protegidos na sua conta individual"
+    >
+      <RegisterForm />
+    </AuthCardShell>
   );
 }

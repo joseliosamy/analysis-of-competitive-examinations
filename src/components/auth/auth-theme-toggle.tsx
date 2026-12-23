@@ -19,7 +19,7 @@ export function AuthThemeToggle({ rounded = 'sm' }: AuthThemeToggleProps) {
       title={theme === 'dark' ? 'Modo Claro' : 'Modo Escuro'}
       className={cn(
         'inline-flex h-10 w-10 items-center justify-center border border-white/60 bg-white/60 text-slate-800 shadow-sm backdrop-blur-xl transition-colors hover:bg-white/85 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:border-white/15 dark:bg-slate-900/65 dark:text-slate-100 dark:hover:bg-slate-900/85',
-        rounded === 'full' ? 'rounded-full' : 'rounded-sm',
+        rounded === 'full' ? 'rounded-full' : 'rounded-[var(--radius-sm)]',
       )}
     >
       {theme === 'dark' ? (

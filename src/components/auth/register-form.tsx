@@ -3,10 +3,9 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertCircle, Loader2, UserPlus } from 'lucide-react';
+import { AlertCircle, Loader2, Lock, Mail, User } from 'lucide-react';
+import { AUTH_INPUT_CLASS, AUTH_SUBMIT_CLASS } from '@/components/auth/auth-card-shell';
 import { Alert } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { authClient } from '@/lib/auth-client';
 
 export function RegisterForm() {
@@ -65,7 +64,7 @@ export function RegisterForm() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+    <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
       {error ? (
         <Alert variant="error" role="alert" className="flex items-start gap-2">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -73,109 +72,122 @@ export function RegisterForm() {
         </Alert>
       ) : null}
 
-      <div className="space-y-1.5">
-        <label
-          htmlFor="register-name"
-          className="block text-sm font-medium text-[var(--text-primary)]"
-        >
+      <div>
+        <label htmlFor="register-name" className="sr-only">
           Nome
         </label>
-        <Input
-          id="register-name"
-          name="name"
-          type="text"
-          autoComplete="name"
-          required
-          aria-required="true"
-          placeholder="Seu nome completo"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          disabled={isSubmitting}
-        />
+        <div className="relative">
+          <User
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+            aria-hidden="true"
+          />
+          <input
+            id="register-name"
+            name="name"
+            type="text"
+            autoComplete="name"
+            required
+            aria-required="true"
+            placeholder="Seu nome completo"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            disabled={isSubmitting}
+            className={AUTH_INPUT_CLASS}
+          />
+        </div>
       </div>
 
-      <div className="space-y-1.5">
-        <label
-          htmlFor="register-email"
-          className="block text-sm font-medium text-[var(--text-primary)]"
-        >
+      <div>
+        <label htmlFor="register-email" className="sr-only">
           E-mail
         </label>
-        <Input
-          id="register-email"
-          name="email"
-          type="email"
-          autoComplete="email"
-          required
-          aria-required="true"
-          placeholder="candidato@exemplo.com"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          disabled={isSubmitting}
-        />
+        <div className="relative">
+          <Mail
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+            aria-hidden="true"
+          />
+          <input
+            id="register-email"
+            name="email"
+            type="email"
+            autoComplete="email"
+            required
+            aria-required="true"
+            placeholder="Digite seu e-mail"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            disabled={isSubmitting}
+            className={AUTH_INPUT_CLASS}
+          />
+        </div>
       </div>
 
-      <div className="space-y-1.5">
-        <label
-          htmlFor="register-password"
-          className="block text-sm font-medium text-[var(--text-primary)]"
-        >
+      <div>
+        <label htmlFor="register-password" className="sr-only">
           Senha
         </label>
-        <Input
-          id="register-password"
-          name="password"
-          type="password"
-          autoComplete="new-password"
-          required
-          aria-required="true"
-          placeholder="Mínimo de 8 caracteres"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          disabled={isSubmitting}
-        />
+        <div className="relative">
+          <Lock
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+            aria-hidden="true"
+          />
+          <input
+            id="register-password"
+            name="password"
+            type="password"
+            autoComplete="new-password"
+            required
+            aria-required="true"
+            placeholder="Crie uma senha (mín. 8 caracteres)"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            disabled={isSubmitting}
+            className={AUTH_INPUT_CLASS}
+          />
+        </div>
       </div>
 
-      <div className="space-y-1.5">
-        <label
-          htmlFor="register-confirm-password"
-          className="block text-sm font-medium text-[var(--text-primary)]"
-        >
+      <div>
+        <label htmlFor="register-confirm-password" className="sr-only">
           Confirmar senha
         </label>
-        <Input
-          id="register-confirm-password"
-          name="confirmPassword"
-          type="password"
-          autoComplete="new-password"
-          required
-          aria-required="true"
-          placeholder="Repita sua senha"
-          value={confirmPassword}
-          onChange={(e) => setConfirmPassword(e.target.value)}
-          disabled={isSubmitting}
-        />
+        <div className="relative">
+          <Lock
+            className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
+            aria-hidden="true"
+          />
+          <input
+            id="register-confirm-password"
+            name="confirmPassword"
+            type="password"
+            autoComplete="new-password"
+            required
+            aria-required="true"
+            placeholder="Repita sua senha"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            disabled={isSubmitting}
+            className={AUTH_INPUT_CLASS}
+          />
+        </div>
       </div>
 
-      <Button type="submit" className="w-full" disabled={isSubmitting}>
+      <button type="submit" disabled={isSubmitting} className={AUTH_SUBMIT_CLASS}>
         {isSubmitting ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             Criando conta...
           </>
         ) : (
-          <>
-            <UserPlus className="h-4 w-4" aria-hidden="true" />
-            Criar conta gratuita
-          </>
+          'Criar conta gratuita'
         )}
-      </Button>
+      </button>
 
-      <p className="text-center text-sm text-[var(--text-secondary)]">
+      <p className="pt-2 text-center text-xs text-[var(--text-secondary)]">
         Já possui uma conta?{' '}
         <Link
           href="/login"
-          className="font-medium text-[var(--brand-primary)] hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+          className="font-semibold text-[var(--brand-primary)] underline-offset-2 hover:underline"
         >
           Entrar
         </Link>
