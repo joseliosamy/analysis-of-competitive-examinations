@@ -42,11 +42,11 @@ function PrismLogoMark({ className = 'h-4 w-4' }: { className?: string }) {
   );
 }
 
-const HERO_PILLS = [
-  { icon: FileJson, label: 'Importação JSON v2.0' },
-  { icon: Scale, label: 'Regras reais de banca (+1 / -1)' },
-  { icon: GitBranch, label: 'Árvore de assuntos' },
-  { icon: BookOpenCheck, label: 'Modo resolução focado' },
+const HERO_HIGHLIGHTS = [
+  { icon: FileJson, title: 'Importação JSON v2.0', detail: 'Prova, gabarito e respostas em um envio' },
+  { icon: Scale, title: 'Regras reais de banca', detail: 'Cebraspe (+1 / -1), pesos e anuladas' },
+  { icon: GitBranch, title: 'Árvore de assuntos', detail: 'Profundidade ilimitada sem duplicidade' },
+  { icon: BookOpenCheck, title: 'Modo resolução focado', detail: 'Enunciado integral e treino sem gabarito' },
 ] as const;
 
 const HOW_IT_WORKS = [
@@ -232,20 +232,27 @@ export default async function HomePage() {
               </div>
             </div>
 
-            {/* Faixa inferior flutuante em glassmorphism real */}
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              {HERO_PILLS.map((pill) => {
-                const Icon = pill.icon;
+            {/* Faixa editorial minimalista sem caixas/pilulas */}
+            <div className="grid grid-cols-1 gap-6 border-t border-slate-900/10 pt-6 sm:grid-cols-2 lg:grid-cols-4 lg:gap-0 lg:divide-x lg:divide-slate-900/10 dark:border-white/12 dark:lg:divide-white/12">
+              {HERO_HIGHLIGHTS.map((item, index) => {
+                const Icon = item.icon;
                 return (
                   <div
-                    key={pill.label}
-                    className="flex items-center gap-2.5 rounded-xl border border-white/55 bg-white/40 px-4 py-3 text-xs font-medium text-slate-900 backdrop-blur-xl dark:border-white/10 dark:bg-slate-950/45 dark:text-slate-100"
+                    key={item.title}
+                    className={`flex items-start gap-3 ${index > 0 ? 'lg:pl-6' : ''} ${index < HERO_HIGHLIGHTS.length - 1 ? 'lg:pr-6' : ''}`}
                   >
                     <Icon
-                      className="h-4 w-4 shrink-0 text-[var(--brand-primary)] dark:text-sky-400"
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand-primary)] dark:text-sky-400"
                       aria-hidden="true"
                     />
-                    <span className="truncate">{pill.label}</span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-950 dark:text-white">
+                        {item.title}
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                        {item.detail}
+                      </p>
+                    </div>
                   </div>
                 );
               })}
