@@ -12,9 +12,9 @@ import {
   EyeOff,
   Info,
   Link2,
-  List,
   Loader2,
   SkipForward,
+  X,
 } from 'lucide-react';
 import { RESULT_STATUS_META, ResultStatusIcon } from '@/components/results/result-status';
 import { Badge } from '@/components/ui/badge';
@@ -349,9 +349,13 @@ export function QuestionViewer({
       role="dialog"
       aria-modal="true"
       aria-label={`Visualizador da Questão ${question.questionNumber}`}
+      onClick={onClose}
       className="fixed inset-0 z-[60] overflow-y-auto bg-[var(--bg-canvas)]/95 px-2.5 py-3 backdrop-blur-sm sm:px-5 sm:py-5"
     >
-      <div className="mx-auto w-full max-w-6xl overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] shadow-sm">
+      <div
+        onClick={(ev) => ev.stopPropagation()}
+        className="mx-auto w-full max-w-6xl overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] shadow-sm"
+      >
         {/* FAIXA 1 — CABECALHO SUPERIOR */}
         <header className="flex flex-col gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:px-6">
           <div className="flex min-w-0 items-start gap-3.5">
@@ -454,12 +458,12 @@ export function QuestionViewer({
             <button
               type="button"
               onClick={onClose}
-              title="Voltar para lista de questões"
-              aria-label="Voltar para lista de questões"
-              className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              title="Sair e voltar para lista de questões (Esc)"
+              aria-label="Sair do visualizador de questões"
+              className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] px-3 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
             >
-              <List className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Lista</span>
+              <X className="h-4 w-4" aria-hidden="true" />
+              <span>Sair</span>
             </button>
           </div>
         </header>
