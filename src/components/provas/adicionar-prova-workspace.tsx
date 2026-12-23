@@ -84,12 +84,17 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
 
     setIsValidating(true);
     try {
+      let normalizedJson = rawContent.trim();
+      const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(normalizedJson);
+      if (fenceMatch?.[1]) {
+        normalizedJson = fenceMatch[1].trim();
+      }
+
       const res = await fetch('/api/imports/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          rawText: rawContent,
-          sourceFileName: fileName ?? undefined,
+          rawJson: normalizedJson,
         }),
       });
       const payload = (await res.json()) as {
@@ -129,25 +134,29 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
   }
 
   async function handleConfirmAndCalculate() {
-    if (!preview) return;
+    if (!preview?.previewBatchId) return;
     setErrorMessage(null);
     setIsSubmitting(true);
     setStep(3);
 
     try {
-      const resolutions: CategoryResolutionItem[] = preview.unknownCategories.map((c) => ({
-        pathKey: c.pathKey,
-        action: 'CREATE_CATEGORY',
-      }));
+      const categoryResolutions: Record<string, CategoryResolutionItem> = {};
+      for (const c of preview.unknownCategories) {
+        categoryResolutions[c.pathKey] = { action: 'CREATE_CATEGORY' };
+      }
 
       const commitRes = await fetch('/api/imports/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          batchId: preview.previewBatchId,
-          resolutions,
+          previewBatchId: preview.previewBatchId,
+          categoryResolutions,
+          allowWarnings: true,
           overrideDuplicateHash: overrideDuplicate,
-          examTitleOverride: examName.trim() || undefined,
+          examOverrides:
+            examName.trim() && examName.trim() !== preview.examPreview?.title
+              ? { title: examName.trim() }
+              : undefined,
         }),
       });
 
