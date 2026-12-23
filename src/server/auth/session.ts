@@ -1,4 +1,5 @@
 import 'server-only';
+import { eq } from 'drizzle-orm';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { NextResponse } from 'next/server';
@@ -11,6 +12,8 @@ import {
   type MaintenanceSectionKey,
   type UserRole,
 } from '@/modules/maintenance/types';
+import { getDb } from '@/server/db';
+import { users } from '@/server/db/schema';
 import { getAuth } from './config';
 
 export interface AuthenticatedUser {
@@ -43,14 +46,32 @@ export async function getServerAuthContext(requestHeaders?: Headers): Promise<Au
   }
 
   const rawUser = result.user as Record<string, unknown>;
-  const accountStatus =
+  let accountStatus =
     typeof rawUser.accountStatus === 'string' ? rawUser.accountStatus : 'ACTIVE';
+  let role: UserRole = rawUser.role === 'ADMIN' ? 'ADMIN' : 'USER';
+
+  // Busca role/status direto do banco quando ausente (ex.: instancia Better Auth em cache no dev)
+  // ou garante que promocoes/revogacoes de ADMIN tenham efeito imediato.
+  if (typeof rawUser.role !== 'string') {
+    try {
+      const db = await getDb();
+      const rows = await db
+        .select({ role: users.role, accountStatus: users.accountStatus })
+        .from(users)
+        .where(eq(users.id, result.user.id))
+        .limit(1);
+      if (rows[0]) {
+        role = rows[0].role === 'ADMIN' ? 'ADMIN' : 'USER';
+        accountStatus = rows[0].accountStatus;
+      }
+    } catch {
+      // Mantem fallback seguro (USER) em caso de falha transitória
+    }
+  }
 
   if (accountStatus !== 'ACTIVE') {
     return null;
   }
-
-  const role: UserRole = rawUser.role === 'ADMIN' ? 'ADMIN' : 'USER';
 
   return {
     user: {

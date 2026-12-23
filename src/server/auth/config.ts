@@ -110,10 +110,18 @@ type GlobalAuthState = {
 };
 
 const globalForAuth = globalThis as unknown as GlobalAuthState;
+const AUTH_CACHE_VERSION = 'v2-role';
+
+type GlobalAuthVersionedState = {
+  authPromise?: Promise<AppAuth>;
+  authVersion?: string;
+};
 
 export async function getAuth(): Promise<AppAuth> {
-  if (!globalForAuth.authPromise) {
-    globalForAuth.authPromise = getDb().then((db) => createAuthInstance(db));
+  const state = globalForAuth as GlobalAuthVersionedState;
+  if (!state.authPromise || state.authVersion !== AUTH_CACHE_VERSION) {
+    state.authVersion = AUTH_CACHE_VERSION;
+    state.authPromise = getDb().then((db) => createAuthInstance(db));
   }
-  return globalForAuth.authPromise;
+  return state.authPromise;
 }
