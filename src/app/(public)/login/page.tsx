@@ -20,19 +20,19 @@ export default async function LoginPage() {
   return (
     <section
       aria-label="Acesso à plataforma"
-      className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-[0_24px_60px_-20px_rgba(15,23,42,0.18)] sm:p-8 dark:border-white/10 dark:bg-[#121316] dark:shadow-[0_32px_90px_-24px_rgba(0,0,0,0.85)]"
+      className="rounded-md border border-slate-200/90 bg-white p-6 shadow-[0_24px_60px_-20px_rgba(15,23,42,0.18)] sm:p-8 dark:border-white/10 dark:bg-[#121316] dark:shadow-[0_32px_90px_-24px_rgba(0,0,0,0.85)]"
     >
       {/* Topo: seletor em pilula Entrar / Criar conta */}
       <div className="mb-7 flex items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label="Modo de acesso"
-          className="inline-flex items-center rounded-lg border border-slate-200/80 bg-slate-100 p-1 dark:border-white/8 dark:bg-[#0a0b0e]"
+          className="inline-flex items-center rounded-sm border border-slate-200/80 bg-slate-100 p-1 dark:border-white/8 dark:bg-[#0a0b0e]"
         >
           <span
             role="tab"
             aria-selected="true"
-            className="rounded-md bg-white px-4 py-1.5 text-xs font-semibold text-slate-950 shadow-xs dark:bg-[#23252b] dark:text-white"
+            className="rounded-[3px] bg-white px-4 py-1.5 text-xs font-semibold text-slate-950 shadow-xs dark:bg-[#23252b] dark:text-white"
           >
             Entrar
           </span>
@@ -40,7 +40,7 @@ export default async function LoginPage() {
             href="/register"
             role="tab"
             aria-selected="false"
-            className="rounded-md px-4 py-1.5 text-xs font-medium text-slate-500 transition-colors hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+            className="rounded-[3px] px-4 py-1.5 text-xs font-medium text-slate-500 transition-colors hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
           >
             Criar conta
           </Link>
