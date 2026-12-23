@@ -32,7 +32,7 @@ export default async function LoginPage() {
           <span
             role="tab"
             aria-selected="true"
-            className="rounded-[3px] bg-white px-4 py-1.5 text-xs font-semibold text-slate-950 shadow-xs dark:bg-[#23252b] dark:text-white"
+            className="rounded-[3px] bg-[var(--brand-primary)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs"
           >
             Entrar
           </span>
