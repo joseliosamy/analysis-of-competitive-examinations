@@ -5,3 +5,4 @@ export * from './imports';
 export * from './questions';
 export * from './audit';
 export * from './cutoff-simulator';
+export * from './question-bank';
