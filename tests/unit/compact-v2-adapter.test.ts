@@ -133,4 +133,72 @@ describe('Compact JSON v2.0 — pipeline real (runImportValidationPipeline)', ()
     expect(verIssue?.message).toContain('"1.0"');
     expect(verIssue?.message).toContain('"2.0"');
   });
+
+  it('aceita saída no padrão prompt 2.0.1 (SINGLE_CHOICE, title null com fallback, arrays vazios)', () => {
+    const payload201 = {
+      schema_version: '2.0',
+      prompt_version: '2.0.1',
+      exam: {
+        title: null,
+        institution: 'Tribunal Regional Federal',
+        contest: 'TRF 2025',
+        board: 'FCC',
+        year: 2025,
+        exam_date: '2025-10-12',
+        positions: ['Técnico Judiciário'],
+        evaluation_mode: 'SINGLE_CHOICE',
+        scoring: {
+          correct: 1,
+          wrong: 0,
+          blank: 0,
+          void_policy: 'EXCLUDE_FROM_TOTAL',
+          allow_negative: false,
+        },
+      },
+      booklets: [{ id: 'B1', code: 'TIPO 1', version: null, expected_questions: 1 }],
+      documents: [{ id: 'D1', kind: 'EXAM', file_name: null }],
+      materials: [],
+      taxonomies: [
+        {
+          id: 'T001',
+          subject: 'Direito Constitucional',
+          path: ['Direitos Fundamentais'],
+          confidence: 'HIGH',
+        },
+      ],
+      questions: [
+        {
+          n: 1,
+          booklet: 'B1',
+          t: 'SINGLE_CHOICE',
+          s: 'Enunciado completo da questão.',
+          a: [
+            ['A', 'Alternativa A'],
+            ['B', 'Alternativa B'],
+            ['C', 'Alternativa C'],
+            ['D', 'Alternativa D'],
+          ],
+          p: [1],
+          c: ['T001'],
+          g: { status: 'FINAL', value: 'C' },
+          u: { status: 'ANSWERED', value: 'C' },
+        },
+      ],
+      validation: {
+        expected_questions: 1,
+        extracted_questions: 1,
+        missing_numbers: [],
+        duplicated_numbers: [],
+        unresolved_answers: [],
+        unresolved_classifications: [],
+        review_required: [],
+      },
+    };
+
+    const result = runImportValidationPipeline(JSON.stringify(payload201), []);
+    expect(result.blockingErrorCount).toBe(0);
+    expect(result.detectedSchemaVersion).toBe('2.0');
+    expect(result.parsedPayload?.exam.title).toBe('TRF 2025');
+    expect(result.parsedPayload?.exam.evaluation_mode).toBe('MULTIPLE_CHOICE');
+  });
 });

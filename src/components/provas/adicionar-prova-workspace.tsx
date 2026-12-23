@@ -322,7 +322,7 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".json,application/json"
+                    accept=".json,.txt,application/json,text/plain"
                     onChange={handleFileSelect}
                     className="sr-only"
                     aria-label="Selecionar arquivo da prova"

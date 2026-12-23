@@ -54,12 +54,20 @@ const compactQuestionSchema = z.object({
     .array(z.tuple([z.string(), z.string().nullable()]))
     .nullable()
     .optional(),
-  m: z.array(z.string()).default([]),
+  m: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
   p: z
     .union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))])
     .nullable()
     .optional(),
-  c: z.array(z.string()).default([]),
+  c: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
   g: compactAnswerSchema.default({ status: 'UNKNOWN', value: null }),
   g_history: z.array(z.record(z.string(), z.unknown())).optional(),
   u: compactAnswerSchema.default({ status: 'NOT_PROVIDED', value: null }),
@@ -85,14 +93,14 @@ export const compactV2ImportSchema = z.object({
   schema_version: z.literal(COMPACT_V2_SCHEMA_VERSION),
   prompt_version: z.string().trim().nullable().optional(),
   exam: z.object({
-    title: z.string().trim().min(2),
+    title: z.string().trim().nullable().optional(),
     institution: z.string().trim().nullable().optional(),
     contest: z.string().trim().nullable().optional(),
     board: z.string().trim().nullable().optional(),
     year: z.number().int().min(1980).max(2100).nullable().optional(),
     exam_date: z.string().trim().nullable().optional(),
-    positions: z.array(z.string().trim()).optional(),
-    evaluation_mode: z.string().trim().optional(),
+    positions: z.array(z.string().trim()).nullable().optional(),
+    evaluation_mode: z.string().trim().nullable().optional(),
     scoring: z
       .object({
         correct: z.number().nonnegative().default(1),
@@ -122,14 +130,16 @@ function normalizeVoidPolicy(
   return 'EXCLUDE_FROM_TOTAL';
 }
 
-function normalizeAnswerToken(val: unknown): string | null {
+function normalizeAnswerToken(val: unknown, isTrueFalse: boolean): string | null {
   if (val === null || val === undefined) return null;
   if (typeof val === 'boolean') return val ? 'TRUE' : 'FALSE';
   if (typeof val === 'string') {
     const t = val.trim().toUpperCase();
     if (!t) return null;
-    if (t === 'C' || t === 'CERTO') return 'TRUE';
-    if (t === 'E' || t === 'ERRADO') return 'FALSE';
+    if (isTrueFalse) {
+      if (t === 'C' || t === 'CERTO') return 'TRUE';
+      if (t === 'E' || t === 'ERRADO') return 'FALSE';
+    }
     return t;
   }
   return String(val);
@@ -304,8 +314,9 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
     }
 
     // Gabarito oficial
+    const isTrueFalse = mappedType === 'TRUE_FALSE';
     const gStatus = q.g.status.trim().toUpperCase();
-    const gVal = normalizeAnswerToken(q.g.value);
+    const gVal = normalizeAnswerToken(q.g.value, isTrueFalse);
     let officialAnswer: ImportQuestionInput['official_answer'];
     if (gStatus === 'VOID') {
       officialAnswer = { status: 'VOID', value: null, notes: q.g.notes ?? null };
@@ -335,7 +346,7 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
 
     // Resposta do usuario
     const uStatus = q.u.status.trim().toUpperCase();
-    const uVal = normalizeAnswerToken(q.u.value);
+    const uVal = normalizeAnswerToken(q.u.value, isTrueFalse);
     let userAttempt: ImportQuestionInput['user_attempt'];
     if (uStatus === 'ANSWERED' && uVal !== null) {
       userAttempt = { answer_state: 'ANSWERED', selected_answer: uVal };
@@ -398,15 +409,23 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
 
   const evalModeRaw = (data.exam.evaluation_mode ?? '').trim().toUpperCase();
   const evaluationMode: 'TRUE_FALSE' | 'MULTIPLE_CHOICE' | 'MIXED' =
-    evalModeRaw === 'TRUE_FALSE' || evalModeRaw === 'MULTIPLE_CHOICE' || evalModeRaw === 'MIXED'
-      ? evalModeRaw
-      : 'MIXED';
+    evalModeRaw === 'TRUE_FALSE'
+      ? 'TRUE_FALSE'
+      : evalModeRaw === 'MULTIPLE_CHOICE' || evalModeRaw === 'SINGLE_CHOICE'
+        ? 'MULTIPLE_CHOICE'
+        : 'MIXED';
+
+  const resolvedTitle =
+    data.exam.title?.trim() ||
+    data.exam.contest?.trim() ||
+    data.exam.institution?.trim() ||
+    'Prova importada';
 
   const normalizedPayload: ExamImportPayload = {
     schema_version: '1.0',
-    prompt_version: data.prompt_version ?? '2.0.0',
+    prompt_version: data.prompt_version ?? '2.0.1',
     exam: {
-      title: data.exam.title,
+      title: resolvedTitle,
       contest: data.exam.contest ?? null,
       institution: data.exam.institution ?? null,
       board: data.exam.board ?? null,

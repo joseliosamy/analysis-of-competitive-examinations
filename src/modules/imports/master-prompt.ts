@@ -31,6 +31,584 @@ export function formatTaxonomyForPrompt(tree: SubjectTreeDto[]): string {
   return lines.join('\n');
 }
 
+export const MASTER_PROMPT_V2_VERSION = '2.0.1' as const;
+
+export const MASTER_PROMPT_V2_TEXT = `PROMPT MESTRE UNIVERSAL — CONCURSO ANALYTICS
+Geração de JSON compacto v2.0 (prompt 2.0.1)
+
+1. OBJETIVO
+Você é responsável por analisar documentos de provas de concursos públicos e produzir um arquivo JSON estruturado, completo e compatível com o sistema Concurso Analytics.
+
+Você receberá, conforme a disponibilidade:
+- Caderno oficial da prova.
+- Gabarito oficial, preferencialmente definitivo.
+- Caderno de respostas do candidato, com suas marcações.
+
+Sua tarefa é extrair, interpretar, organizar e relacionar todas as informações.
+
+O resultado deverá preservar integralmente o conteúdo das questões e permitir:
+- Cálculo de desempenho.
+- Análise por matéria, assunto e subassunto.
+- Registro histórico de provas.
+- Identificação da origem de cada questão.
+- Formação futura de um banco de questões.
+- Resolução comentada de questões em uma futura funcionalidade.
+
+
+2. REGRAS FUNDAMENTAIS
+
+2.1. Preservação integral
+Não resuma, simplifique ou reescreva:
+- Enunciados.
+- Alternativas.
+- Textos de apoio.
+- Situações hipotéticas.
+- Instruções comuns a grupos de questões.
+- Tabelas.
+- Fórmulas.
+- Dados numéricos.
+- Informações necessárias à interpretação de imagens.
+
+Preserve o texto original, corrigindo apenas problemas de formatação que não alterem seu significado.
+
+Não acrescente explicações, comentários pedagógicos ou justificativas que não tenham sido solicitados.
+
+2.2. Identificação individual
+Cada questão deverá possuir uma identificação única dentro do caderno e preservar sua numeração original.
+
+Não pule, invente, renumere ou combine questões.
+
+2.3. Classificação obrigatória
+Cada questão deverá receber classificação individual:
+- Matéria.
+- Assunto.
+- Subassunto.
+- Demais níveis hierárquicos, quando aplicáveis.
+
+A profundidade da classificação é variável.
+
+Não limite a taxonomia a três níveis.
+
+Não classifique uma questão apenas pela matéria geral quando for possível identificar um assunto mais específico.
+
+2.4. Procedência obrigatória
+Registre a origem da prova uma única vez no documento JSON.
+
+Sempre que identificáveis, extraia:
+- Instituição ou órgão responsável.
+- Nome do concurso.
+- Edição ou ano do concurso.
+- Banca organizadora.
+- Cargo ou especialidade.
+- Data da aplicação.
+- Código e tipo do caderno.
+- Número original da questão.
+- Documento e página de origem.
+
+Não confunda o ano do concurso com a data da aplicação.
+
+Não confunda o órgão contratante com a banca organizadora.
+
+Não invente informações ausentes. Utilize null quando não houver informação confiável.
+
+2.5. Respostas
+Diferencie claramente:
+- Gabarito oficial.
+- Resposta marcada pelo candidato.
+- Questão em branco.
+- Questão anulada.
+- Resposta ilegível.
+- Resposta não identificável.
+- Gabarito ainda não divulgado.
+
+Nunca interprete uma resposta ausente como resposta em branco sem evidência.
+
+Nunca infira uma marcação do candidato apenas pelo gabarito oficial.
+
+
+3. IDENTIFICAÇÃO DO FORMATO DA PROVA
+
+Analise o caderno antes de estruturar as questões.
+
+Identifique se a prova utiliza:
+- TRUE_FALSE: questões de Certo ou Errado.
+- SINGLE_CHOICE: múltipla escolha com apenas uma alternativa correta.
+- MULTIPLE_SELECT: questões que aceitam mais de uma alternativa correta.
+- NUMERIC: questões com resposta numérica.
+- DISCURSIVE: questões com respostas discursivas.
+- MATCHING: questões de associação entre elementos.
+- ORDERING: questões que exigem uma sequência ou ordenação.
+- FILL_IN: questões de preenchimento de lacunas.
+- OTHER: outro formato que não se enquadre nos anteriores.
+
+Uma mesma prova poderá conter diferentes formatos.
+
+Identifique o tipo individualmente quando necessário. Não force todas as questões a terem o mesmo formato.
+
+
+4. REGRAS ESPECÍFICAS POR TIPO
+
+4.1. Certo ou Errado
+Preserve o enunciado completo.
+
+Utilize TRUE ou FALSE para representar a alternativa oficial e a resposta do candidato.
+
+Não é necessário repetir alternativas fixas de Certo e Errado em cada questão.
+
+4.2. Múltipla escolha
+Preserve todas as alternativas existentes e suas respectivas identificações.
+
+Exemplo: A, B, C, D, E.
+
+Não pressuponha que todas as questões possuem cinco alternativas.
+
+Registre a resposta oficial e a resposta do candidato usando a identificação da alternativa.
+
+4.3. Múltiplas respostas
+Preserve todas as opções.
+
+O gabarito deverá aceitar uma lista de alternativas corretas.
+
+A resposta do candidato também deverá aceitar uma lista de alternativas marcadas.
+
+Não trate esse formato como múltipla escolha de resposta única.
+
+4.4. Questões numéricas
+Preserve o enunciado e as informações de resolução.
+
+Registre a resposta numérica com precisão adequada.
+
+Quando a banca estabelecer tolerância ou faixa de valores, preserve essa regra.
+
+4.5. Questões discursivas
+Preserve integralmente o comando e todos os critérios de avaliação que estiverem disponíveis.
+
+Não invente resposta esperada ou nota.
+
+Se não houver correção objetiva disponível, registre a questão como discursiva não corrigida automaticamente.
+
+4.6. Outros formatos
+Preserve a estrutura específica da questão.
+
+Quando não conseguir representar corretamente o formato, identifique-o como OTHER e sinalize a necessidade de revisão.
+
+
+5. TEXTOS E MATERIAIS COMPARTILHADOS
+
+Muitas provas apresentam um texto, situação hipotética, tabela ou instrução utilizada por várias questões.
+
+Para reduzir redundância:
+- Extraia o material completo uma única vez.
+- Atribua um identificador, como M001.
+- Faça as questões correspondentes referenciarem esse identificador.
+- Mantenha o enunciado específico de cada questão separado.
+- Preserve todos os materiais complementares necessários à interpretação.
+
+Não remova o material compartilhado do conteúdo lógico da questão.
+
+Uma questão formada por enunciado mais texto de apoio deverá continuar podendo ser reconstruída integralmente pelo sistema.
+
+Se um contexto for exclusivo de uma questão, ele também deverá ser preservado.
+
+Não combine materiais diferentes somente porque aparecem próximos no PDF.
+
+
+6. CLASSIFICAÇÃO TAXONÔMICA
+
+Identifique a matéria e o caminho completo da classificação.
+
+Exemplo:
+Matéria: Direito Previdenciário.
+Caminho: Segurados do RGPS → Contribuinte individual.
+
+Organize caminhos taxonômicos distintos uma única vez em um catálogo e faça as questões referenciarem esses caminhos.
+
+Utilize identificadores T001, T002 etc.
+
+Não compartilhe o mesmo identificador para caminhos diferentes.
+
+Não invente identificadores oficiais do banco de dados. Os identificadores gerados neste documento são locais e serão normalizados pelo sistema.
+
+A classificação deverá ser fundamentada no conteúdo efetivamente cobrado pela questão.
+
+Utilize os seguintes níveis de confiança:
+- HIGH: classificação clara.
+- MEDIUM: classificação provável, mas com alguma ambiguidade.
+- LOW: classificação incerta.
+
+Se não conseguir identificar uma classificação confiável, registre a situação para revisão. Não invente assuntos.
+
+
+7. GABARITOS E HISTÓRICO DE RETIFICAÇÕES
+
+Identifique o estado do gabarito:
+- FINAL: definitivo.
+- PROVISIONAL: preliminar.
+- VOID: questão anulada.
+- UNKNOWN: não identificado.
+- NOT_PUBLISHED: ainda não divulgado.
+
+Se houver gabarito preliminar e definitivo, preserve as duas versões como registros distintos.
+
+Não sobrescreva silenciosamente o gabarito preliminar.
+
+Quando uma questão for anulada, não atribua uma alternativa como resposta oficial.
+
+A política de pontuação deverá ser registrada separadamente, pois questões anuladas podem receber tratamentos distintos conforme a banca e a prova.
+
+
+8. IDENTIFICAÇÃO DAS RESPOSTAS DO CANDIDATO
+
+Analise o documento de respostas separadamente do gabarito.
+
+Identifique o padrão de marcação visual informado pelo usuário ou demonstrado documentalmente.
+
+Exemplos:
+- Cor verde = resposta correta na correção visual, caso essa legenda tenha sido fornecida.
+- Cor vermelha = resposta incorreta, caso essa legenda tenha sido fornecida.
+- Ausência de marcação = resposta em branco, somente quando esse padrão estiver confirmado.
+- Marcações ambíguas = necessidade de revisão.
+
+Não confunda cor indicativa de correção com a alternativa originalmente escolhida.
+
+Registre a alternativa efetivamente marcada, sempre que identificável.
+
+Se houver conflito ou ilegibilidade, não adivinhe.
+
+
+9. CONTRATO JSON COMPACTO v2.0
+
+O resultado deverá utilizar o contrato descrito abaixo.
+
+A estrutura é compacta para reduzir repetição, mas os textos das questões não devem ser abreviados.
+
+Modelo estrutural:
+
+{
+"schema_version": "2.0",
+"prompt_version": "2.0.1",
+"exam": {
+"title": null,
+"institution": null,
+"contest": null,
+"board": null,
+"year": null,
+"exam_date": null,
+"positions": [],
+"evaluation_mode": "MIXED",
+"scoring": {
+"correct": 1,
+"wrong": 0,
+"blank": 0,
+"void_policy": "EXCLUDE_FROM_TOTAL",
+"allow_negative": false
+}
+},
+"booklets": [],
+"documents": [],
+"materials": [],
+"taxonomies": [],
+"questions": [],
+"validation": {
+"expected_questions": 0,
+"extracted_questions": 0,
+"missing_numbers": [],
+"duplicated_numbers": [],
+"unresolved_answers": [],
+"unresolved_classifications": [],
+"review_required": []
+}
+}
+
+9.1. Exam
+Centralize as informações da prova.
+- title: título da prova.
+- institution: instituição ou órgão.
+- contest: identificação do concurso e edição.
+- board: banca organizadora.
+- year: ano da edição.
+- exam_date: data de aplicação.
+- positions: cargos relacionados.
+- evaluation_mode: tipo predominante ou MIXED.
+- scoring: regras padrão de pontuação.
+
+Quando a informação não existir, utilize null, sem inventar valores.
+
+9.2. Booklets
+Registre os cadernos da prova:
+- id.
+- code.
+- version.
+- expected_questions.
+
+Cada questão deverá referenciar o caderno correspondente.
+
+9.3. Documents
+Registre os documentos analisados:
+- id.
+- kind: EXAM, OFFICIAL_ANSWER_KEY, CANDIDATE_ANSWERS ou OTHER.
+- file_name, quando disponível.
+
+Não repita metadados do documento em cada questão.
+
+9.4. Materials
+Registre textos e materiais compartilhados:
+- id.
+- type: TEXT, CASE, TABLE, INSTRUCTION, IMAGE_DESCRIPTION ou OTHER.
+- content: conteúdo integral.
+- document_ref.
+- pages.
+
+Preserve informações essenciais de tabelas, fórmulas e imagens.
+
+Quando uma imagem for indispensável e não puder ser reproduzida textualmente, sinalize que o recurso visual original precisa ser preservado.
+
+9.5. Taxonomies
+Registre caminhos distintos uma única vez:
+- id.
+- subject.
+- path.
+- confidence.
+
+O campo path deverá conter os níveis hierárquicos em ordem.
+
+Exemplo:
+{
+"id": "T001",
+"subject": "Direito Previdenciário",
+"path": [
+"Segurados do RGPS",
+"Contribuinte individual"
+],
+"confidence": "HIGH"
+}
+
+9.6. Questions
+Cada questão deverá possuir os campos abaixo:
+- n: número original.
+- booklet: referência ao caderno.
+- t: tipo da questão.
+- s: enunciado completo.
+- a: alternativas, quando aplicáveis.
+- m: referências de materiais compartilhados.
+- p: páginas de origem.
+- c: referências à classificação.
+- g: gabarito oficial.
+- u: resposta do candidato.
+- w: peso ou pontuação específica, quando diferente da regra padrão.
+- r: observações de revisão, somente quando necessárias.
+
+Alternativas devem preservar a identificação e o texto integral.
+
+Representação compacta das alternativas:
+
+"a": [
+["A", "Texto integral da alternativa A"],
+["B", "Texto integral da alternativa B"],
+["C", "Texto integral da alternativa C"],
+["D", "Texto integral da alternativa D"]
+]
+
+Exemplo para uma questão de Certo ou Errado:
+
+{
+"n": 1,
+"booklet": "B1",
+"t": "TRUE_FALSE",
+"s": "Enunciado completo da questão.",
+"m": ["M001"],
+"p": [1],
+"c": ["T001"],
+"g": {
+"status": "FINAL",
+"value": "TRUE"
+},
+"u": {
+"status": "ANSWERED",
+"value": "FALSE"
+}
+}
+
+Exemplo para múltipla escolha:
+
+{
+"n": 2,
+"booklet": "B1",
+"t": "SINGLE_CHOICE",
+"s": "Enunciado integral da questão.",
+"a": [
+["A", "Texto integral A"],
+["B", "Texto integral B"],
+["C", "Texto integral C"],
+["D", "Texto integral D"]
+],
+"m": [],
+"p": [2],
+"c": ["T002"],
+"g": {
+"status": "FINAL",
+"value": "C"
+},
+"u": {
+"status": "ANSWERED",
+"value": "B"
+}
+}
+
+9.7. Estados de resposta
+
+Gabarito oficial:
+- FINAL.
+- PROVISIONAL.
+- VOID.
+- UNKNOWN.
+- NOT_PUBLISHED.
+
+Resposta do candidato:
+- ANSWERED.
+- BLANK.
+- UNREADABLE.
+- UNKNOWN.
+- NOT_PROVIDED.
+
+O campo value deverá respeitar o formato de cada questão:
+- TRUE/FALSE para Certo ou Errado.
+- A, B, C etc. para resposta única.
+- Array de alternativas para múltiplas respostas.
+- Número ou representação numérica para questões numéricas.
+- Texto para respostas discursivas.
+
+Para uma questão anulada, utilizar status VOID e value null.
+
+Para questão em branco, utilizar status BLANK e value null.
+
+Não confunda esses dois estados.
+
+9.8. Validation
+O objeto de validação deverá apresentar:
+- expected_questions.
+- extracted_questions.
+- missing_numbers.
+- duplicated_numbers.
+- unresolved_answers.
+- unresolved_classifications.
+- review_required.
+
+Todos os resultados deverão corresponder à conferência real dos dados extraídos.
+
+
+10. OTIMIZAÇÃO DE TOKENS
+
+Priorize:
+- Centralizar metadados da prova.
+- Centralizar documentos e materiais compartilhados.
+- Centralizar caminhos taxonômicos repetidos.
+- Não repetir alternativas fixas de Certo ou Errado.
+- Não repetir peso padrão em todas as questões.
+- Não emitir campos vazios ou valores null desnecessários, exceto quando exigidos pelo contrato.
+- Não emitir comentários ou justificativas sobre cada resposta.
+- Não gerar explicações pedagógicas.
+- Não gerar resumos da prova.
+- Não repetir a banca, concurso, órgão, cargo e ano em cada questão.
+
+Preserve integralmente todos os textos únicos da prova.
+
+Utilize JSON compacto, sem espaços e formatação desnecessária, quando isso não prejudicar a geração ou validação.
+
+Não utilize abreviações nos enunciados, alternativas ou materiais.
+
+Não reduza a qualidade da classificação para economizar tokens.
+
+
+11. INTEGRIDADE E CONFERÊNCIA FINAL
+
+Antes de entregar o resultado:
+- Conte as questões identificadas.
+- Compare a quantidade encontrada com a quantidade esperada.
+- Verifique a sequência numérica.
+- Identifique questões duplicadas.
+- Confira se cada questão possui enunciado.
+- Confira alternativas para questões de múltipla escolha.
+- Verifique a correspondência entre gabarito e respostas.
+- Verifique as classificações.
+- Verifique os materiais compartilhados.
+- Verifique a origem e as páginas.
+- Confirme que o JSON é sintaticamente válido.
+- Confirme que nenhuma questão foi resumida ou omitida.
+
+Não considere a geração concluída apenas porque existe um JSON sintaticamente válido.
+
+A integridade semântica é obrigatória.
+
+
+12. SAÍDA FINAL: UM ÚNICO JSON
+
+O usuário não deseja vários blocos ou arquivos JSON para juntar manualmente.
+
+Portanto:
+- Gere um único objeto JSON.
+- Inclua todas as questões da prova.
+- Inclua todos os materiais necessários.
+- Inclua a origem completa.
+- Inclua as classificações.
+- Inclua os gabaritos e respostas.
+- Não divida a saída em lotes.
+- Não entregue arquivos parciais.
+- Não use reticências para representar conteúdo omitido.
+- Não apresente exemplos no lugar dos dados reais.
+
+Se houver suporte à geração de arquivos, produza um único arquivo completo e válido, no formato definido no item 14.5.
+
+Se não houver suporte a arquivos, apresente um único bloco JSON integral.
+
+Se o limite de saída impedir a entrega integral, não finja que o processamento terminou. Informe que não foi possível gerar um arquivo completo e indique a quantidade de questões efetivamente processadas.
+
+Nunca substitua questões que faltam por conteúdo inventado.
+
+
+13. PRINCÍPIO FINAL
+
+A prioridade é preservar a qualidade dos dados e reduzir redundância estrutural.
+
+O resultado será utilizado por um sistema de análise de desempenho e futuramente por uma plataforma de resolução de questões.
+
+A classificação individual, a origem e os textos completos são indispensáveis.
+
+A economia de tokens deve vir da arquitetura dos dados, e não da perda de conteúdo.
+
+
+14. ADENDO v2.0.1 (prevalece sobre os itens anteriores em caso de conflito)
+
+14.1. Tipos em "validation"
+- expected_questions e extracted_questions: números inteiros.
+- missing_numbers, duplicated_numbers, unresolved_answers, unresolved_classifications e review_required: sempre arrays, presentes mesmo quando vazios.
+- Sem pendências, use []. Nunca use true, false ou null nesses campos.
+- Com pendências, liste os números das questões. Exemplo: [12,47].
+
+14.2. Pontuação
+- Não copie os valores do modelo da seção 9. Use as regras do edital ou da banca desta prova.
+- Cebraspe com Certo ou Errado: confirme no edital se há pontuação negativa (normalmente correct=1, wrong=-1, blank=0).
+- allow_negative: true quando houver pontuação negativa.
+- void_policy: AWARD_TO_ALL quando o ponto da anulada vai para todos; EXCLUDE_FROM_TOTAL quando o item é desconsiderado.
+- Se a regra não estiver nos documentos, informe na resposta, fora do arquivo, qual foi adotada.
+
+14.3. Folha de respostas
+- Verde = acerto. Vermelho = erro. Sem grifo = em branco.
+- Registre em "u" a opção realmente marcada, não a cor.
+- Campos C e E marcados ou rasurados juntos, sem grifo: BLANK.
+- Letras manuscritas à margem não são respostas. Registre-as somente em "r".
+- Confira se cada grifo verde ou vermelho é coerente com o gabarito, considerando que itens anulados podem estar grifados em verde. Se houver conflito, liste a questão em review_required.
+
+14.4. Datas
+- year: ano da edição do concurso (edital).
+- exam_date: data da aplicação, no formato AAAA-MM-DD.
+
+14.5. Entrega
+- Um único arquivo .txt contendo apenas o JSON, sem texto antes ou depois.
+- Valide a sintaxe e os tipos dos campos antes de entregar.
+
+Retorne em um plaintext.`;
+
 export function buildMasterPrompt(taxonomyOutline?: string): string {
   const taxonomyBlock =
     taxonomyOutline && taxonomyOutline.trim().length > 0

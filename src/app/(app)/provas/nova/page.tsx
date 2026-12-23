@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { AdicionarProvaWorkspace } from '@/components/provas/adicionar-prova-workspace';
-import { buildMasterPrompt } from '@/modules/imports/master-prompt';
+import { MASTER_PROMPT_V2_TEXT } from '@/modules/imports/master-prompt';
 import { requireUser } from '@/server/auth/session';
 
 export const dynamic = 'force-dynamic';
@@ -12,5 +12,5 @@ export const metadata: Metadata = {
 export default async function AdicionarProvaPage() {
   await requireUser('/provas/nova');
 
-  return <AdicionarProvaWorkspace masterPromptText={buildMasterPrompt()} />;
+  return <AdicionarProvaWorkspace masterPromptText={MASTER_PROMPT_V2_TEXT} />;
 }
