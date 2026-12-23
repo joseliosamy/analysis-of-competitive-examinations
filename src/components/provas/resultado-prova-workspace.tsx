@@ -120,7 +120,7 @@ function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: nu
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-7 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
           <StatusCountersRow counts={counts} compact />
           <div className="flex items-center gap-3">
-            <SegmentedStatusBar counts={counts} className="hidden h-1.5 w-20 sm:flex" />
+            <SegmentedStatusBar counts={counts} className="hidden h-2 w-28 sm:flex lg:w-32" />
             <span className="w-12 text-right text-xs font-semibold text-[var(--text-primary)] tabular-nums">
               {formatPctHuman(node.summary.overallAccuracyPct)}
             </span>
@@ -177,7 +177,7 @@ function SubjectAccordionCard({ subject }: { subject: SubjectPerformanceNode }) 
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-6 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
           <StatusCountersRow counts={counts} />
           <div className="flex items-center gap-3">
-            <SegmentedStatusBar counts={counts} className="hidden h-2 w-24 sm:flex" />
+            <SegmentedStatusBar counts={counts} className="hidden h-2 w-28 sm:flex lg:w-32" />
             <span className="w-12 text-right text-sm font-semibold text-[var(--text-primary)] tabular-nums">
               {formatPctHuman(subject.summary.overallAccuracyPct)}
             </span>

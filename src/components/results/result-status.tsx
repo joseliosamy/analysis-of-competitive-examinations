@@ -162,6 +162,13 @@ export function StatusCountersRow({
   );
 }
 
+/**
+ * Barra horizontal limpa estilo TEC Concursos:
+ * exibe apenas a proporcao de acertos (verde) e erros (vermelho).
+ * Base de calculo: total de questoes do no (corretas + incorretas + em branco + anuladas + pendentes),
+ * deixando em branco/anuladas/pendentes representadas pelo espaco neutro da trilha de fundo.
+ * Quando nao ha acertos nem erros, a barra permanece vazia na trilha neutra.
+ */
 export function SegmentedStatusBar({
   counts,
   className,
@@ -169,44 +176,58 @@ export function SegmentedStatusBar({
   counts: StatusCounts;
   className?: string;
 }) {
-  const rawSegments: Array<{ key: QuestionOutcome; count: number }> = [
-    { key: 'CORRECT', count: counts.correctCount },
-    { key: 'INCORRECT', count: counts.incorrectCount },
-    { key: 'BLANK', count: counts.blankCount },
-    { key: 'VOID', count: counts.voidCount },
-    { key: 'PENDING', count: counts.pendingCount },
-  ];
-  const segments = rawSegments.filter((seg) => seg.count > 0);
+  const total =
+    counts.correctCount +
+    counts.incorrectCount +
+    counts.blankCount +
+    counts.voidCount +
+    counts.pendingCount;
 
-  const total = segments.reduce((acc, seg) => acc + seg.count, 0);
-  const summaryLabel = segments.map((seg) => formatStatusCountLabel(seg.key, seg.count)).join(', ');
+  const hasScored = counts.correctCount > 0 || counts.incorrectCount > 0;
+  const correctPct = total > 0 ? (counts.correctCount / total) * 100 : 0;
+  const incorrectPct = total > 0 ? (counts.incorrectCount / total) * 100 : 0;
+
+  const summaryParts = [
+    formatStatusCountLabel('CORRECT', counts.correctCount),
+    formatStatusCountLabel('INCORRECT', counts.incorrectCount),
+    ...(counts.blankCount > 0 ? [formatStatusCountLabel('BLANK', counts.blankCount)] : []),
+    ...(counts.voidCount > 0 ? [formatStatusCountLabel('VOID', counts.voidCount)] : []),
+    ...(counts.pendingCount > 0 ? [formatStatusCountLabel('PENDING', counts.pendingCount)] : []),
+  ];
+  const summaryLabel = summaryParts.join(', ');
 
   return (
     <div
       role="img"
-      aria-label={total > 0 ? `Distribuição: ${summaryLabel}` : 'Sem questões'}
+      aria-label={total > 0 ? `Desempenho: ${summaryLabel}` : 'Sem questões'}
       title={summaryLabel || 'Sem questões'}
       className={cn(
-        'flex h-2 w-24 shrink-0 overflow-hidden rounded-full bg-[var(--bg-surface-subtle)]',
+        'flex h-2 w-28 shrink-0 overflow-hidden rounded-full bg-slate-200/70 dark:bg-white/10',
         className,
       )}
     >
-      {total > 0
-        ? segments.map((seg) => {
-            const pct = (seg.count / total) * 100;
-            const meta = RESULT_STATUS_META[seg.key];
-            return (
-              <div
-                key={seg.key}
-                style={{
-                  width: `${pct}%`,
-                  ...meta.barStyle,
-                }}
-                className="h-full first:rounded-l-full last:rounded-r-full"
-              />
-            );
-          })
-        : null}
+      {hasScored ? (
+        <>
+          {counts.correctCount > 0 ? (
+            <div
+              style={{
+                width: `${correctPct}%`,
+                ...RESULT_STATUS_META.CORRECT.barStyle,
+              }}
+              className="h-full"
+            />
+          ) : null}
+          {counts.incorrectCount > 0 ? (
+            <div
+              style={{
+                width: `${incorrectPct}%`,
+                ...RESULT_STATUS_META.INCORRECT.barStyle,
+              }}
+              className="h-full"
+            />
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }
