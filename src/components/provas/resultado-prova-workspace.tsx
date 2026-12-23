@@ -589,8 +589,22 @@ export function ResultadoProvaWorkspace({
       {activeTab === 'geral' ? (
         <div className="space-y-6">
           {/* HERO CARD DE PONTUACAO (Qconcursos + Prism) */}
-          <section className="prism-hero p-5 sm:p-6">
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
+          <section className="prism-hero relative overflow-hidden bg-white/80 p-5 backdrop-blur-md sm:p-6 dark:bg-[var(--p-obsidian-850)]/90">
+            {/* Brilhos decorativos sutis (azul/violeta) */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-20 -left-16 h-60 w-60 rounded-full bg-blue-500/14 blur-3xl motion-safe:animate-[prism-orb-drift-a_14s_ease-in-out_infinite] dark:bg-blue-500/20"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -right-14 -bottom-24 h-64 w-64 rounded-full bg-violet-500/12 blur-3xl motion-safe:animate-[prism-orb-drift-b_18s_ease-in-out_infinite] dark:bg-violet-500/20"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-1/3 h-40 w-40 -translate-y-1/2 rounded-full bg-sky-400/10 blur-3xl motion-safe:animate-[prism-orb-drift-c_16s_ease-in-out_infinite] dark:bg-sky-400/12"
+            />
+
+            <div className="relative z-10 grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
               {/* Coluna Esquerda: Destaque Numerico */}
               <div className="space-y-3 lg:col-span-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -696,9 +710,17 @@ export function ResultadoProvaWorkspace({
               <button
                 type="button"
                 onClick={() => setActiveTab('materias')}
-                className="group flex items-start justify-between gap-4 rounded-[var(--radius-lg)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] p-5 text-left transition-all hover:brightness-95"
+                className="group relative flex items-start justify-between gap-4 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--status-correct-border)] bg-white/80 p-5 text-left backdrop-blur-md transition-all hover:border-emerald-500/35 hover:bg-white/90 dark:bg-[var(--p-obsidian-850)]/90 dark:hover:bg-[var(--p-obsidian-850)]"
               >
-                <div className="min-w-0 space-y-1">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-12 -left-10 h-36 w-36 rounded-full bg-emerald-500/14 blur-2xl motion-safe:animate-[prism-orb-drift-a_13s_ease-in-out_infinite] dark:bg-emerald-500/20"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -right-8 -bottom-14 h-40 w-40 rounded-full bg-teal-400/12 blur-2xl motion-safe:animate-[prism-orb-drift-c_16s_ease-in-out_infinite] dark:bg-teal-400/16"
+                />
+                <div className="relative z-10 min-w-0 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-semibold text-[var(--status-correct-fg)]">
                     <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
                     Ponto forte
@@ -711,7 +733,7 @@ export function ResultadoProvaWorkspace({
                     acertos
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-1 text-2xl font-bold text-[var(--status-correct-fg)] tabular-nums">
+                <div className="relative z-10 flex shrink-0 items-center gap-1 text-2xl font-bold text-[var(--status-correct-fg)] tabular-nums">
                   {formatPctHuman(bestSubjects[0].summary.overallAccuracyPct)}
                   <ArrowUpRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </div>
@@ -720,9 +742,17 @@ export function ResultadoProvaWorkspace({
               <button
                 type="button"
                 onClick={() => setActiveTab('materias')}
-                className="group flex items-start justify-between gap-4 rounded-[var(--radius-lg)] border border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] p-5 text-left transition-all hover:brightness-95"
+                className="group relative flex items-start justify-between gap-4 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--status-incorrect-border)] bg-white/80 p-5 text-left backdrop-blur-md transition-all hover:border-rose-500/35 hover:bg-white/90 dark:bg-[var(--p-obsidian-850)]/90 dark:hover:bg-[var(--p-obsidian-850)]"
               >
-                <div className="min-w-0 space-y-1">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-12 -right-10 h-36 w-36 rounded-full bg-rose-500/14 blur-2xl motion-safe:animate-[prism-orb-drift-b_15s_ease-in-out_infinite] dark:bg-rose-500/20"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -bottom-14 -left-8 h-40 w-40 rounded-full bg-red-400/10 blur-2xl motion-safe:animate-[prism-orb-drift-c_17s_ease-in-out_infinite] dark:bg-red-500/14"
+                />
+                <div className="relative z-10 min-w-0 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-semibold text-[var(--status-incorrect-fg)]">
                     <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                     Ponto de melhoria
@@ -735,7 +765,7 @@ export function ResultadoProvaWorkspace({
                     {attentionSubjects[0].summary.validQuestions} acertos
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-1 text-2xl font-bold text-[var(--status-incorrect-fg)] tabular-nums">
+                <div className="relative z-10 flex shrink-0 items-center gap-1 text-2xl font-bold text-[var(--status-incorrect-fg)] tabular-nums">
                   {formatPctHuman(attentionSubjects[0].summary.overallAccuracyPct)}
                   <ArrowUpRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                 </div>
