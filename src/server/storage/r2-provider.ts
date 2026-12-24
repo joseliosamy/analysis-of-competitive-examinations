@@ -26,14 +26,18 @@ export class R2StorageProvider implements StorageProvider {
   private readonly bucketName: string;
 
   constructor(config: R2StorageConfig) {
-    this.bucketName = config.bucketName;
+    this.bucketName = config.bucketName.trim();
     this.client = new S3Client({
       region: 'auto',
-      endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+      endpoint: `https://${config.accountId.trim()}.r2.cloudflarestorage.com`,
       credentials: {
-        accessKeyId: config.accessKeyId,
-        secretAccessKey: config.secretAccessKey,
+        accessKeyId: config.accessKeyId.trim(),
+        secretAccessKey: config.secretAccessKey.trim(),
       },
+      // Evita que @aws-sdk/client-s3 >= 3.729 injete x-amz-checksum-crc32 / x-amz-sdk-checksum-algorithm
+      // em URLs pre-assinadas de PUT, o que quebra preflight CORS no Cloudflare R2.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     });
   }
 

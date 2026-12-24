@@ -36,11 +36,28 @@ interface PresignedTarget {
 }
 
 async function uploadFileToTarget(file: File, target: PresignedTarget): Promise<void> {
-  const res = await fetch(target.uploadUrl, {
-    method: target.method || 'PUT',
-    headers: target.headers ?? { 'Content-Type': file.type || 'application/octet-stream' },
-    body: file,
-  });
+  let res: Response;
+  try {
+    res = await fetch(target.uploadUrl, {
+      method: target.method || 'PUT',
+      headers: target.headers ?? { 'Content-Type': file.type || 'application/octet-stream' },
+      body: file,
+    });
+  } catch (err) {
+    const isExternal = /^https?:\/\//i.test(target.uploadUrl);
+    if (isExternal) {
+      let host = 'storage externo';
+      try {
+        host = new URL(target.uploadUrl).host;
+      } catch {
+        // ignore
+      }
+      throw new Error(
+        `Falha de conexão/CORS ao enviar "${file.name}" para ${host}. Verifique a política CORS (método PUT e origem da Vercel) e o R2_ACCOUNT_ID.`,
+      );
+    }
+    throw err;
+  }
   if (!res.ok) {
     throw new Error(`Falha no upload de "${file.name}" (${res.status}).`);
   }
