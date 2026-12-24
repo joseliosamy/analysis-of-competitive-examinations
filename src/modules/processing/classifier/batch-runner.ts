@@ -45,6 +45,36 @@ function computeBackoffMs(attempt: number, baseDelayMs: number, retryAfterMs: nu
   return Math.min(exp + jitter, 15_000);
 }
 
+function normalizeSuggestedTaxonomy(
+  rawSubject: string | null | undefined,
+  rawPath: string[],
+): { subject: string; path: string[] } {
+  const splitParts = (rawSubject ?? '')
+    .split(/\s*>\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const subject = splitParts[0] || rawPath[0]?.trim() || 'A classificar';
+  const candidatePath = [
+    ...splitParts.slice(1),
+    ...rawPath.map((s) => s.trim()).filter(Boolean),
+  ];
+
+  // Remove duplicacao imediata do nome da materia ou segmentos repetidos no inicio do path
+  const cleanPath: string[] = [];
+  for (const seg of candidatePath) {
+    if (cleanPath.length === 0 && seg.toLowerCase() === subject.toLowerCase()) {
+      continue;
+    }
+    if (cleanPath[cleanPath.length - 1]?.toLowerCase() === seg.toLowerCase()) {
+      continue;
+    }
+    cleanPath.push(seg);
+  }
+
+  return { subject, path: cleanPath };
+}
+
 /**
  * Executa a classificacao taxonomica em lotes com:
  *  - Privacidade estrita: envia apenas { n, s, materials } (nunca u, g ou dados de usuario).
@@ -200,9 +230,12 @@ export async function runBatchedClassification(
           reviewRequiredSet.add(q.n);
         }
       } else {
-        // Nao polui o catalogo canonico: grava em taxonomy_suggestions como PENDING
-        const suggestedSubject = item.suggested_subject?.trim() || 'A classificar';
-        const suggestedPath = item.suggested_path.length > 0 ? item.suggested_path : [];
+        // Nao polui o catalogo canonico global: grava em taxonomy_suggestions como PENDING para o /admin,
+        // MAS aplica a sugestao na prova do usuario (draft.taxonomies + q.c) para nenhuma questao ficar sem materia.
+        const { subject: suggestedSubject, path: suggestedPath } = normalizeSuggestedTaxonomy(
+          item.suggested_subject,
+          item.suggested_path,
+        );
 
         await db.insert(taxonomySuggestions).values({
           jobId,
@@ -214,8 +247,16 @@ export async function runBatchedClassification(
         });
         suggestedQuestionNumbers.add(q.n);
         suggestionsCreated += 1;
+
+        const draftTaxId = ensureDraftTaxonomyId(
+          suggestedSubject,
+          suggestedPath,
+          item.confidence,
+        );
+        q.c = [draftTaxId];
+        unresolvedSet.delete(q.n);
+        // Mantem em review_required para o usuario conferir, mas ja aparece em Por Materia e Assunto.
         reviewRequiredSet.add(q.n);
-        unresolvedSet.add(q.n);
       }
     }
 

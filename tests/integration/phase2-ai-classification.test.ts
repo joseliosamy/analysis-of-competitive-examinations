@@ -301,8 +301,9 @@ describe('Fase 2 (Integração PGlite) — Classificação com IA em lotes, Priv
     expect((await handle.db.select().from(canonicalTopicNodes)).length).toBe(canonicalCountBefore);
 
     expect(secondRun.draft.validation?.review_required).toContain(2); // LOW
-    expect(secondRun.draft.validation?.review_required).toContain(3); // sugestao nova
-    expect(secondRun.draft.validation?.unresolved_classifications).toEqual([3]);
+    expect(secondRun.draft.validation?.review_required).toContain(3); // sugestao nova continua em review_required
+    expect(secondRun.draft.validation?.unresolved_classifications).toEqual([]); // aplicada no rascunho da prova
+    expect(secondRun.draft.questions.find((q) => q.n === 3)?.c.length).toBeGreaterThan(0);
 
     // 5. CONTRATO v2.0: rascunho final 120 itens passa integralmente em compactV2ImportSchema
     const finalParse = compactV2ImportSchema.safeParse(secondRun.draft);
