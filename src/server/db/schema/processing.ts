@@ -42,6 +42,7 @@ export interface ProcessingStorageKeysJson {
   answerKeyMimeType?: string | null;
   answerSheetMimeType?: string | null;
   rawAnswersText?: string | null;
+  answerKeyVersionType?: 'FINAL' | 'PROVISIONAL' | null;
 }
 
 export interface ProcessingProgressJson {

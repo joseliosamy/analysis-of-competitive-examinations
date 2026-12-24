@@ -16,8 +16,22 @@ export async function GET(
   if (!auth.ok) return auth.response;
 
   const { jobId } = await context.params;
+  const { searchParams } = new URL(request.url);
+  const includeReview = searchParams.get('includeReview') === '1';
   const db = await getDb();
   const service = new ProcessingJobService(db);
+
+  if (includeReview) {
+    const bundle = await service.getJobReviewBundle(auth.context.user.id, jobId);
+    if (!bundle) {
+      return NextResponse.json(
+        { ok: false, error: { code: 'NOT_FOUND', message: 'Job não encontrado.' } },
+        { status: 404, headers: NO_INDEX_HEADERS },
+      );
+    }
+    return NextResponse.json({ ok: true, data: bundle }, { status: 200, headers: NO_INDEX_HEADERS });
+  }
+
   const job = await service.getJobForUser(auth.context.user.id, jobId);
 
   if (!job) {

@@ -1,0 +1,610 @@
+'use client';
+
+import * as React from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  FileText,
+  Grid,
+  Loader2,
+  Play,
+  Sparkles,
+  Type,
+  Upload,
+} from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { parseAnswersText } from '@/modules/processing/answer-text-parser';
+import type { AnswerInputMode } from '@/server/db/schema/processing';
+import { ProcessingReviewWorkspace } from './processing-review-workspace';
+import type {
+  CanonicalCatalogItemDto,
+  ProcessingJobDto,
+  TaxonomySuggestionDto,
+} from './processing-types';
+
+type FlowStage = 'upload' | 'progress' | 'review';
+
+interface PresignedTarget {
+  uploadUrl: string;
+  method: string;
+  headers?: Record<string, string>;
+}
+
+async function uploadFileToTarget(file: File, target: PresignedTarget): Promise<void> {
+  const res = await fetch(target.uploadUrl, {
+    method: target.method || 'PUT',
+    headers: target.headers ?? { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+  if (!res.ok) {
+    throw new Error(`Falha no upload de "${file.name}" (${res.status}).`);
+  }
+}
+
+export function AutoProcessingFlow() {
+  const [stage, setStage] = React.useState<FlowStage>('upload');
+
+  // Passo 1: arquivos e modo de respostas
+  const [examFile, setExamFile] = React.useState<File | null>(null);
+  const [answerKeyFile, setAnswerKeyFile] = React.useState<File | null>(null);
+  const [answerKeyVersionType, setAnswerKeyVersionType] = React.useState<'FINAL' | 'PROVISIONAL'>(
+    'FINAL',
+  );
+  const [answerMode, setAnswerMode] = React.useState<AnswerInputMode>('MANUAL');
+  const [answerSheetFile, setAnswerSheetFile] = React.useState<File | null>(null);
+  const [rawAnswersText, setRawAnswersText] = React.useState('');
+
+  const [isStarting, setIsStarting] = React.useState(false);
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+
+  // Passo 2 & 3: job em andamento / revisao
+  const [job, setJob] = React.useState<ProcessingJobDto | null>(null);
+  const [suggestions, setSuggestions] = React.useState<TaxonomySuggestionDto[]>([]);
+  const [canonicalCatalog, setCanonicalCatalog] = React.useState<CanonicalCatalogItemDto[]>([]);
+  const [reviewSubMode, setReviewSubMode] = React.useState<'pending' | 'grid' | 'text'>('pending');
+  const [isResuming, setIsResuming] = React.useState(false);
+
+  const liveTextPreview = React.useMemo(
+    () => parseAnswersText(rawAnswersText),
+    [rawAnswersText],
+  );
+
+  const loadReviewBundle = React.useCallback(async (jobId: string) => {
+    const res = await fetch(`/api/processing-jobs/${jobId}?includeReview=1`, {
+      cache: 'no-store',
+    });
+    const json = (await res.json()) as {
+      ok: boolean;
+      data?: {
+        job: ProcessingJobDto;
+        suggestions?: TaxonomySuggestionDto[];
+        canonicalCatalog?: CanonicalCatalogItemDto[];
+      };
+    };
+    if (res.ok && json.ok && json.data?.job) {
+      setJob(json.data.job);
+      setSuggestions(json.data.suggestions ?? []);
+      setCanonicalCatalog(json.data.canonicalCatalog ?? []);
+    }
+  }, []);
+
+  // Polling leve enquanto o job estiver em processamento
+  React.useEffect(() => {
+    if (stage !== 'progress' || !job) return;
+    if (
+      job.status === 'READY_FOR_REVIEW' ||
+      job.status === 'COMMITTED' ||
+      job.status === 'FAILED'
+    ) {
+      return;
+    }
+
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/processing-jobs/${job.id}`, { cache: 'no-store' });
+        const json = (await res.json()) as { ok: boolean; data?: { job: ProcessingJobDto } };
+        if (res.ok && json.ok && json.data?.job) {
+          const updated = json.data.job;
+          setJob(updated);
+          if (updated.status === 'READY_FOR_REVIEW') {
+            await loadReviewBundle(updated.id);
+            setStage('review');
+          }
+        }
+      } catch {
+        // Ignora erro transitorio no polling
+      }
+    }, 2000);
+
+    return () => clearInterval(timer);
+  }, [stage, job, loadReviewBundle]);
+
+  async function handleStartProcessing(event: React.FormEvent) {
+    event.preventDefault();
+    setErrorMessage(null);
+
+    if (!examFile) {
+      setErrorMessage('Selecione o PDF do caderno de prova para começar.');
+      return;
+    }
+    if (answerMode === 'OMR' && !answerSheetFile) {
+      setErrorMessage(
+        'Selecione a foto/PDF da folha de respostas ou escolha outro modo de entrada.',
+      );
+      return;
+    }
+
+    setIsStarting(true);
+    try {
+      const createRes = await fetch('/api/processing-jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answerInputMode: answerMode,
+          answerKeyVersionType,
+          examFile: {
+            fileName: examFile.name,
+            mimeType: examFile.type || 'application/pdf',
+            sizeBytes: examFile.size,
+          },
+          ...(answerKeyFile
+            ? {
+                answerKeyFile: {
+                  fileName: answerKeyFile.name,
+                  mimeType: answerKeyFile.type || 'application/pdf',
+                  sizeBytes: answerKeyFile.size,
+                },
+              }
+            : {}),
+          ...(answerMode === 'OMR' && answerSheetFile
+            ? {
+                answerSheetFile: {
+                  fileName: answerSheetFile.name,
+                  mimeType: answerSheetFile.type || 'image/jpeg',
+                  sizeBytes: answerSheetFile.size,
+                },
+              }
+            : {}),
+          ...(answerMode === 'TEXT' && rawAnswersText.trim()
+            ? { rawAnswersText: rawAnswersText.trim() }
+            : {}),
+        }),
+      });
+
+      const created = (await createRes.json()) as {
+        ok: boolean;
+        data?: {
+          job: ProcessingJobDto;
+          uploadUrls: {
+            exam: PresignedTarget;
+            answerKey?: PresignedTarget;
+            answerSheet?: PresignedTarget;
+          };
+        };
+        error?: { message: string };
+      };
+
+      if (!createRes.ok || !created.ok || !created.data) {
+        setErrorMessage(created.error?.message ?? 'Não foi possível iniciar o processamento.');
+        return;
+      }
+
+      // Uploads diretos via presigned URL (ou endpoint local em dev)
+      await uploadFileToTarget(examFile, created.data.uploadUrls.exam);
+      if (answerKeyFile && created.data.uploadUrls.answerKey) {
+        await uploadFileToTarget(answerKeyFile, created.data.uploadUrls.answerKey);
+      }
+      if (answerMode === 'OMR' && answerSheetFile && created.data.uploadUrls.answerSheet) {
+        await uploadFileToTarget(answerSheetFile, created.data.uploadUrls.answerSheet);
+      }
+
+      setJob(created.data.job);
+      setStage('progress');
+
+      const startRes = await fetch(`/api/processing-jobs/${created.data.job.id}/start`, {
+        method: 'POST',
+      });
+      const started = (await startRes.json()) as {
+        ok: boolean;
+        data?: { job: ProcessingJobDto };
+        error?: { message: string };
+      };
+
+      if (!startRes.ok || !started.ok || !started.data?.job) {
+        setErrorMessage(started.error?.message ?? 'Falha ao executar o processamento da prova.');
+        return;
+      }
+
+      const finalJob = started.data.job;
+      setJob(finalJob);
+      if (finalJob.status === 'READY_FOR_REVIEW') {
+        await loadReviewBundle(finalJob.id);
+        setReviewSubMode(answerMode === 'MANUAL' ? 'grid' : 'pending');
+        setStage('review');
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Erro ao enviar arquivos.');
+    } finally {
+      setIsStarting(false);
+    }
+  }
+
+  async function handleResumeClassification() {
+    if (!job) return;
+    setIsResuming(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch(`/api/processing-jobs/${job.id}/resume-classification`, {
+        method: 'POST',
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { job: ProcessingJobDto };
+        error?: { message: string };
+      };
+      if (!res.ok || !json.ok || !json.data?.job) {
+        setErrorMessage(json.error?.message ?? 'Não foi possível retomar a classificação.');
+        return;
+      }
+      setJob(json.data.job);
+      if (json.data.job.status === 'READY_FOR_REVIEW') {
+        await loadReviewBundle(json.data.job.id);
+        setStage('review');
+      }
+    } catch {
+      setErrorMessage('Erro de comunicação ao retomar classificação.');
+    } finally {
+      setIsResuming(false);
+    }
+  }
+
+  async function openReviewDirectly(subMode: 'pending' | 'grid' | 'text') {
+    if (!job) return;
+    await loadReviewBundle(job.id);
+    setReviewSubMode(subMode);
+    setStage('review');
+  }
+
+  const omrFailedWarning = job?.warningsJson.find((w) =>
+    w.toLowerCase().includes('folha') || w.toLowerCase().includes('omr'),
+  );
+  const isPausedClassifying =
+    job?.status === 'CLASSIFYING' && (job.warningsJson?.length ?? 0) > 0;
+
+  if (stage === 'review' && job?.draftPayloadJson) {
+    return (
+      <ProcessingReviewWorkspace
+        initialJob={job}
+        initialSuggestions={suggestions}
+        canonicalCatalog={canonicalCatalog}
+        initialAnswerSubMode={reviewSubMode}
+        onJobUpdated={(updated) => setJob(updated)}
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {errorMessage ? (
+        <Alert variant="error" role="alert" className="flex items-start gap-2">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{errorMessage}</span>
+        </Alert>
+      ) : null}
+
+      {/* PASSO 1: UPLOAD */}
+      {stage === 'upload' ? (
+        <form onSubmit={handleStartProcessing} className="space-y-5">
+          <Card>
+            <CardContent className="space-y-5 pt-6">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {/* Caderno de prova */}
+                <label className="flex cursor-pointer flex-col gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-4 transition-colors hover:border-[var(--brand-primary)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                      <FileText className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
+                      Caderno de prova (PDF)
+                    </span>
+                    <Badge variant={examFile ? 'correct' : 'neutral'}>
+                      {examFile ? 'Selecionado' : 'Obrigatório'}
+                    </Badge>
+                  </div>
+                  <p className="truncate text-xs text-[var(--text-secondary)]">
+                    {examFile ? examFile.name : 'Clique para selecionar o PDF da prova'}
+                  </p>
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    onChange={(e) => setExamFile(e.target.files?.[0] ?? null)}
+                    className="sr-only"
+                    aria-label="Upload do caderno de prova em PDF"
+                  />
+                </label>
+
+                {/* Gabarito oficial */}
+                <div className="space-y-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-4">
+                  <label className="flex cursor-pointer flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                        <Upload className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
+                        Gabarito oficial (PDF)
+                      </span>
+                      <Badge variant={answerKeyFile ? 'correct' : 'neutral'}>
+                        {answerKeyFile ? 'Selecionado' : 'Recomendado'}
+                      </Badge>
+                    </div>
+                    <p className="truncate text-xs text-[var(--text-secondary)]">
+                      {answerKeyFile ? answerKeyFile.name : 'Clique para selecionar o PDF do gabarito'}
+                    </p>
+                    <input
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      onChange={(e) => setAnswerKeyFile(e.target.files?.[0] ?? null)}
+                      className="sr-only"
+                      aria-label="Upload do gabarito oficial em PDF"
+                    />
+                  </label>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <label
+                      htmlFor="key-version-type"
+                      className="text-[11px] text-[var(--text-secondary)]"
+                    >
+                      Tipo do gabarito:
+                    </label>
+                    <select
+                      id="key-version-type"
+                      value={answerKeyVersionType}
+                      onChange={(e) =>
+                        setAnswerKeyVersionType(e.target.value as 'FINAL' | 'PROVISIONAL')
+                      }
+                      className="h-7 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+                    >
+                      <option value="FINAL">Definitivo (FINAL)</option>
+                      <option value="PROVISIONAL">Preliminar (PROVISIONAL)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* 3 opcoes de entrada das respostas do candidato */}
+              <div className="space-y-3">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Como você deseja informar suas respostas?
+                </h2>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {[
+                    {
+                      mode: 'OMR' as const,
+                      title: 'Foto / PDF da folha',
+                      desc: 'Leitura automática (OMR)',
+                      icon: Camera,
+                    },
+                    {
+                      mode: 'TEXT' as const,
+                      title: 'Entrada por texto',
+                      desc: 'Cole CEECC-E ou 1C 2E 3-',
+                      icon: Type,
+                    },
+                    {
+                      mode: 'MANUAL' as const,
+                      title: 'Grade manual rápida',
+                      desc: 'Preencha com teclas C / E / Espaço',
+                      icon: Grid,
+                    },
+                  ].map((opt) => {
+                    const Icon = opt.icon;
+                    const active = answerMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        onClick={() => setAnswerMode(opt.mode)}
+                        className={`rounded-[var(--radius-md)] border p-3.5 text-left transition-all ${
+                          active
+                            ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10 ring-1 ring-[var(--brand-primary)]/40'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <Icon
+                          className={`h-4 w-4 ${active ? 'text-[var(--brand-primary)]' : 'text-[var(--text-secondary)]'}`}
+                          aria-hidden="true"
+                        />
+                        <p className="mt-2 text-xs font-semibold text-[var(--text-primary)]">
+                          {opt.title}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{opt.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {answerMode === 'OMR' ? (
+                  <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4">
+                    <label className="flex cursor-pointer items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[var(--text-primary)]">
+                        {answerSheetFile
+                          ? `Folha selecionada: ${answerSheetFile.name}`
+                          : 'Enviar JPG, PNG, WEBP ou PDF da folha de respostas'}
+                      </span>
+                      <Badge variant={answerSheetFile ? 'correct' : 'neutral'}>
+                        {answerSheetFile ? 'OK' : 'Selecionar'}
+                      </Badge>
+                      <input
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                        onChange={(e) => setAnswerSheetFile(e.target.files?.[0] ?? null)}
+                        className="sr-only"
+                        aria-label="Upload da folha de respostas"
+                      />
+                    </label>
+                    <p className="text-[11px] text-[var(--text-secondary)]">
+                      Se a leitura automática falhar, você poderá preencher na grade manual ou por
+                      texto sem perder o caderno nem o gabarito.
+                    </p>
+                  </div>
+                ) : null}
+
+                {answerMode === 'TEXT' ? (
+                  <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4">
+                    <textarea
+                      rows={4}
+                      value={rawAnswersText}
+                      onChange={(e) => setRawAnswersText(e.target.value)}
+                      placeholder="Ex.: CEECC-EC... ou 1C 2E 3- 4: C (use -, ., _ ou B para branco)"
+                      className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 font-mono text-xs text-[var(--text-primary)]"
+                    />
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]">
+                      <span>
+                        Reconhecidas:{' '}
+                        <strong className="text-[var(--text-primary)] tabular-nums">
+                          {liveTextPreview.items.filter((i) => i.status === 'ANSWERED').length}
+                        </strong>
+                      </span>
+                      <span>
+                        Em branco:{' '}
+                        <strong className="text-[var(--text-primary)] tabular-nums">
+                          {liveTextPreview.items.filter((i) => i.status === 'BLANK').length}
+                        </strong>
+                      </span>
+                      {liveTextPreview.errors.length > 0 ? (
+                        <span className="text-[var(--status-incorrect-fg)]">
+                          {liveTextPreview.errors[0]}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <Button type="submit" disabled={isStarting || !examFile}>
+                  {isStarting ? (
+                    <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                  )}
+                  Processar prova automaticamente
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </form>
+      ) : null}
+
+      {/* PASSO 2: PROGRESSO */}
+      {stage === 'progress' && job ? (
+        <Card>
+          <CardContent className="space-y-5 pt-6">
+            {job.reusedExamSource ? (
+              <div className="inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3 py-1.5 text-xs font-medium text-[var(--status-correct-fg)]">
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                Prova já catalogada — extração e IA reaproveitadas (0 tokens)
+              </div>
+            ) : null}
+
+            <div className="space-y-2.5">
+              {[
+                { key: 'EXTRACTING_PDF', label: 'Extraindo caderno' },
+                { key: 'EXTRACTING_KEY', label: 'Lendo gabarito' },
+                { key: 'READING_OMR', label: 'Lendo respostas' },
+                {
+                  key: 'CLASSIFYING',
+                  label:
+                    job.progressJson?.batchesTotal
+                      ? `Classificando assuntos (Lote ${job.progressJson.batchesDone ?? 0} de ${job.progressJson.batchesTotal})`
+                      : 'Classificando assuntos',
+                },
+              ].map((stepItem) => {
+                const done = job.progressJson?.completedSteps?.includes(stepItem.key);
+                const current = job.status === stepItem.key;
+                return (
+                  <div
+                    key={stepItem.key}
+                    className={`flex items-center gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-sm ${
+                      current
+                        ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10 font-medium text-[var(--text-primary)]'
+                        : done
+                          ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] text-[var(--status-correct-fg)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {done ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    ) : current ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <span className="h-4 w-4 shrink-0 rounded-full border border-current opacity-40" />
+                    )}
+                    <span>{stepItem.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {omrFailedWarning ? (
+              <Alert variant="warning" className="space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{omrFailedWarning}</span>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => openReviewDirectly('grid')}
+                  >
+                    Preencher na grade manual
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => openReviewDirectly('text')}
+                  >
+                    Colar/digitar em texto
+                  </Button>
+                </div>
+              </Alert>
+            ) : null}
+
+            {isPausedClassifying ? (
+              <Alert variant="warning" className="space-y-2">
+                <p className="font-medium">
+                  A classificação pausou temporariamente (progresso salvo: lote{' '}
+                  {job.progressJson?.batchesDone ?? 0} de {job.progressJson?.batchesTotal ?? '?'}).
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isResuming}
+                    onClick={handleResumeClassification}
+                  >
+                    {isResuming ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : null}
+                    Continuar classificação
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => openReviewDirectly('pending')}
+                  >
+                    Ir para revisão mesmo assim
+                  </Button>
+                </div>
+              </Alert>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+    </div>
+  );
+}

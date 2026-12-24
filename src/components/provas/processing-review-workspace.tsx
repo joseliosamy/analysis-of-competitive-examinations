@@ -1,0 +1,1063 @@
+'use client';
+
+import * as React from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  CircleDashed,
+  Download,
+  FileWarning,
+  Grid,
+  Keyboard,
+  Loader2,
+  Save,
+  Sparkles,
+  Tags,
+  Type,
+  XCircle,
+} from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import type { CompactV2ImportPayload } from '@/modules/imports/compact-v2-adapter';
+import { parseAnswersText } from '@/modules/processing/answer-text-parser';
+import {
+  computeDraftSummary,
+  findSuspiciousStatementIssues,
+  recomputeDraftValidation,
+} from '@/modules/processing/draft-utils';
+import type {
+  CanonicalCatalogItemDto,
+  ProcessingJobDto,
+  TaxonomySuggestionDto,
+} from './processing-types';
+import { QuickAnswerGrid } from './quick-answer-grid';
+
+type ReviewTab = 'answers' | 'official' | 'text' | 'classifications';
+type AnswerSubMode = 'pending' | 'grid' | 'text';
+
+interface ProcessingReviewWorkspaceProps {
+  initialJob: ProcessingJobDto;
+  initialSuggestions: TaxonomySuggestionDto[];
+  canonicalCatalog: CanonicalCatalogItemDto[];
+  initialAnswerSubMode?: AnswerSubMode;
+  onJobUpdated: (job: ProcessingJobDto) => void;
+}
+
+export function ProcessingReviewWorkspace({
+  initialJob,
+  initialSuggestions,
+  canonicalCatalog,
+  initialAnswerSubMode = 'pending',
+  onJobUpdated,
+}: ProcessingReviewWorkspaceProps) {
+  const router = useRouter();
+  const [draft, setDraft] = React.useState<CompactV2ImportPayload>(() =>
+    recomputeDraftValidation(initialJob.draftPayloadJson!),
+  );
+  const [suggestions, setSuggestions] =
+    React.useState<TaxonomySuggestionDto[]>(initialSuggestions);
+  const [keyVersionType, setKeyVersionType] = React.useState<'FINAL' | 'PROVISIONAL'>(
+    initialJob.storageKeysJson?.answerKeyVersionType ?? 'FINAL',
+  );
+  const [activeTab, setActiveTab] = React.useState<ReviewTab>('answers');
+  const [answerSubMode, setAnswerSubMode] = React.useState<AnswerSubMode>(initialAnswerSubMode);
+  const [rawTextInput, setRawTextInput] = React.useState(
+    initialJob.storageKeysJson?.rawAnswersText ?? '',
+  );
+  const [isDirty, setIsDirty] = React.useState(false);
+  const [isSaving, setIsSaving] = React.useState(false);
+  const [isCommitting, setIsCommitting] = React.useState(false);
+  const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+
+  const summary = React.useMemo(() => computeDraftSummary(draft), [draft]);
+  const textPreview = React.useMemo(
+    () => parseAnswersText(rawTextInput, draft.questions.length),
+    [rawTextInput, draft.questions.length],
+  );
+
+  const cropByQuestion = React.useMemo(() => {
+    const map = new Map<number, ProcessingJobDto['omrCropsJson'][number]>();
+    for (const c of initialJob.omrCropsJson ?? []) {
+      map.set(c.questionNumber, c);
+    }
+    return map;
+  }, [initialJob.omrCropsJson]);
+
+  const taxMap = React.useMemo(
+    () => new Map(draft.taxonomies.map((t) => [t.id, t])),
+    [draft.taxonomies],
+  );
+
+  const pendingAnswerItems = React.useMemo(
+    () =>
+      draft.questions.filter((q) => {
+        const s = q.u.status.toUpperCase();
+        return s === 'UNREADABLE' || s === 'UNKNOWN' || cropByQuestion.has(q.n);
+      }),
+    [draft.questions, cropByQuestion],
+  );
+
+  const pendingOfficialItems = React.useMemo(
+    () =>
+      draft.questions.filter((q) => {
+        const s = q.g.status.toUpperCase();
+        return s === 'UNKNOWN' || s === 'VOID';
+      }),
+    [draft.questions],
+  );
+
+  const statementIssueItems = React.useMemo(
+    () =>
+      draft.questions
+        .map((q) => ({ q, issues: findSuspiciousStatementIssues(q.s) }))
+        .filter((item) => item.issues.length > 0),
+    [draft.questions],
+  );
+
+  const pendingClassificationItems = React.useMemo(() => {
+    const suggByQ = new Map(suggestions.map((s) => [s.questionNumber, s]));
+    return draft.questions
+      .filter((q) => {
+        if (!q.c || q.c.length === 0) return true;
+        if (q.c.some((cid) => taxMap.get(cid)?.confidence === 'LOW')) return true;
+        return suggByQ.has(q.n) && suggByQ.get(q.n)?.status === 'PENDING';
+      })
+      .map((q) => ({ q, suggestion: suggByQ.get(q.n) ?? null }));
+  }, [draft.questions, taxMap, suggestions]);
+
+  function updateExamField<K extends keyof CompactV2ImportPayload['exam']>(
+    key: K,
+    value: CompactV2ImportPayload['exam'][K],
+  ) {
+    setDraft((prev) => recomputeDraftValidation({ ...prev, exam: { ...prev.exam, [key]: value } }));
+    setIsDirty(true);
+  }
+
+  function updateScoringField<
+    K extends keyof NonNullable<CompactV2ImportPayload['exam']['scoring']>,
+  >(key: K, value: NonNullable<CompactV2ImportPayload['exam']['scoring']>[K]) {
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        exam: {
+          ...prev.exam,
+          scoring: {
+            correct: prev.exam.scoring?.correct ?? 1,
+            wrong: prev.exam.scoring?.wrong ?? -1,
+            blank: prev.exam.scoring?.blank ?? 0,
+            void_policy: prev.exam.scoring?.void_policy ?? 'AWARD_TO_ALL',
+            allow_negative: prev.exam.scoring?.allow_negative ?? true,
+            [key]: value,
+          },
+        },
+      }),
+    );
+    setIsDirty(true);
+  }
+
+  function updateQuestionAnswer(
+    n: number,
+    status: 'ANSWERED' | 'BLANK' | 'NOT_PROVIDED',
+    value: 'TRUE' | 'FALSE' | null,
+  ) {
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) =>
+          q.n === n ? { ...q, u: { status, value: status === 'ANSWERED' ? value : null } } : q,
+        ),
+      }),
+    );
+    setIsDirty(true);
+  }
+
+  function handleMarkRemainingBlank() {
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) => {
+          const s = q.u.status.toUpperCase();
+          if (s === 'ANSWERED' || s === 'BLANK') return q;
+          return { ...q, u: { status: 'BLANK', value: null } };
+        }),
+      }),
+    );
+    setIsDirty(true);
+  }
+
+  function updateOfficialKey(
+    n: number,
+    status: 'FINAL' | 'PROVISIONAL' | 'VOID' | 'UNKNOWN',
+    value: 'TRUE' | 'FALSE' | null,
+  ) {
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) =>
+          q.n === n ? { ...q, g: { status, value: status === 'VOID' ? null : value } } : q,
+        ),
+      }),
+    );
+    setIsDirty(true);
+  }
+
+  function updateQuestionStatement(n: number, statement: string) {
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) => (q.n === n ? { ...q, s: statement } : q)),
+      }),
+    );
+    setIsDirty(true);
+  }
+
+  function assignCanonicalNode(n: number, canonicalNodeId: string) {
+    if (!canonicalNodeId) {
+      setDraft((prev) =>
+        recomputeDraftValidation({
+          ...prev,
+          questions: prev.questions.map((q) => (q.n === n ? { ...q, c: [] } : q)),
+        }),
+      );
+      setIsDirty(true);
+      return;
+    }
+    const item = canonicalCatalog.find((c) => c.id === canonicalNodeId);
+    if (!item) return;
+
+    const taxId = `CANON_${item.id}`;
+    setDraft((prev) => {
+      const hasTax = prev.taxonomies.some((t) => t.id === taxId);
+      const nextTaxonomies = hasTax
+        ? prev.taxonomies
+        : [
+            ...prev.taxonomies,
+            {
+              id: taxId,
+              subject: item.subjectName,
+              path: item.path,
+              confidence: 'HIGH' as const,
+            },
+          ];
+      return recomputeDraftValidation({
+        ...prev,
+        taxonomies: nextTaxonomies,
+        questions: prev.questions.map((q) => (q.n === n ? { ...q, c: [taxId] } : q)),
+      });
+    });
+    setSuggestions((prev) =>
+      prev.map((s) => (s.questionNumber === n ? { ...s, status: 'APPROVED' } : s)),
+    );
+    setIsDirty(true);
+  }
+
+  async function applyTextAnswers() {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsSaving(true);
+    try {
+      const res = await fetch(`/api/processing-jobs/${initialJob.id}/answers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'TEXT', rawText: rawTextInput }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { job: ProcessingJobDto; parseResult: { errors: string[]; appliedCount: number } };
+        error?: { message: string };
+      };
+      if (!res.ok || !json.ok || !json.data) {
+        setErrorMessage(json.error?.message ?? 'Não foi possível aplicar as respostas em texto.');
+        return;
+      }
+      if (json.data.job.draftPayloadJson) {
+        setDraft(recomputeDraftValidation(json.data.job.draftPayloadJson));
+      }
+      onJobUpdated(json.data.job);
+      setIsDirty(false);
+      setStatusMessage(
+        `${json.data.parseResult.appliedCount} resposta(s) aplicada(s) a partir do texto.`,
+      );
+    } catch {
+      setErrorMessage('Erro de comunicação ao aplicar respostas em texto.');
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function saveDraftToServer(): Promise<boolean> {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsSaving(true);
+    try {
+      const res = await fetch(`/api/processing-jobs/${initialJob.id}/draft`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          exam: {
+            title: draft.exam.title ?? null,
+            institution: draft.exam.institution ?? null,
+            contest: draft.exam.contest ?? null,
+            board: draft.exam.board ?? null,
+            year: draft.exam.year ?? null,
+            exam_date: draft.exam.exam_date ?? null,
+            positions: draft.exam.positions ?? [],
+            scoring: draft.exam.scoring,
+          },
+          bookletCode: draft.booklets[0]?.code ?? null,
+          answerKeyVersionType: keyVersionType,
+          newTaxonomies: draft.taxonomies,
+          questions: draft.questions.map((q) => ({
+            n: q.n,
+            s: q.s,
+            u: q.u,
+            g: q.g,
+            c: q.c,
+          })),
+          resolveSuggestions: suggestions
+            .filter((s) => s.status !== 'PENDING')
+            .map((s) => ({ id: s.id, status: s.status as 'APPROVED' | 'MERGED' | 'REJECTED' })),
+        }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { job: ProcessingJobDto };
+        error?: { message: string };
+      };
+      if (!res.ok || !json.ok || !json.data) {
+        setErrorMessage(json.error?.message ?? 'Não foi possível salvar as alterações.');
+        return false;
+      }
+      if (json.data.job.draftPayloadJson) {
+        setDraft(recomputeDraftValidation(json.data.job.draftPayloadJson));
+      }
+      onJobUpdated(json.data.job);
+      setIsDirty(false);
+      setStatusMessage('Alterações salvas com sucesso.');
+      return true;
+    } catch {
+      setErrorMessage('Erro de comunicação ao salvar alterações.');
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function handleCommit() {
+    setErrorMessage(null);
+    if (isDirty) {
+      const saved = await saveDraftToServer();
+      if (!saved) return;
+    }
+    setIsCommitting(true);
+    try {
+      const res = await fetch(`/api/processing-jobs/${initialJob.id}/commit`, {
+        method: 'POST',
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: { examId: string };
+        error?: { message: string };
+      };
+      if (!res.ok || !json.ok || !json.data?.examId) {
+        setErrorMessage(json.error?.message ?? 'Não foi possível confirmar a importação.');
+        return;
+      }
+      router.push(`/provas/${json.data.examId}`);
+      router.refresh();
+    } catch {
+      setErrorMessage('Erro inesperado ao confirmar a prova.');
+    } finally {
+      setIsCommitting(false);
+    }
+  }
+
+  const formattedNetScore = summary.netScore.toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+
+  return (
+    <div className="space-y-5 pb-24">
+      {initialJob.reusedExamSource ? (
+        <div className="inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3 py-1.5 text-xs font-medium text-[var(--status-correct-fg)]">
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          Prova já catalogada — extração e IA reaproveitadas (0 tokens)
+        </div>
+      ) : null}
+
+      {errorMessage ? (
+        <Alert variant="error" role="alert" className="flex items-start gap-2">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{errorMessage}</span>
+        </Alert>
+      ) : null}
+
+      {statusMessage ? (
+        <Alert variant="success" className="flex items-start gap-2">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{statusMessage}</span>
+        </Alert>
+      ) : null}
+
+      {/* Cabecalho editavel + Regras de pontuacao + Previa da nota */}
+      <Card>
+        <CardContent className="space-y-4 pt-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-[var(--text-primary)]">
+                Revisão da Prova antes de importar
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                Ajuste metadados, regras de pontuação ou pendências. Sua nota prévia é atualizada
+                automaticamente.
+              </p>
+            </div>
+            <div className="rounded-[var(--radius-md)] border border-[var(--brand-primary)]/30 bg-[var(--brand-primary)]/10 px-4 py-2 text-right">
+              <p className="text-[11px] font-medium text-[var(--text-secondary)]">
+                Prévia da nota líquida
+              </p>
+              <p className="text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+                {formattedNetScore}
+                <span className="ml-1 text-xs font-normal text-[var(--text-secondary)]">
+                  / {summary.maxPossibleScore.toLocaleString('pt-BR')} pts
+                </span>
+              </p>
+            </div>
+          </div>
+
+          {/* Metadados editaveis */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-1 sm:col-span-2">
+              <label htmlFor="rev-title" className="text-xs font-medium text-[var(--text-secondary)]">
+                Título / Concurso
+              </label>
+              <Input
+                id="rev-title"
+                value={draft.exam.title ?? ''}
+                onChange={(e) => updateExamField('title', e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rev-inst" className="text-xs font-medium text-[var(--text-secondary)]">
+                Órgão
+              </label>
+              <Input
+                id="rev-inst"
+                value={draft.exam.institution ?? ''}
+                onChange={(e) => updateExamField('institution', e.target.value || null)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rev-board" className="text-xs font-medium text-[var(--text-secondary)]">
+                Banca
+              </label>
+              <Input
+                id="rev-board"
+                value={draft.exam.board ?? ''}
+                onChange={(e) => updateExamField('board', e.target.value || null)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rev-year" className="text-xs font-medium text-[var(--text-secondary)]">
+                Ano da edição
+              </label>
+              <Input
+                id="rev-year"
+                type="number"
+                value={draft.exam.year ?? ''}
+                onChange={(e) =>
+                  updateExamField(
+                    'year',
+                    e.target.value ? Number.parseInt(e.target.value, 10) : null,
+                  )
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rev-date" className="text-xs font-medium text-[var(--text-secondary)]">
+                Data de aplicação
+              </label>
+              <Input
+                id="rev-date"
+                type="date"
+                value={draft.exam.exam_date ?? ''}
+                onChange={(e) => updateExamField('exam_date', e.target.value || null)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rev-pos" className="text-xs font-medium text-[var(--text-secondary)]">
+                Cargo
+              </label>
+              <Input
+                id="rev-pos"
+                value={draft.exam.positions?.[0] ?? ''}
+                onChange={(e) =>
+                  updateExamField('positions', e.target.value ? [e.target.value] : [])
+                }
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="rev-booklet" className="text-xs font-medium text-[var(--text-secondary)]">
+                Caderno
+              </label>
+              <Input
+                id="rev-booklet"
+                value={draft.booklets[0]?.code ?? ''}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  setDraft((prev) =>
+                    recomputeDraftValidation({
+                      ...prev,
+                      booklets: prev.booklets.length
+                        ? [{ ...prev.booklets[0]!, code }, ...prev.booklets.slice(1)]
+                        : [{ id: 'B1', code, version: null, expected_questions: prev.questions.length }],
+                    }),
+                  );
+                  setIsDirty(true);
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Regras de pontuacao */}
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3.5">
+            <p className="mb-2.5 text-xs font-semibold text-[var(--text-primary)]">
+              Regras de pontuação
+            </p>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="space-y-1">
+                <label htmlFor="sc-correct" className="text-[11px] text-[var(--text-secondary)]">
+                  Acerto
+                </label>
+                <Input
+                  id="sc-correct"
+                  type="number"
+                  step="0.5"
+                  value={draft.exam.scoring?.correct ?? 1}
+                  onChange={(e) =>
+                    updateScoringField('correct', Number.parseFloat(e.target.value) || 0)
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="sc-wrong" className="text-[11px] text-[var(--text-secondary)]">
+                  Erro
+                </label>
+                <Input
+                  id="sc-wrong"
+                  type="number"
+                  step="0.5"
+                  value={draft.exam.scoring?.wrong ?? -1}
+                  onChange={(e) =>
+                    updateScoringField('wrong', Number.parseFloat(e.target.value) || 0)
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="sc-blank" className="text-[11px] text-[var(--text-secondary)]">
+                  Em branco
+                </label>
+                <Input
+                  id="sc-blank"
+                  type="number"
+                  step="0.5"
+                  value={draft.exam.scoring?.blank ?? 0}
+                  onChange={(e) =>
+                    updateScoringField('blank', Number.parseFloat(e.target.value) || 0)
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="sc-void" className="text-[11px] text-[var(--text-secondary)]">
+                  Anuladas
+                </label>
+                <select
+                  id="sc-void"
+                  value={draft.exam.scoring?.void_policy ?? 'AWARD_TO_ALL'}
+                  onChange={(e) => updateScoringField('void_policy', e.target.value)}
+                  className="h-9 w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+                >
+                  <option value="AWARD_TO_ALL">Ponto para todos</option>
+                  <option value="EXCLUDE_FROM_TOTAL">Excluir do total</option>
+                </select>
+              </div>
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.exam.scoring?.allow_negative ?? true}
+                    onChange={(e) => updateScoringField('allow_negative', e.target.checked)}
+                  />
+                  Nota negativa
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Resumo numerico */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] p-2.5 text-center">
+              <p className="text-[11px] text-[var(--text-secondary)]">Extraídas</p>
+              <p className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
+                {summary.extractedQuestions}
+              </p>
+            </div>
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] p-2.5 text-center">
+              <p className="text-[11px] text-[var(--text-secondary)]">Respondidas</p>
+              <p className="text-lg font-semibold text-[var(--status-correct-fg)] tabular-nums">
+                {summary.answeredCount}
+              </p>
+            </div>
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] p-2.5 text-center">
+              <p className="text-[11px] text-[var(--text-secondary)]">Em branco</p>
+              <p className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
+                {summary.blankCount}
+              </p>
+            </div>
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] p-2.5 text-center">
+              <p className="text-[11px] text-[var(--text-secondary)]">Anuladas</p>
+              <p className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
+                {summary.voidCount}
+              </p>
+            </div>
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] p-2.5 text-center">
+              <p className="text-[11px] text-[var(--text-secondary)]">Pendências</p>
+              <p className="text-lg font-semibold text-[var(--text-primary)] tabular-nums">
+                {summary.pendingTotalCount}
+              </p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Abas filtradas por pendencia */}
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Categorias de revisão">
+        {[
+          {
+            id: 'answers' as const,
+            label: 'Respostas',
+            count: pendingAnswerItems.length,
+            icon: Grid,
+          },
+          {
+            id: 'official' as const,
+            label: 'Gabarito Oficial',
+            count: pendingOfficialItems.length,
+            icon: CheckCircle2,
+          },
+          {
+            id: 'text' as const,
+            label: 'Texto e Formatação',
+            count: statementIssueItems.length,
+            icon: FileWarning,
+          },
+          {
+            id: 'classifications' as const,
+            label: 'Classificações',
+            count: pendingClassificationItems.length,
+            icon: Tags,
+          },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] border px-3.5 py-2 text-xs font-medium transition-all ${
+                active
+                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white shadow-sm'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              {tab.label}
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                  active ? 'bg-white/20 text-white' : 'bg-[var(--bg-surface-subtle)] text-[var(--text-primary)]'
+                }`}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ABA 1: RESPOSTAS */}
+      {activeTab === 'answers' ? (
+        <Card>
+          <CardContent className="space-y-4 pt-6">
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
+              {[
+                { id: 'pending' as const, label: `Pendências (${pendingAnswerItems.length})`, icon: AlertTriangle },
+                { id: 'grid' as const, label: `Grade completa (1–${draft.questions.length})`, icon: Keyboard },
+                { id: 'text' as const, label: 'Entrada por texto', icon: Type },
+              ].map((m) => {
+                const Icon = m.icon;
+                const active = answerSubMode === m.id;
+                return (
+                  <Button
+                    key={m.id}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'primary' : 'secondary'}
+                    onClick={() => setAnswerSubMode(m.id)}
+                  >
+                    <Icon className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    {m.label}
+                  </Button>
+                );
+              })}
+            </div>
+
+            {answerSubMode === 'pending' ? (
+              pendingAnswerItems.length === 0 ? (
+                <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] p-6 text-center text-sm text-[var(--text-secondary)]">
+                  Nenhuma pendência de leitura OMR. Você pode revisar na grade completa ou confirmar
+                  a importação.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {pendingAnswerItems.map((q) => {
+                    const crop = cropByQuestion.get(q.n);
+                    return (
+                      <div
+                        key={q.n}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3"
+                      >
+                        <div className="flex items-center gap-3">
+                          <span className="text-sm font-semibold text-[var(--text-primary)] tabular-nums">
+                            #{String(q.n).padStart(3, '0')}
+                          </span>
+                          {crop?.imageDataUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={crop.imageDataUrl}
+                              alt={`Recorte da folha de respostas da questão ${q.n}`}
+                              className="h-10 w-auto rounded border border-[var(--border-subtle)] object-contain"
+                            />
+                          ) : null}
+                          <div className="text-xs text-[var(--text-secondary)]">
+                            {crop ? (
+                              <Badge variant="pending">
+                                {crop.reason === 'DOUBLE_MARK'
+                                  ? 'Dupla marcação'
+                                  : crop.reason === 'DIVERGENT'
+                                    ? 'Divergência bolha/grifo'
+                                    : 'Ilegível'}
+                              </Badge>
+                            ) : (
+                              <Badge variant="pending">Sem leitura</Badge>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={q.u.status === 'ANSWERED' && q.u.value === 'TRUE' ? 'primary' : 'secondary'}
+                            onClick={() => updateQuestionAnswer(q.n, 'ANSWERED', 'TRUE')}
+                          >
+                            <CheckCircle2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" />C
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={q.u.status === 'ANSWERED' && q.u.value === 'FALSE' ? 'primary' : 'secondary'}
+                            onClick={() => updateQuestionAnswer(q.n, 'ANSWERED', 'FALSE')}
+                          >
+                            <XCircle className="mr-1 h-3.5 w-3.5" aria-hidden="true" />E
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={q.u.status === 'BLANK' ? 'primary' : 'secondary'}
+                            onClick={() => updateQuestionAnswer(q.n, 'BLANK', null)}
+                          >
+                            <CircleDashed className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            Branco
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : null}
+
+            {answerSubMode === 'grid' ? (
+              <QuickAnswerGrid
+                questions={draft.questions.map((q) => ({
+                  n: q.n,
+                  status: q.u.status,
+                  value: q.u.value,
+                }))}
+                onChangeAnswer={updateQuestionAnswer}
+                onMarkRemainingBlank={handleMarkRemainingBlank}
+              />
+            ) : null}
+
+            {answerSubMode === 'text' ? (
+              <div className="space-y-3">
+                <textarea
+                  rows={6}
+                  value={rawTextInput}
+                  onChange={(e) => setRawTextInput(e.target.value)}
+                  placeholder="Cole sequência corrida (ex.: CEECC-EC...) ou numerado (ex.: 1C 2E 3- ou 1: C)..."
+                  className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 font-mono text-xs text-[var(--text-primary)]"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                  <span>
+                    Reconhecidas:{' '}
+                    <strong className="text-[var(--text-primary)] tabular-nums">
+                      {textPreview.items.filter((i) => i.status === 'ANSWERED').length}
+                    </strong>{' '}
+                    · Em branco:{' '}
+                    <strong className="text-[var(--text-primary)] tabular-nums">
+                      {textPreview.items.filter((i) => i.status === 'BLANK').length}
+                    </strong>
+                    {textPreview.errors.length > 0 ? (
+                      <span className="ml-2 text-[var(--status-incorrect-fg)]">
+                        {textPreview.errors[0]}
+                      </span>
+                    ) : null}
+                  </span>
+                  <Button type="button" size="sm" disabled={isSaving} onClick={applyTextAnswers}>
+                    Aplicar respostas do texto
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* ABA 2: GABARITO OFICIAL */}
+      {activeTab === 'official' ? (
+        <Card>
+          <CardContent className="space-y-4 pt-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold text-[var(--text-primary)]">
+                  Tipo do gabarito:
+                </span>
+                <Badge variant={keyVersionType === 'FINAL' ? 'correct' : 'pending'}>
+                  {keyVersionType === 'FINAL' ? 'FINAL (Definitivo)' : 'PROVISIONAL (Preliminar)'}
+                </Badge>
+              </div>
+              <select
+                value={keyVersionType}
+                onChange={(e) => {
+                  setKeyVersionType(e.target.value as 'FINAL' | 'PROVISIONAL');
+                  setIsDirty(true);
+                }}
+                aria-label="Tipo do gabarito oficial"
+                className="h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+              >
+                <option value="FINAL">FINAL (Definitivo)</option>
+                <option value="PROVISIONAL">PROVISIONAL (Preliminar)</option>
+              </select>
+            </div>
+
+            {pendingOfficialItems.length === 0 ? (
+              <p className="text-sm text-[var(--text-secondary)]">
+                Nenhuma questão anulada ou sem gabarito oficial.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {pendingOfficialItems.map((q) => (
+                  <div
+                    key={q.n}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold tabular-nums">
+                        #{String(q.n).padStart(3, '0')}
+                      </span>
+                      <Badge variant={q.g.status === 'VOID' ? 'void' : 'pending'}>
+                        {q.g.status === 'VOID' ? 'Anulada' : 'Sem gabarito'}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={q.g.status !== 'VOID' && q.g.value === 'TRUE' ? 'primary' : 'secondary'}
+                        onClick={() => updateOfficialKey(q.n, keyVersionType, 'TRUE')}
+                      >
+                        C
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={q.g.status !== 'VOID' && q.g.value === 'FALSE' ? 'primary' : 'secondary'}
+                        onClick={() => updateOfficialKey(q.n, keyVersionType, 'FALSE')}
+                      >
+                        E
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={q.g.status === 'VOID' ? 'primary' : 'secondary'}
+                        onClick={() => updateOfficialKey(q.n, 'VOID', null)}
+                      >
+                        Anulada
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* ABA 3: TEXTO E FORMATACAO */}
+      {activeTab === 'text' ? (
+        <Card>
+          <CardContent className="space-y-3 pt-6">
+            {statementIssueItems.length === 0 ? (
+              <p className="text-sm text-[var(--text-secondary)]">
+                Nenhum problema de formatação detectado nos enunciados extraídos.
+              </p>
+            ) : (
+              statementIssueItems.map(({ q, issues }) => (
+                <div
+                  key={q.n}
+                  className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-semibold tabular-nums">
+                      Questão #{String(q.n).padStart(3, '0')}
+                    </span>
+                    <span className="text-xs text-[var(--status-incorrect-fg)]">
+                      {issues.join(' ')}
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={q.s}
+                    onChange={(e) => updateQuestionStatement(q.n, e.target.value)}
+                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* ABA 4: CLASSIFICACOES */}
+      {activeTab === 'classifications' ? (
+        <Card>
+          <CardContent className="space-y-3 pt-6">
+            {pendingClassificationItems.length === 0 ? (
+              <p className="text-sm text-[var(--text-secondary)]">
+                Todas as questões estão classificadas com confiança adequada.
+              </p>
+            ) : (
+              pendingClassificationItems.slice(0, 60).map(({ q, suggestion }) => {
+                const currentCid = q.c[0] ?? '';
+                const currentCanonId = currentCid.startsWith('CANON_')
+                  ? currentCid.replace(/^CANON_/, '')
+                  : '';
+                return (
+                  <div
+                    key={q.n}
+                    className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold tabular-nums">
+                          #{String(q.n).padStart(3, '0')}
+                        </span>
+                        {suggestion ? (
+                          <Badge variant="pending">
+                            Sugestão: {suggestion.suggestedSubject} &gt;{' '}
+                            {suggestion.suggestedPathJson.join(' > ')}
+                          </Badge>
+                        ) : currentCid && taxMap.get(currentCid)?.confidence === 'LOW' ? (
+                          <Badge variant="pending">Baixa confiança</Badge>
+                        ) : (
+                          <Badge variant="neutral">Sem classificação</Badge>
+                        )}
+                      </div>
+                      <p className="mt-1 truncate text-xs text-[var(--text-secondary)]">{q.s}</p>
+                    </div>
+                    <select
+                      aria-label={`Classificação da questão ${q.n}`}
+                      value={currentCanonId}
+                      onChange={(e) => assignCanonicalNode(q.n, e.target.value)}
+                      className="h-9 max-w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] sm:w-72"
+                    >
+                      <option value="">Deixar sem classificação</option>
+                      {canonicalCatalog.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.subjectName} &gt; {c.path.join(' > ')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })
+            )}
+            {pendingClassificationItems.length > 60 ? (
+              <p className="text-xs text-[var(--text-secondary)]">
+                Mostrando 60 de {pendingClassificationItems.length} pendências. Você também pode
+                confirmar a prova agora e classificar o restante depois.
+              </p>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* Rodape fixo/limpo de acoes */}
+      <div className="sticky bottom-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-3.5 shadow-lg backdrop-blur-md">
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={`/api/processing-jobs/${initialJob.id}/export`}
+            className="inline-flex h-9 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Baixar JSON v2.0
+          </a>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={isSaving || !isDirty}
+            onClick={saveDraftToServer}
+          >
+            {isSaving ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Save className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {isDirty ? 'Salvar alterações' : 'Salvo'}
+          </Button>
+        </div>
+
+        <Button type="button" disabled={isCommitting || isSaving} onClick={handleCommit}>
+          {isCommitting ? (
+            <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" />
+          )}
+          Confirmar e Importar Prova
+        </Button>
+      </div>
+    </div>
+  );
+}

@@ -1,15 +1,23 @@
 import 'server-only';
 import { and, count, eq, gte } from 'drizzle-orm';
 import { z } from 'zod';
-import { compactV2ImportSchema } from '@/modules/imports/compact-v2-adapter';
+import { AssessmentService } from '@/modules/assessment/service';
+import {
+  compactV2ImportSchema,
+  type CompactV2ImportPayload,
+} from '@/modules/imports/compact-v2-adapter';
+import type { CategoryResolutionItem } from '@/modules/imports/contract';
+import { ImportService } from '@/modules/imports/service';
 import type { AppDatabase } from '@/server/db';
 import {
   processingJobs,
+  taxonomySuggestions,
   type AnswerInputMode,
   type OmrCropReferenceJson,
   type ProcessingJobRecord,
   type ProcessingStorageKeysJson,
 } from '@/server/db/schema';
+import { loadCanonicalTaxonomyCatalog } from '@/server/db/seeds/canonical-taxonomy';
 import {
   buildJobStorageKey,
   getStorageProvider,
@@ -23,9 +31,11 @@ import {
   type TaxonomyClassifier,
 } from './classifier';
 import { runBatchedClassification } from './classifier/batch-runner';
+import { recomputeDraftValidation } from './draft-utils';
 import {
   buildCanonicalV2ExportPayload,
   findReusableExamBySha256,
+  persistExamSourceToQb,
   sha256Hex,
 } from './qb-persistence';
 import { createExtractorWorkerClient, type ExtractorWorkerClient } from './worker-client';
@@ -34,6 +44,7 @@ const JOB_QUOTA_MAX_PER_HOUR = 15;
 
 export const createProcessingJobSchema = z.object({
   answerInputMode: z.enum(['OMR', 'TEXT', 'MANUAL']).default('MANUAL'),
+  answerKeyVersionType: z.enum(['FINAL', 'PROVISIONAL']).default('FINAL'),
   examFile: z.object({
     fileName: z.string().trim().min(1),
     mimeType: z.string().trim().min(1),
@@ -56,7 +67,93 @@ export const createProcessingJobSchema = z.object({
   rawAnswersText: z.string().max(10_000).optional(),
 });
 
-export type CreateProcessingJobInput = z.infer<typeof createProcessingJobSchema>;
+export const draftPatchSchema = z.object({
+  exam: z
+    .object({
+      title: z.string().trim().nullable().optional(),
+      institution: z.string().trim().nullable().optional(),
+      contest: z.string().trim().nullable().optional(),
+      board: z.string().trim().nullable().optional(),
+      year: z.number().int().min(1980).max(2100).nullable().optional(),
+      exam_date: z.string().trim().nullable().optional(),
+      positions: z.array(z.string().trim()).nullable().optional(),
+      scoring: z
+        .object({
+          correct: z.number().nonnegative().optional(),
+          wrong: z.number().optional(),
+          blank: z.number().optional(),
+          void_policy: z.string().trim().optional(),
+          allow_negative: z.boolean().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+  bookletCode: z.string().trim().min(1).nullable().optional(),
+  answerKeyVersionType: z.enum(['FINAL', 'PROVISIONAL']).optional(),
+  questions: z
+    .array(
+      z.object({
+        n: z.number().int().positive(),
+        s: z.string().min(1).optional(),
+        u: z
+          .object({
+            status: z.string().trim().min(1),
+            value: z.unknown().nullable().optional(),
+          })
+          .optional(),
+        g: z
+          .object({
+            status: z.string().trim().min(1),
+            value: z.unknown().nullable().optional(),
+          })
+          .optional(),
+        c: z.array(z.string()).optional(),
+      }),
+    )
+    .optional(),
+  newTaxonomies: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1),
+        subject: z.string().trim().min(1),
+        path: z.array(z.string().trim().min(1)).default([]),
+        confidence: z.enum(['HIGH', 'MEDIUM', 'LOW']).default('HIGH'),
+      }),
+    )
+    .optional(),
+  resolveSuggestions: z
+    .array(
+      z.object({
+        id: z.string().uuid(),
+        status: z.enum(['APPROVED', 'MERGED', 'REJECTED']),
+      }),
+    )
+    .optional(),
+});
+
+export const updateAnswersSchema = z.discriminatedUnion('mode', [
+  z.object({
+    mode: z.literal('TEXT'),
+    rawText: z.string().max(20_000),
+  }),
+  z.object({
+    mode: z.literal('MANUAL'),
+    answers: z
+      .array(
+        z.object({
+          n: z.number().int().positive(),
+          status: z.enum(['ANSWERED', 'BLANK', 'NOT_PROVIDED']),
+          value: z.string().nullable().optional(),
+        }),
+      )
+      .min(1)
+      .max(300),
+  }),
+]);
+
+export type CreateProcessingJobInput = z.input<typeof createProcessingJobSchema>;
+export type DraftPatchInput = z.infer<typeof draftPatchSchema>;
+export type UpdateAnswersInput = z.infer<typeof updateAnswersSchema>;
 
 export class ProcessingJobService {
   private readonly storage: StorageProvider;
@@ -123,6 +220,7 @@ export class ProcessingJobService {
       examMimeType: input.examFile.mimeType,
       examPdfKey: buildJobStorageKey(jobId, 'exam', input.examFile.fileName),
       rawAnswersText: input.rawAnswersText ?? null,
+      answerKeyVersionType: input.answerKeyVersionType,
     };
 
     const uploadUrls: Record<string, unknown> = {
@@ -447,6 +545,436 @@ export class ProcessingJobService {
       job: updatedJob!,
       outcome,
       skippedBecauseReused: false,
+    };
+  }
+
+  /**
+   * Carrega dados de revisao (sugestoes pendentes + catalogo canonico) sem sobrecarregar polling.
+   */
+  async getJobReviewBundle(userId: string, jobId: string) {
+    const job = await this.getJobForUser(userId, jobId);
+    if (!job) return null;
+
+    const [suggestions, canonicalCatalog] = await Promise.all([
+      this.db
+        .select()
+        .from(taxonomySuggestions)
+        .where(eq(taxonomySuggestions.jobId, jobId)),
+      loadCanonicalTaxonomyCatalog(this.db),
+    ]);
+
+    return { job, suggestions, canonicalCatalog };
+  }
+
+  /**
+   * Atualiza o rascunho v2.0 na tela de revisao, revalida contra compactV2ImportSchema
+   * e recalcula validation.* sempre como arrays.
+   */
+  async updateDraft(
+    userId: string,
+    jobId: string,
+    rawPatch: DraftPatchInput,
+  ): Promise<ProcessingJobRecord> {
+    const job = await this.getJobForUser(userId, jobId);
+    if (!job) {
+      throw new Error('Job de processamento não encontrado.');
+    }
+    if (job.status === 'COMMITTED') {
+      throw new Error('Este processamento já foi confirmado e não pode mais ser editado.');
+    }
+    if (!job.draftPayloadJson) {
+      throw new Error('Este job ainda não possui rascunho extraído.');
+    }
+
+    const patch = draftPatchSchema.parse(rawPatch);
+    const current = compactV2ImportSchema.parse(job.draftPayloadJson);
+
+    const nextExam = patch.exam
+      ? {
+          ...current.exam,
+          ...(patch.exam.title !== undefined ? { title: patch.exam.title } : {}),
+          ...(patch.exam.institution !== undefined
+            ? { institution: patch.exam.institution }
+            : {}),
+          ...(patch.exam.contest !== undefined ? { contest: patch.exam.contest } : {}),
+          ...(patch.exam.board !== undefined ? { board: patch.exam.board } : {}),
+          ...(patch.exam.year !== undefined ? { year: patch.exam.year } : {}),
+          ...(patch.exam.exam_date !== undefined ? { exam_date: patch.exam.exam_date } : {}),
+          ...(patch.exam.positions !== undefined ? { positions: patch.exam.positions } : {}),
+          ...(patch.exam.scoring
+            ? {
+                scoring: {
+                  correct: patch.exam.scoring.correct ?? current.exam.scoring?.correct ?? 1,
+                  wrong: patch.exam.scoring.wrong ?? current.exam.scoring?.wrong ?? -1,
+                  blank: patch.exam.scoring.blank ?? current.exam.scoring?.blank ?? 0,
+                  void_policy:
+                    patch.exam.scoring.void_policy ??
+                    current.exam.scoring?.void_policy ??
+                    'AWARD_TO_ALL',
+                  allow_negative:
+                    patch.exam.scoring.allow_negative ??
+                    current.exam.scoring?.allow_negative ??
+                    true,
+                },
+              }
+            : {}),
+        }
+      : current.exam;
+
+    const nextBooklets =
+      patch.bookletCode !== undefined && current.booklets.length > 0
+        ? [
+            { ...current.booklets[0]!, code: patch.bookletCode },
+            ...current.booklets.slice(1),
+          ]
+        : current.booklets;
+
+    const nextTaxonomies = [...current.taxonomies];
+    if (patch.newTaxonomies?.length) {
+      const existingIds = new Set(nextTaxonomies.map((t) => t.id));
+      for (const nt of patch.newTaxonomies) {
+        if (!existingIds.has(nt.id)) {
+          nextTaxonomies.push(nt);
+          existingIds.add(nt.id);
+        }
+      }
+    }
+
+    const qPatchByNumber = new Map((patch.questions ?? []).map((q) => [q.n, q]));
+    const nextQuestions = current.questions.map((q) => {
+      const qp = qPatchByNumber.get(q.n);
+      if (!qp) return q;
+      return {
+        ...q,
+        ...(qp.s !== undefined ? { s: qp.s } : {}),
+        ...(qp.u !== undefined ? { u: qp.u } : {}),
+        ...(qp.g !== undefined ? { g: qp.g } : {}),
+        ...(qp.c !== undefined ? { c: qp.c } : {}),
+      };
+    });
+
+    const recomputed = recomputeDraftValidation(
+      compactV2ImportSchema.parse({
+        ...current,
+        exam: nextExam,
+        booklets: nextBooklets,
+        taxonomies: nextTaxonomies,
+        questions: nextQuestions,
+      }),
+    );
+
+    if (patch.resolveSuggestions?.length) {
+      for (const rs of patch.resolveSuggestions) {
+        await this.db
+          .update(taxonomySuggestions)
+          .set({ status: rs.status, reviewedBy: userId })
+          .where(
+            and(
+              eq(taxonomySuggestions.id, rs.id),
+              eq(taxonomySuggestions.jobId, jobId),
+            ),
+          );
+      }
+    }
+
+    const nextStorageKeys: ProcessingStorageKeysJson = {
+      ...(job.storageKeysJson ?? {}),
+      ...(patch.answerKeyVersionType
+        ? { answerKeyVersionType: patch.answerKeyVersionType }
+        : {}),
+    };
+
+    const [updated] = await this.db
+      .update(processingJobs)
+      .set({
+        draftPayloadJson: recomputed as unknown as Record<string, unknown>,
+        storageKeysJson: nextStorageKeys,
+        status: job.status === 'CLASSIFYING' ? 'READY_FOR_REVIEW' : job.status,
+        updatedAt: new Date(),
+      })
+      .where(eq(processingJobs.id, jobId))
+      .returning();
+
+    return updated!;
+  }
+
+  /**
+   * Alterna ou reenvia respostas do candidato via TEXT ou MANUAL antes do commit.
+   */
+  async updateAnswers(
+    userId: string,
+    jobId: string,
+    rawInput: UpdateAnswersInput,
+  ) {
+    const job = await this.getJobForUser(userId, jobId);
+    if (!job) {
+      throw new Error('Job de processamento não encontrado.');
+    }
+    if (job.status === 'COMMITTED') {
+      throw new Error('Este processamento já foi confirmado e não pode mais ser editado.');
+    }
+    if (!job.draftPayloadJson) {
+      throw new Error('Este job ainda não possui rascunho extraído.');
+    }
+
+    const input = updateAnswersSchema.parse(rawInput);
+    const current = compactV2ImportSchema.parse(job.draftPayloadJson);
+    const answerMap = new Map<number, { status: string; value: string | null }>();
+    let parseErrors: string[] = [];
+    let formatDetected: 'CONTINUOUS' | 'NUMBERED' | 'EMPTY' | null = null;
+
+    if (input.mode === 'TEXT') {
+      const parsed = parseAnswersText(input.rawText, current.questions.length);
+      parseErrors = parsed.errors;
+      formatDetected = parsed.formatDetected;
+      for (const item of parsed.items) {
+        answerMap.set(item.n, { status: item.status, value: item.value });
+      }
+    } else {
+      for (const item of input.answers) {
+        answerMap.set(item.n, {
+          status: item.status,
+          value: item.status === 'ANSWERED' ? (item.value ?? null) : null,
+        });
+      }
+    }
+
+    const nextQuestions = current.questions.map((q) => {
+      const upd = answerMap.get(q.n);
+      if (!upd) return q;
+      return {
+        ...q,
+        u: {
+          status: upd.status,
+          value: upd.status === 'ANSWERED' ? upd.value : null,
+        },
+      };
+    });
+
+    const recomputed = recomputeDraftValidation(
+      compactV2ImportSchema.parse({
+        ...current,
+        questions: nextQuestions,
+      }),
+    );
+
+    const nextStorageKeys: ProcessingStorageKeysJson = {
+      ...(job.storageKeysJson ?? {}),
+      ...(input.mode === 'TEXT' ? { rawAnswersText: input.rawText } : {}),
+    };
+
+    const [updated] = await this.db
+      .update(processingJobs)
+      .set({
+        answerInputMode: input.mode,
+        storageKeysJson: nextStorageKeys,
+        draftPayloadJson: recomputed as unknown as Record<string, unknown>,
+        status: job.status === 'CLASSIFYING' ? 'READY_FOR_REVIEW' : job.status,
+        updatedAt: new Date(),
+      })
+      .where(eq(processingJobs.id, jobId))
+      .returning();
+
+    return {
+      job: updated!,
+      parseResult:
+        input.mode === 'TEXT'
+          ? { errors: parseErrors, formatDetected, appliedCount: answerMap.size }
+          : { errors: [], formatDetected: null, appliedCount: answerMap.size },
+    };
+  }
+
+  /**
+   * Commit transacional e idempotente:
+   * 1. ImportService (exams, exam_questions, question_classifications, arvore do usuario)
+   * 2. persistExamSourceToQb (qb_*, se nao reutilizado) preservando PROVISIONAL/FINAL
+   * 3. AssessmentService.concludeExamEvaluation (snapshot oficial via engine.ts)
+   * 4. Marca job COMMITTED e exclui folha temporaria do storage (privacidade)
+   */
+  async commitJob(
+    userId: string,
+    jobId: string,
+  ): Promise<{ examId: string; alreadyCommitted: boolean; answerSheetDeleted: boolean }> {
+    const job = await this.getJobForUser(userId, jobId);
+    if (!job) {
+      throw new Error('Job de processamento não encontrado.');
+    }
+
+    if (job.status === 'COMMITTED' && job.examId) {
+      return {
+        examId: job.examId,
+        alreadyCommitted: true,
+        answerSheetDeleted: false,
+      };
+    }
+
+    if (!job.draftPayloadJson) {
+      throw new Error('Este job ainda não possui rascunho pronto para confirmação.');
+    }
+
+    const validatedDraft: CompactV2ImportPayload = recomputeDraftValidation(
+      compactV2ImportSchema.parse(job.draftPayloadJson),
+    );
+
+    const safeDraft: CompactV2ImportPayload = {
+      ...validatedDraft,
+      exam: {
+        ...validatedDraft.exam,
+        title:
+          validatedDraft.exam.title?.trim() ||
+          job.storageKeysJson?.examFileName?.replace(/\.pdf$/i, '') ||
+          'Prova processada',
+      },
+    };
+
+    const importService = new ImportService(this.db);
+    const preview = await importService.previewImport(userId, {
+      rawJsonText: JSON.stringify(safeDraft),
+      inputMethod: 'FILE_UPLOAD',
+      fileName: job.storageKeysJson?.examFileName ?? 'processamento-v2.json',
+    });
+
+    if (!preview.previewBatchId || preview.blockingErrorCount > 0) {
+      const firstError = preview.issues.find((i) => i.severity === 'ERROR')?.message;
+      throw new Error(
+        firstError ?? 'Foram encontrados erros no rascunho que impedem confirmar a prova.',
+      );
+    }
+
+    const categoryResolutions: Record<string, CategoryResolutionItem> = {};
+    for (const c of preview.unknownCategories) {
+      categoryResolutions[c.pathKey] = { action: 'CREATE_CATEGORY' };
+    }
+
+    const commitRes = await importService.commitImport(userId, {
+      previewBatchId: preview.previewBatchId,
+      categoryResolutions,
+      allowWarnings: true,
+      overrideDuplicateHash: true,
+    });
+
+    if (!job.reusedExamSource) {
+      const keyVersionType =
+        job.storageKeysJson?.answerKeyVersionType === 'PROVISIONAL' ? 'PRELIMINARY' : 'FINAL';
+      await persistExamSourceToQb(this.db, {
+        userId,
+        examId: commitRes.examId,
+        examTitle: safeDraft.exam.title ?? 'Prova processada',
+        board: safeDraft.exam.board ?? null,
+        institution: safeDraft.exam.institution ?? null,
+        contestName: safeDraft.exam.contest ?? null,
+        positionName: safeDraft.exam.positions?.[0] ?? null,
+        examYear: safeDraft.exam.year ?? null,
+        bookletCode: safeDraft.booklets[0]?.code ?? 'DEFAULT',
+        examFileName: job.storageKeysJson?.examFileName ?? null,
+        examFileSha256: job.examFileSha256 ?? null,
+        answerKeyFileName: job.storageKeysJson?.answerKeyFileName ?? null,
+        answerKeyFileSha256: job.keyFileSha256 ?? null,
+        keyVersionType,
+        materials: safeDraft.materials.map((m) => ({
+          materialKey: m.id,
+          type: m.type,
+          content: m.content,
+          pages: Array.isArray(m.pages)
+            ? m.pages.map((p) => Number(p)).filter((n) => Number.isFinite(n) && n > 0)
+            : [],
+        })),
+        questions: safeDraft.questions.map((q) => {
+          const gStatus = q.g.status.toUpperCase();
+          const officialStatus: 'FINAL' | 'PROVISIONAL' | 'VOID' | 'UNKNOWN' =
+            gStatus === 'VOID'
+              ? 'VOID'
+              : gStatus === 'PROVISIONAL'
+                ? 'PROVISIONAL'
+                : gStatus === 'UNKNOWN'
+                  ? 'UNKNOWN'
+                  : 'FINAL';
+          return {
+            n: q.n,
+            statement: q.s,
+            questionType: q.t,
+            materialRefs: q.m,
+            pages: Array.isArray(q.p)
+              ? q.p.map((p) => Number(p)).filter((n) => Number.isFinite(n) && n > 0)
+              : [],
+            officialStatus,
+            officialValue:
+              officialStatus === 'VOID' || q.g.value === null || q.g.value === undefined
+                ? null
+                : String(q.g.value),
+          };
+        }),
+      });
+    }
+
+    const assessmentService = new AssessmentService(this.db);
+    await assessmentService.concludeExamEvaluation(userId, commitRes.examId);
+
+    const sheetKey = job.storageKeysJson?.answerSheetKey ?? null;
+    await this.db
+      .update(processingJobs)
+      .set({
+        status: 'COMMITTED',
+        examId: commitRes.examId,
+        draftPayloadJson: safeDraft as unknown as Record<string, unknown>,
+        progressJson: {
+          stage: 'COMMITTED',
+          completedSteps: [
+            ...(job.progressJson?.completedSteps ?? []),
+            'COMMITTED',
+          ],
+          message: 'Prova importada e resultado calculado com sucesso.',
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(processingJobs.id, jobId));
+
+    let answerSheetDeleted = false;
+    if (sheetKey) {
+      try {
+        await this.storage.deleteObject(sheetKey);
+        answerSheetDeleted = true;
+      } catch {
+        answerSheetDeleted = false;
+      }
+    }
+
+    return {
+      examId: commitRes.examId,
+      alreadyCommitted: false,
+      answerSheetDeleted,
+    };
+  }
+
+  /**
+   * Exporta JSON compacto v2.0 completo (PROVA + TENTATIVA) validado no schema canonico.
+   */
+  async exportJobDraft(userId: string, jobId: string): Promise<{
+    fileName: string;
+    payload: CompactV2ImportPayload;
+  }> {
+    const job = await this.getJobForUser(userId, jobId);
+    if (!job) {
+      throw new Error('Job de processamento não encontrado.');
+    }
+    if (!job.draftPayloadJson) {
+      throw new Error('Este job ainda não possui rascunho disponível para exportação.');
+    }
+
+    const payload = recomputeDraftValidation(
+      compactV2ImportSchema.parse(job.draftPayloadJson),
+    );
+    const slug = (payload.exam.title ?? job.storageKeysJson?.examFileName ?? 'prova')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60);
+
+    return {
+      fileName: `${slug || 'prova'}-v2.json`,
+      payload,
     };
   }
 }
