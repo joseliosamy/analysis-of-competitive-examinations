@@ -655,6 +655,11 @@ export function AutoProcessingFlow() {
                   A classificação pausou temporariamente (progresso salvo: lote{' '}
                   {job.progressJson?.batchesDone ?? 0} de {job.progressJson?.batchesTotal ?? '?'}).
                 </p>
+                {job.progressJson?.classifierError || job.errorLog ? (
+                  <p className="break-words text-xs opacity-90">
+                    {job.progressJson?.classifierError || job.errorLog}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button
                     type="button"

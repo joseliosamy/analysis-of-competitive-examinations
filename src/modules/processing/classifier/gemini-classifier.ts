@@ -8,7 +8,7 @@ import {
   type TaxonomyClassifier,
 } from './types';
 
-export const DEFAULT_GEMINI_CLASSIFIER_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_CLASSIFIER_MODEL = 'gemini-3.5-flash-lite';
 
 const GEMINI_RESPONSE_SCHEMA = {
   type: 'OBJECT',
