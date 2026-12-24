@@ -16,11 +16,15 @@ from extractors.cebraspe_exam import (
 )
 from extractors.cebraspe_key import KeyExtractionResult
 
-# Padroes de inicio de questao
+# Padroes de inicio de questao:
+# 1) "QUESTAO 1", "Questao 01:"
+# 2) "1. Texto...", "01) Texto..."
+# 3) Numero isolado na linha: "1", "02", "65" (padrao oficial FGV!)
 QUESTION_START_RE = re.compile(
     r"^(?:QUEST[ÃA]O\s+(\d{1,3})\s*[:.\-]?\s*|(\d{1,3})\s*[.)\-:]\s+)(.*)$",
     re.IGNORECASE,
 )
+BARE_QUESTION_NUM_RE = re.compile(r"^(\d{1,3})$")
 
 # Padroes de alternativa: (A) texto | A) texto | A. texto | A - texto
 ALT_START_RE = re.compile(
@@ -33,7 +37,7 @@ MATERIAL_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Cabecalhos e rodapes comuns para descartar
+# Cabecalhos, rodapes e marcas d'agua comuns para descartar
 NOISE_LINE_RES = [
     re.compile(r"^P[áa]gina\s+\d+(?:\s+de\s+\d+)?$", re.IGNORECASE),
     re.compile(r"^FUNDA[ÇC][ÃA]O\s+GET[ÚU]LIO\s+VARGAS\b", re.IGNORECASE),
@@ -42,8 +46,20 @@ NOISE_LINE_RES = [
     re.compile(r"^FGV\s*(?:Conhecimento|\-|\|)?\s*$", re.IGNORECASE),
     re.compile(r"^FCC\s*(?:\-|\|)?\s*$", re.IGNORECASE),
     re.compile(r"^VUNESP\s*(?:\-|\|)?\s*$", re.IGNORECASE),
+    re.compile(r"^pcimarkpci\b", re.IGNORECASE),
+    re.compile(r"^(?:https?://)?www\.pciconcursos\.com\.br\b", re.IGNORECASE),
+    re.compile(r"^RASCUNHO$", re.IGNORECASE),
+    re.compile(r"^Realiza[çc][ãa]o$", re.IGNORECASE),
+    re.compile(r"^.*\bFGV\s+Conhecimento\s*$", re.IGNORECASE),
+    re.compile(r"^.*\bTipo\s+\d+\s*[–\-]\s*[A-Za-zÀ-ÿ]+\s*(?:[–\-]\s*P[áa]gina\s+\d+)?\s*$", re.IGNORECASE),
     re.compile(r"^\d{1,2}\s*/\s*\d{1,2}$"),
 ]
+
+# Cabecalhos de bloco no gabarito (ex.: "Analista ... - TIPO 1 - MANHÃ")
+KEY_SECTION_HEADER_RE = re.compile(
+    r"TIPO\s*(\d+)\s*(?:[–\-]\s*(MANH[ÃA]|TARDE|NOITE))?",
+    re.IGNORECASE,
+)
 
 # Pares de gabarito inline na mesma linha: "1 A", "01: B", "12 - ANULADA", "15 X", "20*"
 KEY_PAIR_RE = re.compile(
@@ -76,25 +92,37 @@ def _extract_pages_lines(pdf_path: str | Path) -> list[tuple[int, list[str]]]:
                 pages_out.append((idx, lines))
                 continue
 
+            # Ignora cabecalho superior (y < 42pt) e rodape inferior (y > height - 42pt)
+            body_words = [
+                w
+                for w in words
+                if float(w["top"]) >= 38.0 and float(w["bottom"]) <= height - 38.0
+            ]
+            if not body_words:
+                body_words = words
+
             # Detecta layout em 2 colunas analisando espacamento proximo ao centro
             mid_x = width / 2.0
             crossing_words = [
-                w for w in words if float(w["x0"]) < mid_x - 10 and float(w["x1"]) > mid_x + 10
+                w
+                for w in body_words
+                if float(w["x0"]) < mid_x - 10 and float(w["x1"]) > mid_x + 10
             ]
-            left_words = [w for w in words if float(w["x1"]) <= mid_x + 6]
-            right_words = [w for w in words if float(w["x0"]) >= mid_x - 6]
+            left_words = [w for w in body_words if float(w["x1"]) <= mid_x + 6]
+            right_words = [w for w in body_words if float(w["x0"]) >= mid_x - 6]
 
             is_two_col = (
                 len(left_words) >= 15
                 and len(right_words) >= 15
-                and len(crossing_words) <= max(2, int(len(words) * 0.03))
+                and len(crossing_words) <= max(4, int(len(body_words) * 0.05))
             )
 
             ordered_segments: list[list[dict[str, Any]]]
             if is_two_col:
+                # Mantem apenas palavras do lado esquerdo e depois do direito
                 ordered_segments = [left_words, right_words]
             else:
-                ordered_segments = [words]
+                ordered_segments = [body_words]
 
             page_lines: list[str] = []
             for seg in ordered_segments:
@@ -125,6 +153,16 @@ def extract_mc_exam_from_pages(
     seen_numbers: set[int] = set()
     duplicated: list[int] = []
     review_required: set[int] = set()
+
+    # Ignora capa inicial (paginas sem nenhuma alternativa "(A)"/"A)" antes da primeira questao real)
+    # e paginas finais de rascunho/logo.
+    first_content_idx = 0
+    for idx, (_, lines) in enumerate(pages_lines):
+        alt_hits = sum(1 for ln in lines if ALT_START_RE.match(ln.strip()))
+        if alt_hits >= 3:
+            first_content_idx = idx
+            break
+    content_pages = pages_lines[first_content_idx:] if pages_lines else []
 
     current_q_num: int | None = None
     current_q_pages: list[int] = []
@@ -201,7 +239,11 @@ def extract_mc_exam_from_pages(
         current_alts = []
         current_material_refs = []
 
-    for page_num, lines in pages_lines:
+    # Rastreia o ultimo numero de questao valido confirmado para evitar confundir listas "1. ... 2. ... 3. ..."
+    # dentro do enunciado (ex.: Q51 da FGV APO) com inicio de nova questao!
+    last_confirmed_q = 0
+
+    for page_num, lines in content_pages:
         for raw_line in lines:
             line = raw_line.strip()
             if _is_noise_line(line):
@@ -209,42 +251,73 @@ def extract_mc_exam_from_pages(
 
             # Detecta inicio de texto compartilhado / instrucoes
             if MATERIAL_HEADER_RE.match(line):
-                flush_question()
-                if in_material:
-                    flush_material()
-                in_material = True
-                material_type = (
-                    "INSTRUCTION" if line.upper().startswith("INSTRU") else "TEXT"
-                )
-                material_parts = [line]
-                material_pages = [page_num]
-                continue
+                # Somente abre material se nao estiver no meio de uma questao sem alternativas
+                if current_q_num is None or len(current_alts) >= 3 or current_alt_letter is not None:
+                    flush_question()
+                    if in_material:
+                        flush_material()
+                    in_material = True
+                    material_type = (
+                        "INSTRUCTION" if line.upper().startswith("INSTRU") else "TEXT"
+                    )
+                    material_parts = [line]
+                    material_pages = [page_num]
+                    continue
 
-            # Detecta inicio de nova questao
+            # Caso A: Numero isolado na linha (ex.: "1", "2", ..., "65") — padrao oficial FGV
+            bm = BARE_QUESTION_NUM_RE.match(line)
+            if bm:
+                q_num = int(bm.group(1))
+                # Aceita se for o primeiro item (1) ou sequencial (last_confirmed_q + 1 .. +3)
+                is_expected_next = (
+                    (last_confirmed_q == 0 and q_num == 1)
+                    or (last_confirmed_q > 0 and last_confirmed_q < q_num <= last_confirmed_q + 3)
+                )
+                # Nunca corta uma questao no meio antes de ler pelo menos a alternativa A/B (a menos que seja Q+1 exato apos D/E)
+                current_has_alts = current_q_num is None or len(current_alts) >= 3 or current_alt_letter in ("D", "E")
+                if 1 <= q_num <= 300 and is_expected_next and current_has_alts:
+                    if in_material:
+                        flush_material()
+                    flush_question()
+                    current_q_num = q_num
+                    last_confirmed_q = q_num
+                    current_q_pages = [page_num]
+                    current_stem_parts = []
+                    current_material_refs = (
+                        [active_material_id] if active_material_id and material_type == "TEXT" else []
+                    )
+                    continue
+
+            # Caso B: "QUESTAO N" ou "N. texto" / "N) texto"
             qm = QUESTION_START_RE.match(line)
             if qm:
-                # Evita confundir anos/numeros soltos ou inicio de alternativa
                 num_str = qm.group(1) or qm.group(2)
                 rest = (qm.group(3) or "").strip()
                 q_num = int(num_str)
-                is_valid_seq = 1 <= q_num <= 300
-                # Quando nao tem prefixo "QUESTAO", exige texto razoavel para evitar falso positivo
-                looks_like_real_q = bool(qm.group(1)) or (
-                    len(rest) >= 4 and (current_q_num is None or q_num >= current_q_num or q_num <= 5)
+                has_explicit_prefix = bool(qm.group(1))
+                is_expected_next = (
+                    has_explicit_prefix
+                    or (last_confirmed_q == 0 and 1 <= q_num <= 5)
+                    or (last_confirmed_q > 0 and last_confirmed_q < q_num <= last_confirmed_q + 3)
                 )
-                # Nao interrompe uma questao no meio das alternativas a menos que o numero avance
-                if is_valid_seq and looks_like_real_q:
-                    if current_q_num is None or q_num != current_q_num:
-                        if in_material:
-                            flush_material()
-                        flush_question()
-                        current_q_num = q_num
-                        current_q_pages = [page_num]
-                        current_stem_parts = [rest] if rest else []
-                        current_material_refs = (
-                            [active_material_id] if active_material_id and material_type == "TEXT" else []
-                        )
-                        continue
+                current_ready = (
+                    current_q_num is None
+                    or has_explicit_prefix
+                    or len(current_alts) >= 3
+                    or current_alt_letter in ("D", "E")
+                )
+                if 1 <= q_num <= 300 and (has_explicit_prefix or len(rest) >= 4) and is_expected_next and current_ready:
+                    if in_material:
+                        flush_material()
+                    flush_question()
+                    current_q_num = q_num
+                    last_confirmed_q = q_num
+                    current_q_pages = [page_num]
+                    current_stem_parts = [rest] if rest else []
+                    current_material_refs = (
+                        [active_material_id] if active_material_id and material_type == "TEXT" else []
+                    )
+                    continue
 
             if in_material:
                 material_parts.append(line)
@@ -256,7 +329,6 @@ def extract_mc_exam_from_pages(
                 if am:
                     letter = (am.group(1) or am.group(2)).upper()
                     alt_text = am.group(3).strip()
-                    # Garante ordem logica de alternativas (A..E)
                     existing_letters = {lbl for lbl, _ in current_alts}
                     if letter not in existing_letters and letter != current_alt_letter:
                         flush_alt()
@@ -293,19 +365,58 @@ def extract_mc_exam_from_pages(
     return result
 
 
+def _isolate_first_key_block(text: str, preferred_type: str = "1") -> str:
+    """Quando o PDF tem varios cadernos (TIPO 1..4, MANHA/TARDE), seleciona o primeiro bloco TIPO 1."""
+    lines = text.splitlines()
+    blocks: list[tuple[str, str, list[str]]] = []
+    cur_type = ""
+    cur_shift = ""
+    cur_lines: list[str] = []
+
+    for ln in lines:
+        m = KEY_SECTION_HEADER_RE.search(ln)
+        if m:
+            if cur_lines and cur_type:
+                blocks.append((cur_type, cur_shift, cur_lines))
+            cur_type = m.group(1)
+            cur_shift = (m.group(2) or "").upper()
+            cur_lines = []
+        else:
+            cur_lines.append(ln)
+    if cur_lines and cur_type:
+        blocks.append((cur_type, cur_shift, cur_lines))
+
+    if not blocks:
+        return text
+
+    # Prioriza TIPO <preferred_type> + MANHA; senao primeiro TIPO <preferred_type>; senao primeiro bloco
+    for t, s, bl in blocks:
+        if t == preferred_type and "MANH" in s:
+            return "\n".join(bl)
+    for t, _, bl in blocks:
+        if t == preferred_type:
+            return "\n".join(bl)
+    return "\n".join(blocks[0][2])
+
+
 def extract_mc_key_from_text(
     text: str,
     board_id: str,
     expected_questions: int = 0,
     version_type: str = "FINAL",
+    preferred_type: str = "1",
 ) -> KeyExtractionResult:
-    """Extrai gabarito de multipla escolha (A-E / ANULADA / X) em formato inline ou tabular."""
+    """Extrai gabarito de multipla escolha (A-E / ANULADA / X / *) em formato tabular ou inline."""
     result = KeyExtractionResult(board=board_id, evaluation_mode="SINGLE_CHOICE")
-    norm_status = "VALID" if version_type.upper() not in ("PROVISIONAL", "PRELIMINARY") else "PROVISIONAL"
+    norm_status = (
+        "VALID" if version_type.upper() not in ("PROVISIONAL", "PRELIMINARY") else "PROVISIONAL"
+    )
     duplicated: list[int] = []
 
-    # 1) Tenta formato tabular primeiro: linha de numeros seguida de linha de letras A-E/X
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    scoped_text = _isolate_first_key_block(text, preferred_type=preferred_type)
+
+    # 1) Tenta formato tabular primeiro: linha de numeros seguida de linha de letras A-E/X/*
+    lines = [ln.strip() for ln in scoped_text.splitlines() if ln.strip()]
     i = 0
     while i + 1 < len(lines):
         tokens_num = lines[i].split()
@@ -337,7 +448,7 @@ def extract_mc_key_from_text(
 
     # 2) Se nao encontrou blocos tabulares, tenta pares inline ("1 A", "02: C", "15 ANULADA", "20 X")
     if len(result.answers) == 0:
-        for m in KEY_PAIR_RE.finditer(text):
+        for m in KEY_PAIR_RE.finditer(scoped_text):
             n = int(m.group(1))
             if n <= 0 or n > 300:
                 continue
@@ -353,7 +464,11 @@ def extract_mc_key_from_text(
 
     result.void_numbers = sorted(result.void_numbers)
     result.duplicated_numbers = sorted(duplicated)
-    target = expected_questions if expected_questions > 0 else (max(result.answers.keys()) if result.answers else 0)
+    target = (
+        expected_questions
+        if expected_questions > 0
+        else (max(result.answers.keys()) if result.answers else 0)
+    )
     if target > 0:
         result.missing_numbers = [n for n in range(1, target + 1) if n not in result.answers]
     result.diagnostics = {
@@ -406,7 +521,11 @@ class FGVExtractor(_BaseMultipleChoiceExtractor):
     def detect(self, pdf_text: str) -> float:
         upper = pdf_text.upper()
         score = 0.0
-        if "FUNDAÇÃO GETULIO VARGAS" in upper or "FUNDAÇÃO GETÚLIO VARGAS" in upper or "FUNDACAO GETULIO VARGAS" in upper:
+        if (
+            "FUNDAÇÃO GETULIO VARGAS" in upper
+            or "FUNDAÇÃO GETÚLIO VARGAS" in upper
+            or "FUNDACAO GETULIO VARGAS" in upper
+        ):
             score += 0.65
         if re.search(r"\bFGV\b", upper):
             score += 0.35
@@ -434,7 +553,11 @@ class VUNESPExtractor(_BaseMultipleChoiceExtractor):
     def detect(self, pdf_text: str) -> float:
         upper = pdf_text.upper()
         score = 0.0
-        if "FUNDAÇÃO VUNESP" in upper or "FUNDACAO VUNESP" in upper or "FUNDAÇÃO PARA O VESTIBULAR" in upper:
+        if (
+            "FUNDAÇÃO VUNESP" in upper
+            or "FUNDACAO VUNESP" in upper
+            or "FUNDAÇÃO PARA O VESTIBULAR" in upper
+        ):
             score += 0.65
         if re.search(r"\bVUNESP\b", upper):
             score += 0.35
@@ -446,7 +569,6 @@ class GenericMultipleChoiceExtractor(_BaseMultipleChoiceExtractor):
     _flag_all_for_review = True
 
     def detect(self, pdf_text: str) -> float:
-        # Score moderado quando encontra alternativas A-D / A-E mas nenhuma banca especifica venceu
         matches = len(re.findall(r"(?m)^\s*(?:\([A-E]\)|[A-E][).])\s+", pdf_text))
         if matches >= 8:
             return 0.45

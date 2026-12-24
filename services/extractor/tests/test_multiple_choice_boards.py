@@ -188,3 +188,58 @@ def test_omr_returns_graceful_message_for_multiple_choice() -> None:
     assert res["ok"] is False
     assert res["omr_failed"] is True
     assert "múltipla escolha" in res["reason"]
+
+
+def test_fgv_bare_numbers_nested_list_and_multi_table_key() -> None:
+    # Simula exatamente o formato real FGV APO 2023 (numeros isolados na linha, capa, rascunho,
+    # lista numerada 1..3 dentro de Q51, e gabarito com multiplos blocos TIPO 1..4).
+    pages = [
+        (1, ["SECRETARIA MUNICIPAL DE FAZENDA", "INFORMAÇÕES GERAIS", "Boa sorte!"]),
+        (
+            3,
+            [
+                "pcimarkpci MjgwNDoyOWI4",
+                "Língua Portuguesa",
+                "1",
+                "Observe o fragmento textual a seguir.",
+                "(A) exclusivamente narrativo;",
+                "(B) mistura de descritivo e narrativo;",
+                "(C) onisciente;",
+                "(D) de dentro para fora;",
+                "(E) pessoas distintas.",
+                "2",
+                "Relacione os instrumentos de controle:",
+                "1. Reservas compulsórias",
+                "2. Empréstimos de liquidez",
+                "3. Operações de mercado aberto",
+                "(A) 1, 2 e 3;",
+                "(B) 1, 3 e 2;",
+                "(C) 2, 3 e 1;",
+                "(D) 2, 1 e 3;",
+                "(E) 3, 2 e 1.",
+                "www.pciconcursos.com.br",
+            ],
+        ),
+    ]
+    res = extract_mc_exam_from_pages(pages, board_id="FGV", expected_questions=2)
+    assert len(res.questions) == 2
+    assert res.missing_numbers == []
+    assert "Reservas compulsórias" in res.questions[2].statement
+    assert len(res.questions[2].alternatives or []) == 5
+
+    multi_key = """
+    Analista de Planejamento e Orçamento (APO) - TIPO 1 - MANHÃ
+    1 2 3 4 5 6 7 8 9 10
+    B C D D A E E A C D
+    46 47 48 49 50
+    A E * C D
+    Analista de Planejamento e Orçamento (APO) - TIPO 2 - MANHÃ
+    1 2 3 4 5 6 7 8 9 10
+    E C D A C C D B E A
+    """
+    key = extract_mc_key_from_text(multi_key, board_id="FGV")
+    assert key.answers[1]["value"] == "B"
+    assert key.answers[2]["value"] == "C"
+    assert key.answers[48] == {"status": "VOID", "value": None}
+    assert key.void_numbers == [48]
+
