@@ -1,5 +1,6 @@
 import Image from 'next/image';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import {
   ArrowRight,
   Ban,
@@ -83,9 +84,12 @@ export default async function HomePage() {
     getServerAuthContext(),
     getMaintenanceConfig(),
   ]);
-  const isAuthenticated = Boolean(authContext);
+  if (authContext) {
+    redirect('/provas');
+  }
+  const isAuthenticated = false;
 
-  if (maintenance.globalMaintenance && authContext?.user.role !== 'ADMIN') {
+  if (maintenance.globalMaintenance) {
     return (
       <div className="relative isolate flex min-h-dvh flex-col items-center justify-center px-4 text-[var(--text-primary)]">
         <PrismBackground />
