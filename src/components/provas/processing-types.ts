@@ -39,7 +39,8 @@ export interface TaxonomySuggestionDto {
 
 export interface CanonicalCatalogItemDto {
   id: string;
+  subjectId: string;
   subjectName: string;
-  path: string[];
-  compactLabel: string;
+  topicPath: string[];
+  fullPath: string;
 }

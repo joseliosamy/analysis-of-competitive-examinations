@@ -252,7 +252,7 @@ export function ProcessingReviewWorkspace({
             {
               id: taxId,
               subject: item.subjectName,
-              path: item.path,
+              path: Array.isArray(item.topicPath) ? item.topicPath : [],
               confidence: 'HIGH' as const,
             },
           ];
@@ -1033,7 +1033,10 @@ export function ProcessingReviewWorkspace({
                         {suggestion ? (
                           <Badge variant="pending">
                             Sugestão: {suggestion.suggestedSubject} &gt;{' '}
-                            {suggestion.suggestedPathJson.join(' > ')}
+                            {(Array.isArray(suggestion.suggestedPathJson)
+                              ? suggestion.suggestedPathJson
+                              : []
+                            ).join(' > ')}
                           </Badge>
                         ) : currentCid && taxMap.get(currentCid)?.confidence === 'LOW' ? (
                           <Badge variant="pending">Baixa confiança</Badge>
@@ -1052,7 +1055,8 @@ export function ProcessingReviewWorkspace({
                       <option value="">Deixar sem classificação</option>
                       {canonicalCatalog.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.subjectName} &gt; {c.path.join(' > ')}
+                          {c.fullPath ||
+                            `${c.subjectName} > ${(Array.isArray(c.topicPath) ? c.topicPath : []).join(' > ')}`}
                         </option>
                       ))}
                     </select>
