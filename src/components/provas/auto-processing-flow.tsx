@@ -67,6 +67,9 @@ export function AutoProcessingFlow() {
   const [stage, setStage] = React.useState<FlowStage>('upload');
 
   // Passo 1: arquivos e modo de respostas
+  const [boardHint, setBoardHint] = React.useState<'AUTO' | 'CEBRASPE' | 'FGV' | 'FCC' | 'VUNESP'>(
+    'AUTO',
+  );
   const [examFile, setExamFile] = React.useState<File | null>(null);
   const [answerKeyFile, setAnswerKeyFile] = React.useState<File | null>(null);
   const [answerKeyVersionType, setAnswerKeyVersionType] = React.useState<'FINAL' | 'PROVISIONAL'>(
@@ -86,9 +89,15 @@ export function AutoProcessingFlow() {
   const [reviewSubMode, setReviewSubMode] = React.useState<'pending' | 'grid' | 'text'>('pending');
   const [isResuming, setIsResuming] = React.useState(false);
 
+  const isMultipleChoiceBoard =
+    boardHint === 'FGV' || boardHint === 'FCC' || boardHint === 'VUNESP';
+
   const liveTextPreview = React.useMemo(
-    () => parseAnswersText(rawAnswersText),
-    [rawAnswersText],
+    () =>
+      parseAnswersText(rawAnswersText, undefined, {
+        questionType: isMultipleChoiceBoard ? 'SINGLE_CHOICE' : 'TRUE_FALSE',
+      }),
+    [rawAnswersText, isMultipleChoiceBoard],
   );
 
   const loadReviewBundle = React.useCallback(async (jobId: string) => {
@@ -164,6 +173,7 @@ export function AutoProcessingFlow() {
         body: JSON.stringify({
           answerInputMode: answerMode,
           answerKeyVersionType,
+          boardHint,
           examFile: {
             fileName: examFile.name,
             mimeType: examFile.type || 'application/pdf',
@@ -389,6 +399,41 @@ export function AutoProcessingFlow() {
                 </div>
               </div>
 
+              {/* Seletor discreto de banca (opcional) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label
+                    htmlFor="board-hint-select"
+                    className="text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    Banca (opcional)
+                  </label>
+                  <select
+                    id="board-hint-select"
+                    value={boardHint}
+                    onChange={(e) =>
+                      setBoardHint(
+                        e.target.value as 'AUTO' | 'CEBRASPE' | 'FGV' | 'FCC' | 'VUNESP',
+                      )
+                    }
+                    className="h-8 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="AUTO">Detectar automaticamente</option>
+                    <option value="CEBRASPE">Cebraspe (Certo/Errado)</option>
+                    <option value="FGV">FGV</option>
+                    <option value="FCC">FCC</option>
+                    <option value="VUNESP">VUNESP</option>
+                  </select>
+                </div>
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  Regra sugerida:{' '}
+                  <strong className="text-[var(--text-primary)]">
+                    {isMultipleChoiceBoard ? '+1 / 0 / 0' : '+1 / -1 / 0'}
+                  </strong>{' '}
+                  (editável na revisão)
+                </span>
+              </div>
+
               {/* 3 opcoes de entrada das respostas do candidato */}
               <div className="space-y-3">
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -405,13 +450,17 @@ export function AutoProcessingFlow() {
                     {
                       mode: 'TEXT' as const,
                       title: 'Entrada por texto',
-                      desc: 'Cole CEECC-E ou 1C 2E 3-',
+                      desc: isMultipleChoiceBoard
+                        ? 'Cole ABECD-A ou 1A 2D 3-'
+                        : 'Cole CEECC-E ou 1C 2E 3-',
                       icon: Type,
                     },
                     {
                       mode: 'MANUAL' as const,
                       title: 'Grade manual rápida',
-                      desc: 'Preencha com teclas C / E / Espaço',
+                      desc: isMultipleChoiceBoard
+                        ? 'Preencha com teclas A–E / Espaço'
+                        : 'Preencha com teclas C / E / Espaço',
                       icon: Grid,
                     },
                   ].map((opt) => {
@@ -473,7 +522,11 @@ export function AutoProcessingFlow() {
                       rows={4}
                       value={rawAnswersText}
                       onChange={(e) => setRawAnswersText(e.target.value)}
-                      placeholder="Ex.: CEECC-EC... ou 1C 2E 3- 4: C (use -, ., _ ou B para branco)"
+                      placeholder={
+                        isMultipleChoiceBoard
+                          ? 'Ex.: ABECD-A... ou 1A 2D 3- 4E (use -, . ou _ para branco)'
+                          : 'Ex.: CEECC-EC... ou 1C 2E 3- 4: C (use -, ., _ ou B para branco)'
+                      }
                       className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 font-mono text-xs text-[var(--text-primary)]"
                     />
                     <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]">

@@ -1,4 +1,4 @@
-﻿"""Extrator deterministico do caderno de prova Cebraspe (2 colunas, pdfplumber)."""
+"""Extrator deterministico do caderno de prova Cebraspe (2 colunas, pdfplumber)."""
 
 from __future__ import annotations
 
@@ -41,6 +41,8 @@ class ExtractedQuestion:
     pages: list[int]
     material_refs: list[str] = field(default_factory=list)
     artifacts: list[str] = field(default_factory=list)
+    question_type: str = "TRUE_FALSE"
+    alternatives: list[tuple[str, str]] | None = None
 
 
 @dataclass
@@ -59,6 +61,9 @@ class ExamExtractionResult:
     missing_numbers: list[int] = field(default_factory=list)
     duplicated_numbers: list[int] = field(default_factory=list)
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    board: str = "CEBRASPE"
+    evaluation_mode: str = "TRUE_FALSE"
+    review_required: list[int] = field(default_factory=list)
 
 
 def _decode_cid_digit(cid_value: int) -> str | None:

@@ -322,6 +322,7 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
       officialAnswer = { status: 'VOID', value: null, notes: q.g.notes ?? null };
     } else if (
       (gStatus === 'FINAL' ||
+        gStatus === 'VALID' ||
         gStatus === 'CONFIRMED' ||
         gStatus === 'DEFINED' ||
         gStatus === 'PROVISIONAL') &&

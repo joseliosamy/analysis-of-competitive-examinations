@@ -21,10 +21,13 @@ export interface DraftScoreSummary {
   accuracyPercent: number | null;
 }
 
-function normalizeChoice(raw: unknown): string | null {
+function normalizeChoice(raw: unknown, questionType?: string): string | null {
   if (raw === null || raw === undefined) return null;
   const s = String(raw).trim().toUpperCase();
   if (!s) return null;
+  if (questionType?.toUpperCase() === 'SINGLE_CHOICE') {
+    return s;
+  }
   if (s === 'C' || s === 'CERTO' || s === 'TRUE' || s === 'V') return 'TRUE';
   if (s === 'E' || s === 'ERRADO' || s === 'FALSE' || s === 'F') return 'FALSE';
   return s;
@@ -202,8 +205,8 @@ export function computeDraftSummary(draft: CompactV2ImportPayload): DraftScoreSu
       continue;
     }
 
-    const officialVal = normalizeChoice(q.g.value);
-    const userVal = normalizeChoice(q.u.value);
+    const officialVal = normalizeChoice(q.g.value, q.t);
+    const userVal = normalizeChoice(q.u.value, q.t);
     if (officialVal && userVal) {
       if (officialVal === userVal) {
         correctCount += 1;

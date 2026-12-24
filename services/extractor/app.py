@@ -11,7 +11,10 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from extractors.cebraspe_exam import extract_cebraspe_exam
 from extractors.cebraspe_key import extract_cebraspe_answer_key
 from extractors.omr_cebraspe import extract_cebraspe_omr
+from extractors.registry import select_extractor
 from models import CanonicalExamImportV2, OmrItemOutput
+
+MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "GENERIC_MC", "SINGLE_CHOICE"}
 
 app = FastAPI(
     title="Concurso Analytics — Extractor Worker",
@@ -51,6 +54,7 @@ def health() -> dict[str, Any]:
 async def extract_exam(
     file: UploadFile = File(...),
     expected_questions: int = 120,
+    board_hint: str = "AUTO",
 ) -> dict[str, Any]:
     raw = await file.read()
     if not raw:
@@ -58,11 +62,19 @@ async def extract_exam(
 
     tmp_path = _write_temp_file(raw, suffix=".pdf")
     try:
-        result = extract_cebraspe_exam(tmp_path, expected_questions=expected_questions)
+        extractor = select_extractor(tmp_path, board_hint=board_hint)
+        effective_expected = (
+            expected_questions
+            if extractor.board_id == "CEBRASPE" or expected_questions != 120
+            else 0
+        )
+        result = extractor.extract_exam(tmp_path, expected_questions=effective_expected)
         questions = [
             {
                 "n": q.number,
+                "t": q.question_type,
                 "s": q.statement,
+                "a": [[lbl, txt] for lbl, txt in q.alternatives] if q.alternatives else None,
                 "p": q.pages,
                 "m": q.material_refs,
                 "artifacts": q.artifacts,
@@ -81,12 +93,19 @@ async def extract_exam(
         ]
         return {
             "ok": True,
+            "board": result.board,
+            "evaluation_mode": result.evaluation_mode,
             "questions": questions,
             "materials": materials,
             "missing_numbers": result.missing_numbers,
             "duplicated_numbers": result.duplicated_numbers,
+            "review_required": result.review_required,
             "diagnostics": result.diagnostics,
-            "warnings": [],
+            "warnings": (
+                ["Banca não identificada automaticamente; revise as questões extraídas."]
+                if result.board == "GENERIC_MC"
+                else []
+            ),
         }
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Falha ao extrair caderno de prova: {exc}") from exc
@@ -99,6 +118,7 @@ async def extract_key(
     file: UploadFile = File(...),
     expected_questions: int = 120,
     version_type: str = "FINAL",
+    board_hint: str = "AUTO",
 ) -> dict[str, Any]:
     raw = await file.read()
     if not raw:
@@ -107,13 +127,25 @@ async def extract_key(
     normalized_version = "PROVISIONAL" if version_type.upper() == "PROVISIONAL" else "FINAL"
     tmp_path = _write_temp_file(raw, suffix=".pdf")
     try:
-        result = extract_cebraspe_answer_key(tmp_path, expected_questions=expected_questions)
+        extractor = select_extractor(tmp_path, board_hint=board_hint)
+        effective_expected = (
+            expected_questions
+            if extractor.board_id == "CEBRASPE" or expected_questions != 120
+            else 0
+        )
+        result = extractor.extract_key(
+            tmp_path,
+            expected_questions=effective_expected,
+            version_type=normalized_version,
+        )
         items = []
         for n in sorted(result.answers.keys()):
             entry = result.answers[n]
             raw_status = str(entry.get("status", "UNKNOWN")).upper()
             if raw_status == "VOID":
                 items.append({"n": n, "status": "VOID", "value": None})
+            elif extractor.evaluation_mode == "SINGLE_CHOICE" and normalized_version == "FINAL":
+                items.append({"n": n, "status": "VALID", "value": entry.get("value")})
             else:
                 items.append(
                     {
@@ -124,6 +156,8 @@ async def extract_key(
                 )
         return {
             "ok": True,
+            "board": result.board,
+            "evaluation_mode": result.evaluation_mode,
             "version_type": normalized_version,
             "items": items,
             "void_numbers": result.void_numbers,
@@ -139,7 +173,23 @@ async def extract_key(
 
 
 @app.post("/extract/omr", dependencies=[Depends(verify_worker_secret)])
-async def extract_omr(file: UploadFile = File(...)) -> dict[str, Any]:
+async def extract_omr(
+    file: UploadFile = File(...),
+    board_hint: str = "AUTO",
+    evaluation_mode: str = "AUTO",
+) -> dict[str, Any]:
+    if (
+        board_hint.strip().upper() in MULTIPLE_CHOICE_BOARDS
+        or evaluation_mode.strip().upper() == "SINGLE_CHOICE"
+    ):
+        return {
+            "ok": False,
+            "omr_failed": True,
+            "reason": "Leitura automática OMR para folha de múltipla escolha ainda em desenvolvimento; preencha na grade rápida ou por texto",
+            "items": [],
+            "crops": [],
+        }
+
     raw = await file.read()
     if not raw:
         return {

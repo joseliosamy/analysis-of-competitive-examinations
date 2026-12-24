@@ -38,13 +38,18 @@ import {
   persistExamSourceToQb,
   sha256Hex,
 } from './qb-persistence';
-import { createExtractorWorkerClient, type ExtractorWorkerClient } from './worker-client';
+import {
+  type BoardHint,
+  createExtractorWorkerClient,
+  type ExtractorWorkerClient,
+} from './worker-client';
 
 const JOB_QUOTA_MAX_PER_HOUR = 15;
 
 export const createProcessingJobSchema = z.object({
   answerInputMode: z.enum(['OMR', 'TEXT', 'MANUAL']).default('MANUAL'),
   answerKeyVersionType: z.enum(['FINAL', 'PROVISIONAL']).default('FINAL'),
+  boardHint: z.enum(['AUTO', 'CEBRASPE', 'FGV', 'FCC', 'VUNESP']).default('AUTO'),
   examFile: z.object({
     fileName: z.string().trim().min(1),
     mimeType: z.string().trim().min(1),
@@ -221,6 +226,13 @@ export class ProcessingJobService {
       examPdfKey: buildJobStorageKey(jobId, 'exam', input.examFile.fileName),
       rawAnswersText: input.rawAnswersText ?? null,
       answerKeyVersionType: input.answerKeyVersionType,
+      boardHint: input.boardHint,
+      evaluationMode:
+        input.boardHint === 'FGV' || input.boardHint === 'FCC' || input.boardHint === 'VUNESP'
+          ? 'SINGLE_CHOICE'
+          : input.boardHint === 'CEBRASPE'
+            ? 'TRUE_FALSE'
+            : null,
     };
 
     const uploadUrls: Record<string, unknown> = {
@@ -297,11 +309,21 @@ export class ProcessingJobService {
     }
 
     // 1. Tenta reaproveitar prova/gabarito ja existentes em qb_* via SHA-256
+    const boardHint = (keys.boardHint as BoardHint | undefined) ?? 'AUTO';
     const reused = await findReusableExamBySha256(this.db, examSha256);
     let reusedExamSource = false;
+    let detectedBoard: string =
+      boardHint !== 'AUTO' ? boardHint : 'CEBRASPE';
+    let detectedMode: 'TRUE_FALSE' | 'SINGLE_CHOICE' =
+      boardHint === 'FGV' || boardHint === 'FCC' || boardHint === 'VUNESP'
+        ? 'SINGLE_CHOICE'
+        : 'TRUE_FALSE';
+    let extractedReviewRequired: number[] = [];
     let extractedQuestions: Array<{
       n: number;
+      questionType?: string;
       statement: string;
+      alternatives?: Array<[string, string | null]> | null;
       pages: number[];
       materialRefs: string[];
       officialStatus: string;
@@ -317,7 +339,13 @@ export class ProcessingJobService {
 
     if (reused) {
       reusedExamSource = true;
-      extractedQuestions = reused.questions;
+      extractedQuestions = reused.questions.map((q) => ({
+        ...q,
+        questionType: q.questionType || 'TRUE_FALSE',
+      }));
+      if (reused.questions.some((q) => q.questionType === 'SINGLE_CHOICE')) {
+        detectedMode = 'SINGLE_CHOICE';
+      }
       extractedMaterials = reused.materials;
       completedSteps.push('REUSED_EXAM_SOURCE');
     } else {
@@ -332,8 +360,19 @@ export class ProcessingJobService {
         })
         .where(eq(processingJobs.id, jobId));
 
-      const examRes = await this.worker.extractExam(examBytes, keys.examFileName ?? 'exam.pdf');
+      const examRes = await this.worker.extractExam(
+        examBytes,
+        keys.examFileName ?? 'exam.pdf',
+        { boardHint },
+      );
+      if (examRes.board) detectedBoard = examRes.board;
+      if (examRes.evaluation_mode === 'SINGLE_CHOICE') {
+        detectedMode = 'SINGLE_CHOICE';
+      } else if (examRes.evaluation_mode === 'TRUE_FALSE') {
+        detectedMode = 'TRUE_FALSE';
+      }
       extractedMaterials = examRes.materials;
+      extractedReviewRequired = examRes.review_required ?? [];
       completedSteps.push('EXTRACTING_PDF');
       warnings.push(...examRes.warnings);
 
@@ -351,6 +390,18 @@ export class ProcessingJobService {
         const keyRes = await this.worker.extractKey(
           keyBytes,
           keys.answerKeyFileName ?? 'key.pdf',
+          {
+            boardHint:
+              boardHint !== 'AUTO'
+                ? boardHint
+                : detectedBoard === 'FGV' ||
+                    detectedBoard === 'FCC' ||
+                    detectedBoard === 'VUNESP' ||
+                    detectedBoard === 'CEBRASPE'
+                  ? detectedBoard
+                  : 'AUTO',
+            versionType: keys.answerKeyVersionType ?? 'FINAL',
+          },
         );
         for (const item of keyRes.items) {
           keyMap.set(item.n, { status: item.status, value: item.value });
@@ -363,7 +414,9 @@ export class ProcessingJobService {
         const k = keyMap.get(q.n);
         return {
           n: q.n,
+          questionType: q.t ?? detectedMode,
           statement: q.s,
+          alternatives: q.a ?? null,
           pages: q.p,
           materialRefs: q.m,
           officialStatus: k?.status ?? 'UNKNOWN',
@@ -392,6 +445,7 @@ export class ProcessingJobService {
         sheetBytes,
         keys.answerSheetFileName ?? 'sheet.jpg',
         keys.answerSheetMimeType ?? 'image/jpeg',
+        { boardHint, evaluationMode: detectedMode },
       );
 
       if (omrRes.omr_failed) {
@@ -409,7 +463,9 @@ export class ProcessingJobService {
         completedSteps.push('READING_OMR');
       }
     } else if (effectiveMode === 'TEXT' && keys.rawAnswersText) {
-      const parsed = parseAnswersText(keys.rawAnswersText, extractedQuestions.length);
+      const parsed = parseAnswersText(keys.rawAnswersText, extractedQuestions.length, {
+        questionType: detectedMode,
+      });
       for (const item of parsed.items) {
         attemptsByNumber.set(item.n, { status: item.status, value: item.value });
       }
@@ -417,24 +473,41 @@ export class ProcessingJobService {
       completedSteps.push('TEXT_ANSWERS_PARSED');
     }
 
-    // 3. Monta e valida rascunho canonico v2.0 (sem chamar IA na Fase 1)
+    // 3. Monta e valida rascunho canonico v2.0
+    const defaultBoardLabel =
+      detectedBoard === 'CEBRASPE'
+        ? 'CESPE / CEBRASPE'
+        : detectedBoard === 'GENERIC_MC'
+          ? null
+          : detectedBoard;
+    const defaultScoring =
+      detectedMode === 'SINGLE_CHOICE'
+        ? {
+            correct: 1,
+            wrong: 0,
+            blank: 0,
+            void_policy: 'EXCLUDE_FROM_TOTAL',
+            allow_negative: false,
+          }
+        : {
+            correct: 1,
+            wrong: -1,
+            blank: 0,
+            void_policy: 'AWARD_TO_ALL',
+            allow_negative: true,
+          };
+
     const draftPayload = buildCanonicalV2ExportPayload({
       exam: {
         title: keys.examFileName?.replace(/\.pdf$/i, '') ?? 'Prova processada',
         institution: null,
         contest: null,
-        board: 'CESPE / CEBRASPE',
+        board: defaultBoardLabel,
         year: null,
         exam_date: null,
         positions: [],
-        evaluation_mode: 'TRUE_FALSE',
-        scoring: {
-          correct: 1,
-          wrong: -1,
-          blank: 0,
-          void_policy: 'AWARD_TO_ALL',
-          allow_negative: true,
-        },
+        evaluation_mode: detectedMode,
+        scoring: defaultScoring,
       },
       examFileName: keys.examFileName ?? null,
       answerKeyFileName: keys.answerKeyFileName ?? null,
@@ -442,6 +515,7 @@ export class ProcessingJobService {
       materials: extractedMaterials,
       questions: extractedQuestions,
       attemptsByNumber,
+      reviewRequired: extractedReviewRequired,
     });
 
     compactV2ImportSchema.parse(draftPayload);
@@ -724,7 +798,14 @@ export class ProcessingJobService {
     let formatDetected: 'CONTINUOUS' | 'NUMBERED' | 'EMPTY' | null = null;
 
     if (input.mode === 'TEXT') {
-      const parsed = parseAnswersText(input.rawText, current.questions.length);
+      const inferredQuestionType =
+        current.exam.evaluation_mode?.toUpperCase() === 'SINGLE_CHOICE' ||
+        current.questions.some((q) => q.t.toUpperCase() === 'SINGLE_CHOICE')
+          ? 'SINGLE_CHOICE'
+          : 'TRUE_FALSE';
+      const parsed = parseAnswersText(input.rawText, current.questions.length, {
+        questionType: inferredQuestionType,
+      });
       parseErrors = parsed.errors;
       formatDetected = parsed.formatDetected;
       for (const item of parsed.items) {

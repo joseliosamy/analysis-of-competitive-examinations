@@ -1,7 +1,13 @@
+export type AnswerParserQuestionType = 'TRUE_FALSE' | 'SINGLE_CHOICE';
+
+export interface ParseAnswersTextOptions {
+  questionType?: AnswerParserQuestionType;
+}
+
 export interface ParsedAnswerItem {
   n: number;
   status: 'ANSWERED' | 'BLANK' | 'NOT_PROVIDED';
-  value: 'TRUE' | 'FALSE' | string | null;
+  value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | string | null;
 }
 
 export interface AnswerTextParseResult {
@@ -10,12 +16,28 @@ export interface AnswerTextParseResult {
   formatDetected: 'CONTINUOUS' | 'NUMBERED' | 'EMPTY';
 }
 
-const BLANK_TOKENS = new Set(['-', '.', '_', 'B', 'BRANCO', 'EM_BRANCO']);
+const TF_BLANK_TOKENS = new Set(['-', '.', '_', 'B', 'BRANCO', 'EM_BRANCO']);
+const MC_BLANK_TOKENS = new Set(['-', '.', '_', 'BRANCO', 'EM_BRANCO']);
+const MC_LETTERS = new Set(['A', 'B', 'C', 'D', 'E']);
 
-function decodeAnswerToken(raw: string): { status: 'ANSWERED' | 'BLANK'; value: string | null } | null {
+function decodeAnswerToken(
+  raw: string,
+  questionType: AnswerParserQuestionType,
+): { status: 'ANSWERED' | 'BLANK'; value: string | null } | null {
   const token = raw.trim().toUpperCase();
   if (!token) return null;
-  if (BLANK_TOKENS.has(token)) {
+
+  if (questionType === 'SINGLE_CHOICE') {
+    if (MC_BLANK_TOKENS.has(token)) {
+      return { status: 'BLANK', value: null };
+    }
+    if (MC_LETTERS.has(token)) {
+      return { status: 'ANSWERED', value: token };
+    }
+    return null;
+  }
+
+  if (TF_BLANK_TOKENS.has(token)) {
     return { status: 'BLANK', value: null };
   }
   if (token === 'C' || token === 'CERTO' || token === 'TRUE' || token === 'V') {
@@ -29,15 +51,18 @@ function decodeAnswerToken(raw: string): { status: 'ANSWERED' | 'BLANK'; value: 
 
 /**
  * Parser deterministico de respostas em texto (sem IA).
+ * Suporta TRUE_FALSE (C/E, branco: - . _ B) e SINGLE_CHOICE (A-E, branco: - . _).
+ *
  * Formatos suportados:
- *  1) Sequencia corrida: "CEECC-EC.B_"
- *  2) Numerado livre: "1C 2E 3-", "1: C", "1) Errado", uma por linha ou separado por virgula/ponto-e-virgula
- *  3) Simbolos de branco: "-", ".", "_", "B"
+ *  1) Sequencia corrida: "CEECC-EC.B_" (TF) ou "ABECD-A..." (MC)
+ *  2) Numerado livre: "1C 2E 3-", "1A 2D 3- 4E", "1: B", uma por linha ou separado por virgula/ponto-e-virgula
  */
 export function parseAnswersText(
   rawText: string,
   expectedQuestions?: number,
+  options?: ParseAnswersTextOptions,
 ): AnswerTextParseResult {
+  const questionType: AnswerParserQuestionType = options?.questionType ?? 'TRUE_FALSE';
   const cleaned = rawText.trim();
   if (!cleaned) {
     return {
@@ -56,12 +81,15 @@ export function parseAnswersText(
   const errors: string[] = [];
   const compactUpper = cleaned.replace(/\s+/g, '').toUpperCase();
 
-  // Formato 1: sequencia corrida apenas com C/E/B/-/./_
-  if (/^[CEB\-._]+$/.test(compactUpper)) {
+  // Formato 1: sequencia corrida
+  const continuousRegex =
+    questionType === 'SINGLE_CHOICE' ? /^[ABCDE\-._]+$/ : /^[CEB\-._]+$/;
+
+  if (continuousRegex.test(compactUpper)) {
     const items: ParsedAnswerItem[] = [];
     for (let i = 0; i < compactUpper.length; i += 1) {
       const ch = compactUpper[i]!;
-      const decoded = decodeAnswerToken(ch);
+      const decoded = decodeAnswerToken(ch, questionType);
       if (decoded) {
         items.push({ n: i + 1, status: decoded.status, value: decoded.value });
       }
@@ -74,7 +102,7 @@ export function parseAnswersText(
     return { items, errors, formatDetected: 'CONTINUOUS' };
   }
 
-  // Formato 2: numerado livre (ex.: "1C 2E 3-", "1: C", "1) Errado", "1 - Branco")
+  // Formato 2: numerado livre (ex.: "1C 2E 3-", "1A 2D 3- 4E", "1: B", "1) Errado", "1 - Branco")
   const pairRegex = /(\d+)\s*(?:[:.\-)=]\s*|\s*)([A-Za-zÀ-ÿ\-._]+)/g;
   const map = new Map<number, ParsedAnswerItem>();
   let match: RegExpExecArray | null;
@@ -92,9 +120,13 @@ export function parseAnswersText(
       errors.push(`Questão #${n} excede o total esperado da prova (${expectedQuestions}).`);
       continue;
     }
-    const decoded = decodeAnswerToken(rawVal);
+    const decoded = decodeAnswerToken(rawVal, questionType);
     if (!decoded) {
-      errors.push(`Valor de resposta inválido na questão #${n}: "${rawVal}".`);
+      const allowedHint =
+        questionType === 'SINGLE_CHOICE' ? 'A, B, C, D, E ou - para branco' : 'C, E ou B/- para branco';
+      errors.push(
+        `Valor de resposta inválido na questão #${n}: "${rawVal}" (permitido: ${allowedHint}).`,
+      );
       continue;
     }
     if (map.has(n)) {
@@ -104,9 +136,11 @@ export function parseAnswersText(
   }
 
   if (!matchedAny) {
-    errors.push(
-      'Formato não reconhecido. Use sequência corrida (ex.: CEECC-E) ou numerado (ex.: 1C 2E 3- ou 1: C).',
-    );
+    const example =
+      questionType === 'SINGLE_CHOICE'
+        ? 'ABECD-A ou numerado (ex.: 1A 2D 3- 4E)'
+        : 'CEECC-E ou numerado (ex.: 1C 2E 3- ou 1: C)';
+    errors.push(`Formato não reconhecido. Use sequência corrida (ex.: ${example}).`);
     return { items: [], errors, formatDetected: 'NUMBERED' };
   }
 

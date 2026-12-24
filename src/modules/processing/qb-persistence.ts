@@ -395,13 +395,16 @@ export function buildCanonicalV2ExportPayload(input: {
   materials: CompactV2ImportPayload['materials'];
   questions: Array<{
     n: number;
+    questionType?: string;
     statement: string;
+    alternatives?: Array<[string, string | null]> | null;
     pages: number[];
     materialRefs: string[];
     officialStatus: string;
     officialValue: string | null;
   }>;
   attemptsByNumber: Map<number, { status: string; value: string | null }>;
+  reviewRequired?: number[];
 }): CompactV2ImportPayload {
   const missing: number[] = [];
   const unresolvedAnswers: number[] = [];
@@ -422,8 +425,9 @@ export function buildCanonicalV2ExportPayload(input: {
     return {
       n: q.n,
       booklet: 'B1',
-      t: 'TRUE_FALSE',
+      t: q.questionType ?? 'TRUE_FALSE',
       s: q.statement,
+      ...(q.alternatives ? { a: q.alternatives } : {}),
       m: q.materialRefs,
       p: q.pages,
       c: [],
@@ -465,7 +469,7 @@ export function buildCanonicalV2ExportPayload(input: {
       duplicated_numbers: duplicated,
       unresolved_answers: unresolvedAnswers,
       unresolved_classifications: unresolvedClassifications,
-      review_required: [],
+      review_required: input.reviewRequired ?? [],
     },
   };
 }

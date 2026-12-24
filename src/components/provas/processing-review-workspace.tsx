@@ -76,9 +76,20 @@ export function ProcessingReviewWorkspace({
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
   const summary = React.useMemo(() => computeDraftSummary(draft), [draft]);
+  const draftQuestionType = React.useMemo(
+    () =>
+      draft.exam.evaluation_mode?.toUpperCase() === 'SINGLE_CHOICE' ||
+      draft.questions.some((q) => q.t.toUpperCase() === 'SINGLE_CHOICE')
+        ? ('SINGLE_CHOICE' as const)
+        : ('TRUE_FALSE' as const),
+    [draft.exam.evaluation_mode, draft.questions],
+  );
   const textPreview = React.useMemo(
-    () => parseAnswersText(rawTextInput, draft.questions.length),
-    [rawTextInput, draft.questions.length],
+    () =>
+      parseAnswersText(rawTextInput, draft.questions.length, {
+        questionType: draftQuestionType,
+      }),
+    [rawTextInput, draft.questions.length, draftQuestionType],
   );
 
   const cropByQuestion = React.useMemo(() => {
@@ -164,7 +175,7 @@ export function ProcessingReviewWorkspace({
   function updateQuestionAnswer(
     n: number,
     status: 'ANSWERED' | 'BLANK' | 'NOT_PROVIDED',
-    value: 'TRUE' | 'FALSE' | null,
+    value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
   ) {
     setDraft((prev) =>
       recomputeDraftValidation({
@@ -801,6 +812,8 @@ export function ProcessingReviewWorkspace({
               <QuickAnswerGrid
                 questions={draft.questions.map((q) => ({
                   n: q.n,
+                  questionType: q.t,
+                  alternativesCount: q.a?.length,
                   status: q.u.status,
                   value: q.u.value,
                 }))}
@@ -815,7 +828,11 @@ export function ProcessingReviewWorkspace({
                   rows={6}
                   value={rawTextInput}
                   onChange={(e) => setRawTextInput(e.target.value)}
-                  placeholder="Cole sequência corrida (ex.: CEECC-EC...) ou numerado (ex.: 1C 2E 3- ou 1: C)..."
+                  placeholder={
+                    draftQuestionType === 'SINGLE_CHOICE'
+                      ? 'Cole sequência corrida (ex.: ABECD-A...) ou numerado (ex.: 1A 2D 3- 4E)...'
+                      : 'Cole sequência corrida (ex.: CEECC-EC...) ou numerado (ex.: 1C 2E 3- ou 1: C)...'
+                  }
                   className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 font-mono text-xs text-[var(--text-primary)]"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">

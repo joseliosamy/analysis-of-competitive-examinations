@@ -1,4 +1,4 @@
-﻿"""Extrator deterministico de gabarito oficial definitivo Cebraspe (pdfplumber)."""
+"""Extrator deterministico de gabarito oficial definitivo Cebraspe (pdfplumber)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ class KeyExtractionResult:
     missing_numbers: list[int] = field(default_factory=list)
     duplicated_numbers: list[int] = field(default_factory=list)
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    board: str = "CEBRASPE"
+    evaluation_mode: str = "TRUE_FALSE"
 
 
 def extract_cebraspe_answer_key(
