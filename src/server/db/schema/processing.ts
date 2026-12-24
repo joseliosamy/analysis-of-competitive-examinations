@@ -157,6 +157,11 @@ export const taxonomySuggestions = pgTable(
     suggestedPathJson: jsonb('suggested_path_json').$type<string[]>().notNull().default([]),
     confidence: text('confidence').notNull().default('MEDIUM'),
     status: text('status').notNull().default('PENDING'),
+    targetCanonicalNodeId: uuid('target_canonical_node_id').references(
+      () => canonicalTopicNodes.id,
+      { onDelete: 'set null' },
+    ),
+    rejectionReason: text('rejection_reason'),
     reviewedBy: uuid('reviewed_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },

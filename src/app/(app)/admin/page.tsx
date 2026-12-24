@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
-import { AdminMaintenanceWorkspace } from '@/components/admin/admin-maintenance-workspace';
+import { AdminPanelTabs } from '@/components/admin/admin-panel-tabs';
 import { getMaintenanceConfig } from '@/modules/maintenance/service';
+import { AdminTaxonomySuggestionsService } from '@/modules/taxonomy/admin-suggestions.service';
 import { requireAdmin } from '@/server/auth/session';
+import { getDb } from '@/server/db';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +13,17 @@ export const metadata: Metadata = {
 
 export default async function AdminPage() {
   await requireAdmin('/admin');
-  const initialConfig = await getMaintenanceConfig();
+  const db = await getDb();
+  const suggestionsService = new AdminTaxonomySuggestionsService(db);
+  const [initialConfig, initialSuggestions] = await Promise.all([
+    getMaintenanceConfig(db),
+    suggestionsService.list({ status: 'PENDING', page: 1, pageSize: 20 }),
+  ]);
 
-  return <AdminMaintenanceWorkspace initialConfig={initialConfig} />;
+  return (
+    <AdminPanelTabs
+      initialConfig={initialConfig}
+      initialSuggestions={initialSuggestions}
+    />
+  );
 }

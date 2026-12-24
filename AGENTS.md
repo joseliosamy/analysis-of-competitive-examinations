@@ -75,14 +75,14 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/, question-bank/, maintenance/, processing/ [incl. classifier/])
 │   ├── server/               # Codigo server-only (env.ts, db/ [incl. seeds/canonical-taxonomy.ts], auth/, audit/, security/, storage/)
 │   └── styles/               # Design Tokens CSS
-├── scripts/                  # Scripts auxiliares (seed-canonical-taxonomy.ts)
+├── scripts/                  # Scripts auxiliares (seed-canonical-taxonomy.ts, backfill-qb-from-exams.ts)
 ├── services/
 │   └── extractor/            # Microservico Python FastAPI (pdfplumber, OpenCV OMR, Pydantic v2, Dockerfile)
 ├── tests/
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0010_known_colleen_wing.sql)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0011_wide_thing.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento

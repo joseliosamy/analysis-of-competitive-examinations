@@ -1,11 +1,16 @@
 import 'server-only';
-import { and, asc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import type { QuestionType } from '@/modules/assessment/engine';
 import { normalizeSubjectDisplayName } from '@/lib/human-formatters';
 import type { AppDatabase } from '@/server/db';
 import {
   examQuestions,
   exams,
+  qbAnswerKeyItems,
+  qbAnswerKeyVersions,
+  qbQuestionOccurrences,
+  qbQuestions,
+  qbSourceDocuments,
   questionClassifications,
   subjects,
   topicNodes,
@@ -50,6 +55,7 @@ export interface SharedQuestionItemDto {
   fullTaxonomyPath: string | null;
   officialAnswer: string | null;
   isVoid: boolean;
+  sourceCitation?: string | null;
   userPractice: UserPracticeStateDto | null;
 }
 
@@ -88,72 +94,93 @@ export interface SubmitPracticeAnswerResultDto {
   userStats: QuestionBankUserStatsDto;
 }
 
-interface CanonicalSharedQuestion extends Omit<SharedQuestionItemDto, 'userPractice'> {
-  sourceQuestionId: string;
-  normalizedSearchText: string;
-  normalizedSubject: string;
-  normalizedTopicPath: string;
-  normalizedBoard: string;
-  normalizedContest: string;
-  normalizedPosition: string;
-  richnessScore: number;
+interface SqlJoinedRow {
+  qbQuestionId: string;
+  questionNumber: number;
+  questionType: string;
+  statement: string;
+  optionsJson: unknown;
+  complementaryJson: unknown;
+  board: string | null;
+  examYear: number | null;
+  contestName: string | null;
+  institution: string | null;
+  positionName: string | null;
+  sourceFileName: string | null;
+  legacyExamQuestionId: string | null;
+  isVoid: boolean;
+  acceptedAnswerJson: unknown;
+  responseState: string | null;
+  responseSelected: string | null;
+  responseOutcome: string | null;
+  responseAttempts: number | null;
+  responseCorrect: number | null;
+  responseIncorrect: number | null;
+  responseAnsweredAt: Date | null;
 }
 
-function normalizeForMatch(raw: string | null | undefined): string {
-  if (!raw) return '';
-  return raw
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function extractComplementaryContent(additionalInfo: unknown): string | null {
-  if (!additionalInfo || typeof additionalInfo !== 'object') return null;
-  const obj = additionalInfo as Record<string, unknown>;
+function extractComplementaryContent(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
   const val = obj.complementary_content ?? obj.complementaryContent;
   return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+}
+
+function extractOfficialAnswerValue(acceptedJson: unknown): string | null {
+  if (!acceptedJson || typeof acceptedJson !== 'object') return null;
+  const obj = acceptedJson as Record<string, unknown>;
+  const val = obj.value;
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim().toUpperCase() : null;
+}
+
+function normalizeQuestionType(raw: string): QuestionType {
+  return raw.toUpperCase() === 'TRUE_FALSE' ? 'TRUE_FALSE' : 'MULTIPLE_CHOICE';
+}
+
+function buildSourceCitation(row: {
+  board: string | null;
+  institution: string | null;
+  contestName: string | null;
+  examYear: number | null;
+  sourceFileName: string | null;
+}): string | null {
+  const parts = [
+    row.board?.trim() || null,
+    row.institution?.trim() || row.contestName?.trim() || null,
+    row.examYear ? String(row.examYear) : null,
+  ].filter(Boolean);
+  if (parts.length > 0) return parts.join(' · ');
+  return row.sourceFileName?.trim() || null;
 }
 
 export class QuestionBankService {
   constructor(private readonly db: AppDatabase) {}
 
-  /**
-   * Carrega o catalogo compartilhado deduplicado globalmente, projetando ESTRITAMENTE
-   * campos publicos da questao (zero dados pessoais, zero titulos privados de provas,
-   * zero respostas ou tentativas de outros usuarios).
-   */
-  private async loadDeduplicatedCatalog(): Promise<CanonicalSharedQuestion[]> {
-    const [questionRows, classificationRows, subjectRows, topicRows] = await Promise.all([
-      this.db
-        .select({
-          sourceQuestionId: examQuestions.id,
-          questionNumber: examQuestions.questionNumber,
-          questionType: examQuestions.questionType,
-          statement: examQuestions.statement,
-          optionsJson: examQuestions.optionsJson,
-          officialAnswer: examQuestions.officialAnswer,
-          isVoid: examQuestions.isVoid,
-          additionalInfo: examQuestions.additionalInfo,
-          board: exams.board,
-          examYear: exams.examYear,
-          contestName: exams.contestName,
-          institution: exams.institution,
-          description: exams.description,
-        })
-        .from(examQuestions)
-        .innerJoin(exams, eq(examQuestions.examId, exams.id))
-        .where(
-          and(
-            isNull(exams.archivedAt),
-            isNotNull(examQuestions.statement),
-            sql`length(trim(${examQuestions.statement})) >= 10`,
-            or(isNotNull(examQuestions.officialAnswer), eq(examQuestions.isVoid, true)),
-          ),
-        )
-        .orderBy(asc(exams.examYear), asc(examQuestions.questionNumber)),
+  private async loadUserStats(userId: string): Promise<QuestionBankUserStatsDto> {
+    const rows = await this.db
+      .select({
+        resolvedCount: sql<number>`count(*) filter (where ${userQuestionResponses.answerState} = 'ANSWERED')::int`,
+        correctCount: sql<number>`count(*) filter (where ${userQuestionResponses.answerState} = 'ANSWERED' and ${userQuestionResponses.outcome} = 'CORRECT')::int`,
+        incorrectCount: sql<number>`count(*) filter (where ${userQuestionResponses.answerState} = 'ANSWERED' and ${userQuestionResponses.outcome} = 'INCORRECT')::int`,
+      })
+      .from(userQuestionResponses)
+      .where(eq(userQuestionResponses.userId, userId));
 
+    const r = rows[0];
+    return {
+      resolvedCount: Number(r?.resolvedCount ?? 0),
+      correctCount: Number(r?.correctCount ?? 0),
+      incorrectCount: Number(r?.incorrectCount ?? 0),
+    };
+  }
+
+  private async loadTaxonomyMetaByLegacyQuestionIds(
+    legacyIds: string[],
+  ): Promise<Map<string, { subjectName: string | null; topicPath: string[] }>> {
+    const map = new Map<string, { subjectName: string | null; topicPath: string[] }>();
+    if (legacyIds.length === 0) return map;
+
+    const [clsRows, subjRows, nodeRows] = await Promise.all([
       this.db
         .select({
           examQuestionId: questionClassifications.examQuestionId,
@@ -161,161 +188,264 @@ export class QuestionBankService {
           topicNodeId: questionClassifications.topicNodeId,
         })
         .from(questionClassifications)
-        .where(eq(questionClassifications.isPrimary, true)),
-
+        .where(
+          and(
+            eq(questionClassifications.isPrimary, true),
+            inArray(questionClassifications.examQuestionId, legacyIds),
+          ),
+        ),
+      this.db.select({ id: subjects.id, name: subjects.name }).from(subjects),
       this.db
-        .select({
-          id: subjects.id,
-          name: subjects.name,
-        })
-        .from(subjects),
-
-      this.db
-        .select({
-          id: topicNodes.id,
-          parentId: topicNodes.parentId,
-          name: topicNodes.name,
-        })
+        .select({ id: topicNodes.id, parentId: topicNodes.parentId, name: topicNodes.name })
         .from(topicNodes),
     ]);
 
-    const subjectNameById = new Map(
-      subjectRows.map((s) => [s.id, normalizeSubjectDisplayName(s.name)]),
-    );
-    const topicById = new Map(topicRows.map((t) => [t.id, t]));
-    const classificationByQId = new Map(
-      classificationRows.map((c) => [c.examQuestionId, c]),
-    );
+    const subjMap = new Map(subjRows.map((s) => [s.id, normalizeSubjectDisplayName(s.name)]));
+    const nodeMap = new Map(nodeRows.map((n) => [n.id, n]));
 
-    const resolveTopicPath = (topicNodeId: string | null): string[] => {
-      if (!topicNodeId) return [];
-      const segments: string[] = [];
+    for (const c of clsRows) {
+      const subjectName = subjMap.get(c.subjectId) ?? null;
+      const topicPath: string[] = [];
       const visited = new Set<string>();
-      let cursor: string | null = topicNodeId;
-      while (cursor && !visited.has(cursor) && segments.length < 20) {
+      let cursor = c.topicNodeId;
+      while (cursor && !visited.has(cursor) && topicPath.length < 20) {
         visited.add(cursor);
-        const node = topicById.get(cursor);
+        const node = nodeMap.get(cursor);
         if (!node) break;
-        segments.unshift(node.name);
+        topicPath.unshift(node.name);
         cursor = node.parentId;
       }
-      return segments;
-    };
-
-    const dedupMap = new Map<string, CanonicalSharedQuestion>();
-
-    for (const row of questionRows) {
-      const statement = row.statement?.trim() ?? '';
-      if (statement.length < 10) continue;
-
-      const questionType: QuestionType =
-        row.questionType === 'TRUE_FALSE' ? 'TRUE_FALSE' : 'MULTIPLE_CHOICE';
-
-      const questionKey = computeSharedQuestionKey({
-        questionType,
-        statement,
-        board: row.board,
-        examYear: row.examYear,
-        officialAnswer: row.officialAnswer,
-        isVoid: row.isVoid,
-      });
-
-      const cls = classificationByQId.get(row.sourceQuestionId);
-      const subjectName = cls ? (subjectNameById.get(cls.subjectId) ?? null) : null;
-      const topicPath = cls ? resolveTopicPath(cls.topicNodeId) : [];
-      const fullTaxonomyPath = subjectName
-        ? [subjectName, ...topicPath].join(' > ')
-        : null;
-
-      const complementaryContent = extractComplementaryContent(row.additionalInfo);
-      const position = extractPublicPosition(row.description);
-      const options = Array.isArray(row.optionsJson) ? row.optionsJson : [];
-
-      const richnessScore =
-        (subjectName ? 4 : 0) +
-        (topicPath.length > 0 ? 3 : 0) +
-        (complementaryContent ? 2 : 0) +
-        (row.board ? 1 : 0) +
-        (row.examYear ? 1 : 0) +
-        (position ? 1 : 0) +
-        (options.length > 0 ? 1 : 0);
-
-      const existing = dedupMap.get(questionKey);
-      if (existing && existing.richnessScore >= richnessScore) {
-        continue;
-      }
-
-      const contestOrInstitution = row.contestName?.trim() || row.institution?.trim() || null;
-
-      dedupMap.set(questionKey, {
-        questionKey,
-        sourceQuestionId: row.sourceQuestionId,
-        questionNumber: row.questionNumber,
-        questionType,
-        statement,
-        complementaryContent,
-        options,
-        board: row.board?.trim() || null,
-        examYear: row.examYear ?? null,
-        contestName: row.contestName?.trim() || null,
-        institution: row.institution?.trim() || null,
-        position,
-        subjectName,
-        topicPath,
-        fullTaxonomyPath,
-        officialAnswer: row.officialAnswer?.trim().toUpperCase() || null,
-        isVoid: row.isVoid,
-        normalizedSearchText: normalizeForMatch(`${statement} ${complementaryContent ?? ''}`),
-        normalizedSubject: normalizeForMatch(subjectName),
-        normalizedTopicPath: normalizeForMatch(topicPath.join(' > ')),
-        normalizedBoard: normalizeForMatch(row.board),
-        normalizedContest: normalizeForMatch(contestOrInstitution),
-        normalizedPosition: normalizeForMatch(position),
-        richnessScore,
-      });
+      map.set(c.examQuestionId, { subjectName, topicPath });
     }
-
-    return Array.from(dedupMap.values());
+    return map;
   }
 
-  private async loadUserResponsesMap(
-    userId: string,
-  ): Promise<{
-    byKey: Map<string, UserPracticeStateDto>;
-    userStats: QuestionBankUserStatsDto;
-  }> {
-    const rows = await this.db
-      .select()
-      .from(userQuestionResponses)
-      .where(eq(userQuestionResponses.userId, userId));
+  /**
+   * Constroi facetas reais via consultas SQL distintas e leves (sem carregar enunciados).
+   */
+  private async loadFacetsFromQb(): Promise<QuestionBankFacetsDto> {
+    const [boardRows, yearRows, contestRows, positionRows, typeRows, subjRows] = await Promise.all([
+      this.db
+        .selectDistinct({ val: qbQuestions.board })
+        .from(qbQuestions)
+        .where(isNotNull(qbQuestions.board)),
+      this.db
+        .selectDistinct({ val: qbQuestions.examYear })
+        .from(qbQuestions)
+        .where(isNotNull(qbQuestions.examYear)),
+      this.db
+        .selectDistinct({
+          contestName: qbQuestions.contestName,
+          institution: qbQuestions.institution,
+        })
+        .from(qbQuestions),
+      this.db
+        .selectDistinct({ val: qbQuestions.positionName })
+        .from(qbQuestions)
+        .where(isNotNull(qbQuestions.positionName)),
+      this.db.selectDistinct({ val: qbQuestions.questionType }).from(qbQuestions),
+      this.db.selectDistinct({ val: subjects.name }).from(subjects),
+    ]);
 
-    const byKey = new Map<string, UserPracticeStateDto>();
-    let resolvedCount = 0;
-    let correctCount = 0;
-    let incorrectCount = 0;
+    const contestSet = new Set<string>();
+    for (const row of contestRows) {
+      const label = row.contestName?.trim() || row.institution?.trim();
+      if (label) contestSet.add(label);
+    }
 
-    for (const r of rows) {
-      const outcome = r.outcome as PracticeOutcome;
-      if (r.answerState === 'ANSWERED') {
-        resolvedCount += 1;
-        if (outcome === 'CORRECT') correctCount += 1;
-        else if (outcome === 'INCORRECT') incorrectCount += 1;
-      }
-      byKey.set(r.questionKey, {
-        attemptsCount: r.attemptsCount,
-        correctCount: r.correctCount,
-        incorrectCount: r.incorrectCount,
-        lastAnswerState: r.answerState as 'ANSWERED' | 'BLANK',
-        lastSelectedAnswer: r.selectedAnswer,
-        lastOutcome: outcome,
-        lastAnsweredAt: r.answeredAt.toISOString(),
-      });
+    const typeSet = new Set<'TRUE_FALSE' | 'MULTIPLE_CHOICE'>();
+    for (const row of typeRows) {
+      typeSet.add(normalizeQuestionType(row.val));
     }
 
     return {
-      byKey,
-      userStats: { resolvedCount, correctCount, incorrectCount },
+      subjects: subjRows
+        .map((r) => normalizeSubjectDisplayName(r.val))
+        .filter((v, i, arr) => v && arr.indexOf(v) === i)
+        .sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      topicsBySubject: {},
+      boards: boardRows
+        .map((r) => r.val?.trim() ?? '')
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      years: yearRows
+        .map((r) => r.val)
+        .filter((v): v is number => typeof v === 'number')
+        .sort((a, b) => b - a),
+      contests: Array.from(contestSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      positions: positionRows
+        .map((r) => r.val?.trim() ?? '')
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b, 'pt-BR')),
+      types: Array.from(typeSet),
     };
+  }
+
+  /**
+   * Consulta SQL paginada diretamente nas tabelas canonicas qb_* (sem deduplicacao em memoria).
+   */
+  private async queryQbPage(
+    userId: string,
+    filters: ReturnType<typeof questionBankFilterSchema.parse>,
+  ): Promise<{ rows: SqlJoinedRow[]; totalCount: number }> {
+    const conditions: SQL[] = [
+      sql`length(trim(${qbQuestions.statement})) >= 10`,
+      or(eq(qbAnswerKeyItems.isVoid, true), isNotNull(qbAnswerKeyItems.acceptedAnswerJson))!,
+    ];
+
+    if (filters.q?.trim()) {
+      conditions.push(ilike(qbQuestions.statement, `%${filters.q.trim()}%`));
+    }
+    if (filters.board?.trim()) {
+      conditions.push(ilike(qbQuestions.board, filters.board.trim()));
+    }
+    if (filters.year) {
+      conditions.push(eq(qbQuestions.examYear, filters.year));
+    }
+    if (filters.contest?.trim()) {
+      const pattern = `%${filters.contest.trim()}%`;
+      conditions.push(
+        or(ilike(qbQuestions.contestName, pattern), ilike(qbQuestions.institution, pattern))!,
+      );
+    }
+    if (filters.position?.trim()) {
+      conditions.push(ilike(qbQuestions.positionName, `%${filters.position.trim()}%`));
+    }
+    if (filters.questionType === 'TRUE_FALSE') {
+      conditions.push(eq(qbQuestions.questionType, 'TRUE_FALSE'));
+    } else if (filters.questionType === 'MULTIPLE_CHOICE') {
+      conditions.push(sql`${qbQuestions.questionType} <> 'TRUE_FALSE'`);
+    }
+
+    if (filters.subject?.trim()) {
+      const pattern = filters.subject.trim();
+      conditions.push(
+        sql`EXISTS (
+          SELECT 1 FROM ${questionClassifications} qc
+          INNER JOIN ${subjects} s ON s.id = qc.subject_id
+          WHERE qc.exam_question_id = ${qbQuestionOccurrences.legacyExamQuestionId}
+            AND qc.is_primary = true
+            AND s.name ILIKE ${pattern}
+        )`,
+      );
+    }
+    if (filters.topic?.trim()) {
+      const pattern = `%${filters.topic.trim()}%`;
+      conditions.push(
+        sql`EXISTS (
+          SELECT 1 FROM ${questionClassifications} qc
+          INNER JOIN ${topicNodes} tn ON tn.id = qc.topic_node_id
+          WHERE qc.exam_question_id = ${qbQuestionOccurrences.legacyExamQuestionId}
+            AND qc.is_primary = true
+            AND tn.name ILIKE ${pattern}
+        )`,
+      );
+    }
+
+    if (filters.status === 'UNRESOLVED') {
+      conditions.push(
+        or(
+          isNull(userQuestionResponses.id),
+          sql`${userQuestionResponses.answerState} <> 'ANSWERED'`,
+        )!,
+      );
+    } else if (filters.status === 'CORRECT') {
+      conditions.push(eq(userQuestionResponses.outcome, 'CORRECT'));
+    } else if (filters.status === 'INCORRECT') {
+      conditions.push(eq(userQuestionResponses.outcome, 'INCORRECT'));
+    }
+
+    const whereClause = and(...conditions);
+
+    const countRows = await this.db
+      .select({ total: sql<number>`count(distinct ${qbQuestions.id})::int` })
+      .from(qbQuestions)
+      .innerJoin(qbQuestionOccurrences, eq(qbQuestionOccurrences.questionId, qbQuestions.id))
+      .innerJoin(
+        qbAnswerKeyVersions,
+        and(
+          eq(qbAnswerKeyVersions.examId, qbQuestionOccurrences.examId),
+          eq(qbAnswerKeyVersions.isCurrent, true),
+        ),
+      )
+      .innerJoin(
+        qbAnswerKeyItems,
+        and(
+          eq(qbAnswerKeyItems.answerKeyVersionId, qbAnswerKeyVersions.id),
+          eq(qbAnswerKeyItems.questionId, qbQuestions.id),
+        ),
+      )
+      .leftJoin(
+        userQuestionResponses,
+        and(
+          eq(userQuestionResponses.userId, userId),
+          eq(userQuestionResponses.sourceQuestionId, qbQuestionOccurrences.legacyExamQuestionId),
+        ),
+      )
+      .where(whereClause);
+
+    const totalCount = Number(countRows[0]?.total ?? 0);
+    if (totalCount === 0) {
+      return { rows: [], totalCount: 0 };
+    }
+
+    const offset = (filters.page - 1) * filters.pageSize;
+
+    const rows = await this.db
+      .select({
+        qbQuestionId: qbQuestions.id,
+        questionNumber: qbQuestionOccurrences.questionNumber,
+        questionType: qbQuestions.questionType,
+        statement: qbQuestions.statement,
+        optionsJson: qbQuestions.optionsJson,
+        complementaryJson: qbQuestions.complementaryJson,
+        board: qbQuestions.board,
+        examYear: qbQuestions.examYear,
+        contestName: qbQuestions.contestName,
+        institution: qbQuestions.institution,
+        positionName: qbQuestions.positionName,
+        sourceFileName: qbSourceDocuments.fileName,
+        legacyExamQuestionId: qbQuestionOccurrences.legacyExamQuestionId,
+        isVoid: qbAnswerKeyItems.isVoid,
+        acceptedAnswerJson: qbAnswerKeyItems.acceptedAnswerJson,
+        responseState: userQuestionResponses.answerState,
+        responseSelected: userQuestionResponses.selectedAnswer,
+        responseOutcome: userQuestionResponses.outcome,
+        responseAttempts: userQuestionResponses.attemptsCount,
+        responseCorrect: userQuestionResponses.correctCount,
+        responseIncorrect: userQuestionResponses.incorrectCount,
+        responseAnsweredAt: userQuestionResponses.answeredAt,
+      })
+      .from(qbQuestions)
+      .innerJoin(qbQuestionOccurrences, eq(qbQuestionOccurrences.questionId, qbQuestions.id))
+      .innerJoin(
+        qbAnswerKeyVersions,
+        and(
+          eq(qbAnswerKeyVersions.examId, qbQuestionOccurrences.examId),
+          eq(qbAnswerKeyVersions.isCurrent, true),
+        ),
+      )
+      .innerJoin(
+        qbAnswerKeyItems,
+        and(
+          eq(qbAnswerKeyItems.answerKeyVersionId, qbAnswerKeyVersions.id),
+          eq(qbAnswerKeyItems.questionId, qbQuestions.id),
+        ),
+      )
+      .leftJoin(qbSourceDocuments, eq(qbSourceDocuments.id, qbQuestionOccurrences.sourceDocumentId))
+      .leftJoin(
+        userQuestionResponses,
+        and(
+          eq(userQuestionResponses.userId, userId),
+          eq(userQuestionResponses.sourceQuestionId, qbQuestionOccurrences.legacyExamQuestionId),
+        ),
+      )
+      .where(whereClause)
+      .orderBy(asc(qbQuestions.examYear), asc(qbQuestionOccurrences.questionNumber), asc(qbQuestions.id))
+      .limit(filters.pageSize)
+      .offset(offset);
+
+    return { rows, totalCount };
   }
 
   async listQuestions(
@@ -323,114 +453,315 @@ export class QuestionBankService {
     rawFilters: Partial<QuestionBankFilterInput>,
   ): Promise<QuestionBankListResultDto> {
     const filters = questionBankFilterSchema.parse(rawFilters);
-    const [catalog, { byKey, userStats }] = await Promise.all([
-      this.loadDeduplicatedCatalog(),
-      this.loadUserResponsesMap(userId),
+    const [qbCountRows, userStats] = await Promise.all([
+      this.db.select({ total: sql<number>`count(*)::int` }).from(qbQuestions),
+      this.loadUserStats(userId),
     ]);
 
-    // Constroi facetas reais a partir do catalogo completo
-    const subjectSet = new Set<string>();
-    const topicsMap = new Map<string, Set<string>>();
-    const boardSet = new Set<string>();
-    const yearSet = new Set<number>();
-    const contestSet = new Set<string>();
-    const positionSet = new Set<string>();
-    const typeSet = new Set<'TRUE_FALSE' | 'MULTIPLE_CHOICE'>();
-
-    for (const item of catalog) {
-      if (item.subjectName) {
-        subjectSet.add(item.subjectName);
-        if (item.topicPath.length > 0) {
-          const tSet = topicsMap.get(item.subjectName) ?? new Set<string>();
-          tSet.add(item.topicPath.join(' › '));
-          topicsMap.set(item.subjectName, tSet);
-        }
-      }
-      if (item.board) boardSet.add(item.board);
-      if (item.examYear) yearSet.add(item.examYear);
-      const contestLabel = item.contestName || item.institution;
-      if (contestLabel) contestSet.add(contestLabel);
-      if (item.position) positionSet.add(item.position);
-      typeSet.add(item.questionType);
+    const hasQbData = Number(qbCountRows[0]?.total ?? 0) > 0;
+    if (!hasQbData) {
+      // Fallback temporario caso o ambiente ainda nao tenha rodado scripts/backfill-qb-from-exams.ts
+      return this.listFromLegacyExamQuestions(userId, filters, userStats);
     }
 
-    const qNorm = normalizeForMatch(filters.q);
-    const subjectNorm = normalizeForMatch(filters.subject);
-    const topicNorm = normalizeForMatch(filters.topic);
-    const boardNorm = normalizeForMatch(filters.board);
-    const contestNorm = normalizeForMatch(filters.contest);
-    const positionNorm = normalizeForMatch(filters.position);
+    const [{ rows, totalCount }, facets] = await Promise.all([
+      this.queryQbPage(userId, filters),
+      this.loadFacetsFromQb(),
+    ]);
 
-    const filtered = catalog.filter((item) => {
-      if (qNorm && !item.normalizedSearchText.includes(qNorm)) return false;
-      if (subjectNorm && item.normalizedSubject !== subjectNorm) return false;
-      if (topicNorm && !item.normalizedTopicPath.includes(topicNorm)) return false;
-      if (boardNorm && item.normalizedBoard !== boardNorm) return false;
-      if (filters.year && item.examYear !== filters.year) return false;
-      if (contestNorm && !item.normalizedContest.includes(contestNorm)) return false;
-      if (positionNorm && !item.normalizedPosition.includes(positionNorm)) return false;
-      if (filters.questionType && item.questionType !== filters.questionType) return false;
+    const legacyIds = rows
+      .map((r) => r.legacyExamQuestionId)
+      .filter((id): id is string => Boolean(id));
+    const taxMetaMap = await this.loadTaxonomyMetaByLegacyQuestionIds(legacyIds);
 
-      const practice = byKey.get(item.questionKey) ?? null;
-      if (filters.status === 'UNRESOLVED') {
-        if (practice && practice.lastAnswerState === 'ANSWERED') return false;
-      } else if (filters.status === 'CORRECT') {
-        if (!practice || practice.lastOutcome !== 'CORRECT') return false;
-      } else if (filters.status === 'INCORRECT') {
-        if (!practice || practice.lastOutcome !== 'INCORRECT') return false;
+    // Preserva compatibilidade com user_question_responses.question_key
+    const keysForPage = rows.map((row) =>
+      computeSharedQuestionKey({
+        questionType: normalizeQuestionType(row.questionType),
+        statement: row.statement,
+        board: row.board,
+        examYear: row.examYear,
+        officialAnswer: extractOfficialAnswerValue(row.acceptedAnswerJson),
+        isVoid: row.isVoid,
+      }),
+    );
+    const responsesByKey = new Map<string, UserPracticeStateDto>();
+    if (keysForPage.length > 0) {
+      const respRows = await this.db
+        .select()
+        .from(userQuestionResponses)
+        .where(
+          and(
+            eq(userQuestionResponses.userId, userId),
+            inArray(userQuestionResponses.questionKey, keysForPage),
+          ),
+        );
+      for (const r of respRows) {
+        responsesByKey.set(r.questionKey, {
+          attemptsCount: r.attemptsCount,
+          correctCount: r.correctCount,
+          incorrectCount: r.incorrectCount,
+          lastAnswerState: r.answerState as 'ANSWERED' | 'BLANK',
+          lastSelectedAnswer: r.selectedAnswer,
+          lastOutcome: r.outcome as PracticeOutcome,
+          lastAnsweredAt: r.answeredAt.toISOString(),
+        });
       }
+    }
 
-      return true;
+    const items: SharedQuestionItemDto[] = rows.map((row, idx) => {
+      const questionType = normalizeQuestionType(row.questionType);
+      const officialAnswer = extractOfficialAnswerValue(row.acceptedAnswerJson);
+      const questionKey = keysForPage[idx]!;
+      const taxMeta = row.legacyExamQuestionId
+        ? taxMetaMap.get(row.legacyExamQuestionId)
+        : undefined;
+      const subjectName = taxMeta?.subjectName ?? null;
+      const topicPath = taxMeta?.topicPath ?? [];
+      const userPractice: UserPracticeStateDto | null =
+        responsesByKey.get(questionKey) ??
+        (row.responseState && row.responseOutcome && row.responseAnsweredAt
+          ? {
+              attemptsCount: row.responseAttempts ?? 1,
+              correctCount: row.responseCorrect ?? 0,
+              incorrectCount: row.responseIncorrect ?? 0,
+              lastAnswerState: row.responseState as 'ANSWERED' | 'BLANK',
+              lastSelectedAnswer: row.responseSelected,
+              lastOutcome: row.responseOutcome as PracticeOutcome,
+              lastAnsweredAt: row.responseAnsweredAt.toISOString(),
+            }
+          : null);
+
+      return {
+        questionKey,
+        questionNumber: row.questionNumber,
+        questionType,
+        statement: row.statement,
+        complementaryContent: extractComplementaryContent(row.complementaryJson),
+        options: Array.isArray(row.optionsJson) ? (row.optionsJson as QuestionOptionItem[]) : [],
+        board: row.board?.trim() || null,
+        examYear: row.examYear ?? null,
+        contestName: row.contestName?.trim() || null,
+        institution: row.institution?.trim() || null,
+        position: row.positionName?.trim() || null,
+        subjectName,
+        topicPath,
+        fullTaxonomyPath: subjectName ? [subjectName, ...topicPath].join(' > ') : null,
+        officialAnswer,
+        isVoid: row.isVoid,
+        sourceCitation: buildSourceCitation(row),
+        userPractice,
+      };
     });
 
-    const totalCount = filtered.length;
     const totalPages = Math.max(1, Math.ceil(totalCount / filters.pageSize));
-    const safePage = Math.min(filters.page, totalPages);
-    const start = (safePage - 1) * filters.pageSize;
-    const pageItems: SharedQuestionItemDto[] = filtered
-      .slice(start, start + filters.pageSize)
-      .map((item) => ({
-        questionKey: item.questionKey,
-        questionNumber: item.questionNumber,
-        questionType: item.questionType,
-        statement: item.statement,
-        complementaryContent: item.complementaryContent,
-        options: item.options,
-        board: item.board,
-        examYear: item.examYear,
-        contestName: item.contestName,
-        institution: item.institution,
-        position: item.position,
-        subjectName: item.subjectName,
-        topicPath: item.topicPath,
-        fullTaxonomyPath: item.fullTaxonomyPath,
-        officialAnswer: item.officialAnswer,
-        isVoid: item.isVoid,
-        userPractice: byKey.get(item.questionKey) ?? null,
-      }));
-
-    const topicsBySubject: Record<string, string[]> = {};
-    for (const [subj, tSet] of topicsMap.entries()) {
-      topicsBySubject[subj] = Array.from(tSet).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-    }
-
     return {
-      items: pageItems,
+      items,
       totalCount,
-      page: safePage,
+      page: Math.min(filters.page, totalPages),
+      pageSize: filters.pageSize,
+      totalPages,
+      facets,
+      userStats,
+    };
+  }
+
+  private async listFromLegacyExamQuestions(
+    userId: string,
+    filters: ReturnType<typeof questionBankFilterSchema.parse>,
+    userStats: QuestionBankUserStatsDto,
+  ): Promise<QuestionBankListResultDto> {
+    const conds: SQL[] = [
+      isNull(exams.archivedAt),
+      isNotNull(examQuestions.statement),
+      sql`length(trim(${examQuestions.statement})) >= 10`,
+      or(isNotNull(examQuestions.officialAnswer), eq(examQuestions.isVoid, true))!,
+    ];
+    if (filters.q?.trim()) conds.push(ilike(examQuestions.statement, `%${filters.q.trim()}%`));
+    if (filters.board?.trim()) conds.push(ilike(exams.board, filters.board.trim()));
+    if (filters.year) conds.push(eq(exams.examYear, filters.year));
+
+    const whereClause = and(...conds);
+    const countRows = await this.db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(examQuestions)
+      .innerJoin(exams, eq(examQuestions.examId, exams.id))
+      .where(whereClause);
+    const totalCount = Number(countRows[0]?.total ?? 0);
+    const offset = (filters.page - 1) * filters.pageSize;
+
+    const qRows = await this.db
+      .select({
+        sourceQuestionId: examQuestions.id,
+        questionNumber: examQuestions.questionNumber,
+        questionType: examQuestions.questionType,
+        statement: examQuestions.statement,
+        optionsJson: examQuestions.optionsJson,
+        officialAnswer: examQuestions.officialAnswer,
+        isVoid: examQuestions.isVoid,
+        additionalInfo: examQuestions.additionalInfo,
+        board: exams.board,
+        examYear: exams.examYear,
+        contestName: exams.contestName,
+        institution: exams.institution,
+        description: exams.description,
+      })
+      .from(examQuestions)
+      .innerJoin(exams, eq(examQuestions.examId, exams.id))
+      .where(whereClause)
+      .orderBy(asc(exams.examYear), asc(examQuestions.questionNumber))
+      .limit(filters.pageSize)
+      .offset(offset);
+
+    const items: SharedQuestionItemDto[] = qRows.map((row) => {
+      const qt = normalizeQuestionType(row.questionType);
+      const key = computeSharedQuestionKey({
+        questionType: qt,
+        statement: row.statement ?? '',
+        board: row.board,
+        examYear: row.examYear,
+        officialAnswer: row.officialAnswer,
+        isVoid: row.isVoid,
+      });
+      return {
+        questionKey: key,
+        questionNumber: row.questionNumber,
+        questionType: qt,
+        statement: row.statement ?? '',
+        complementaryContent: extractComplementaryContent(row.additionalInfo),
+        options: Array.isArray(row.optionsJson) ? (row.optionsJson as QuestionOptionItem[]) : [],
+        board: row.board?.trim() || null,
+        examYear: row.examYear ?? null,
+        contestName: row.contestName?.trim() || null,
+        institution: row.institution?.trim() || null,
+        position: extractPublicPosition(row.description),
+        subjectName: null,
+        topicPath: [],
+        fullTaxonomyPath: null,
+        officialAnswer: row.officialAnswer?.trim().toUpperCase() || null,
+        isVoid: row.isVoid,
+        sourceCitation: buildSourceCitation({
+          board: row.board,
+          institution: row.institution,
+          contestName: row.contestName,
+          examYear: row.examYear,
+          sourceFileName: null,
+        }),
+        userPractice: null,
+      };
+    });
+
+    const totalPages = Math.max(1, Math.ceil(totalCount / filters.pageSize));
+    return {
+      items,
+      totalCount,
+      page: Math.min(filters.page, totalPages),
       pageSize: filters.pageSize,
       totalPages,
       facets: {
-        subjects: Array.from(subjectSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
-        topicsBySubject,
-        boards: Array.from(boardSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
-        years: Array.from(yearSet).sort((a, b) => b - a),
-        contests: Array.from(contestSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
-        positions: Array.from(positionSet).sort((a, b) => a.localeCompare(b, 'pt-BR')),
-        types: Array.from(typeSet),
+        subjects: [],
+        topicsBySubject: {},
+        boards: [],
+        years: [],
+        contests: [],
+        positions: [],
+        types: ['TRUE_FALSE', 'MULTIPLE_CHOICE'],
       },
       userStats,
     };
+  }
+
+  private async findQuestionByKey(questionKey: string): Promise<{
+    questionType: QuestionType;
+    officialAnswer: string | null;
+    isVoid: boolean;
+    sourceQuestionId: string | null;
+  } | null> {
+    // 1) Busca em qb_questions + gabarito vigente
+    const qbRows = await this.db
+      .select({
+        questionType: qbQuestions.questionType,
+        statement: qbQuestions.statement,
+        board: qbQuestions.board,
+        examYear: qbQuestions.examYear,
+        isVoid: qbAnswerKeyItems.isVoid,
+        acceptedAnswerJson: qbAnswerKeyItems.acceptedAnswerJson,
+        legacyExamQuestionId: qbQuestionOccurrences.legacyExamQuestionId,
+      })
+      .from(qbQuestions)
+      .innerJoin(qbQuestionOccurrences, eq(qbQuestionOccurrences.questionId, qbQuestions.id))
+      .innerJoin(
+        qbAnswerKeyVersions,
+        and(
+          eq(qbAnswerKeyVersions.examId, qbQuestionOccurrences.examId),
+          eq(qbAnswerKeyVersions.isCurrent, true),
+        ),
+      )
+      .innerJoin(
+        qbAnswerKeyItems,
+        and(
+          eq(qbAnswerKeyItems.answerKeyVersionId, qbAnswerKeyVersions.id),
+          eq(qbAnswerKeyItems.questionId, qbQuestions.id),
+        ),
+      );
+
+    for (const r of qbRows) {
+      const qt = normalizeQuestionType(r.questionType);
+      const oa = extractOfficialAnswerValue(r.acceptedAnswerJson);
+      const k = computeSharedQuestionKey({
+        questionType: qt,
+        statement: r.statement,
+        board: r.board,
+        examYear: r.examYear,
+        officialAnswer: oa,
+        isVoid: r.isVoid,
+      });
+      if (k === questionKey) {
+        return {
+          questionType: qt,
+          officialAnswer: oa,
+          isVoid: r.isVoid,
+          sourceQuestionId: r.legacyExamQuestionId,
+        };
+      }
+    }
+
+    // 2) Fallback para exam_questions
+    const eqRows = await this.db
+      .select({
+        id: examQuestions.id,
+        questionType: examQuestions.questionType,
+        statement: examQuestions.statement,
+        officialAnswer: examQuestions.officialAnswer,
+        isVoid: examQuestions.isVoid,
+        board: exams.board,
+        examYear: exams.examYear,
+      })
+      .from(examQuestions)
+      .innerJoin(exams, eq(examQuestions.examId, exams.id))
+      .where(and(isNull(exams.archivedAt), isNotNull(examQuestions.statement)));
+
+    for (const r of eqRows) {
+      const qt = normalizeQuestionType(r.questionType);
+      const oa = r.officialAnswer?.trim().toUpperCase() || null;
+      const k = computeSharedQuestionKey({
+        questionType: qt,
+        statement: r.statement ?? '',
+        board: r.board,
+        examYear: r.examYear,
+        officialAnswer: oa,
+        isVoid: r.isVoid,
+      });
+      if (k === questionKey) {
+        return {
+          questionType: qt,
+          officialAnswer: oa,
+          isVoid: r.isVoid,
+          sourceQuestionId: r.id,
+        };
+      }
+    }
+    return null;
   }
 
   async submitAnswer(
@@ -438,8 +769,7 @@ export class QuestionBankService {
     rawInput: SubmitPracticeAnswerInput,
   ): Promise<SubmitPracticeAnswerResultDto> {
     const input = submitPracticeAnswerSchema.parse(rawInput);
-    const catalog = await this.loadDeduplicatedCatalog();
-    const target = catalog.find((item) => item.questionKey === input.questionKey);
+    const target = await this.findQuestionByKey(input.questionKey);
 
     if (!target) {
       throw new Error('Questão não encontrada no Banco de Questões.');
@@ -506,10 +836,10 @@ export class QuestionBankService {
       savedRecord = inserted;
     }
 
-    const { userStats } = await this.loadUserResponsesMap(userId);
+    const userStats = await this.loadUserStats(userId);
 
     return {
-      questionKey: target.questionKey,
+      questionKey: input.questionKey,
       outcome: evaluated.outcome,
       officialAnswer: target.officialAnswer,
       isVoid: target.isVoid,

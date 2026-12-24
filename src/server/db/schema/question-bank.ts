@@ -56,6 +56,7 @@ export const qbSourceDocuments = pgTable(
       sql`${table.docType} IN ('BOOKLET', 'OFFICIAL_KEY', 'USER_ANSWERS', 'OTHER')`,
     ),
     index('qb_source_documents_user_exam_idx').on(table.userId, table.examId),
+    index('qb_source_documents_exam_idx').on(table.examId),
     index('qb_source_documents_file_sha_idx').on(table.fileSha256),
   ],
 );
@@ -147,6 +148,8 @@ export const qbQuestions = pgTable(
       table.examYear,
       table.questionType,
     ),
+    index('qb_questions_global_filter_idx').on(table.board, table.examYear, table.questionType),
+    index('qb_questions_content_hash_idx').on(table.contentHash),
   ],
 );
 
@@ -200,6 +203,8 @@ export const qbQuestionOccurrences = pgTable(
     check('qb_question_occurrences_number_positive_check', sql`${table.questionNumber} > 0`),
     index('qb_question_occurrences_exam_idx').on(table.userId, table.examId, table.questionNumber),
     index('qb_question_occurrences_question_idx').on(table.userId, table.questionId),
+    index('qb_question_occurrences_question_only_idx').on(table.questionId),
+    index('qb_question_occurrences_legacy_q_idx').on(table.legacyExamQuestionId),
   ],
 );
 
@@ -248,6 +253,7 @@ export const qbAnswerKeyItems = pgTable(
       table.answerKeyVersionId,
       table.questionId,
     ),
+    index('qb_answer_key_items_question_idx').on(table.questionId),
   ],
 );
 
