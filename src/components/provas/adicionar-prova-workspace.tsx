@@ -11,8 +11,10 @@ import {
   ClipboardCopy,
   FileText,
   Loader2,
+  Sparkles,
   Upload,
 } from 'lucide-react';
+import { AutoProcessingFlow } from './auto-processing-flow';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,6 +31,7 @@ interface AdicionarProvaWorkspaceProps {
 
 export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWorkspaceProps) {
   const router = useRouter();
+  const [entryTab, setEntryTab] = React.useState<'auto' | 'manual_json'>('auto');
   const [step, setStep] = React.useState<1 | 2 | 3>(1);
 
   // Etapa 1: Identificacao basica + arquivo/conteudo estruturado
@@ -196,8 +199,10 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
-      <div className="flex items-center justify-between gap-3">
+    <div
+      className={`mx-auto space-y-6 ${entryTab === 'auto' ? 'max-w-5xl' : 'max-w-3xl'}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link
             href="/provas"
@@ -212,7 +217,47 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
         </div>
       </div>
 
-      {/* Stepper minimalista em pilulas */}
+      {/* Seletor limpo de 2 abas */}
+      <div
+        role="tablist"
+        aria-label="Modo de envio da prova"
+        className="grid grid-cols-1 gap-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 sm:grid-cols-2"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={entryTab === 'auto'}
+          onClick={() => setEntryTab('auto')}
+          className={`inline-flex items-center justify-center gap-2 rounded-[var(--radius-md)] px-4 py-2.5 text-sm font-medium transition-all ${
+            entryTab === 'auto'
+              ? 'bg-[var(--brand-primary)] text-white shadow-[0_2px_10px_-2px_var(--accent-prism-glow)]'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+          Processar arquivos da prova (Automático)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={entryTab === 'manual_json'}
+          onClick={() => setEntryTab('manual_json')}
+          className={`inline-flex items-center justify-center gap-2 rounded-[var(--radius-md)] px-4 py-2.5 text-sm font-medium transition-all ${
+            entryTab === 'manual_json'
+              ? 'bg-[var(--brand-primary)] text-white shadow-[0_2px_10px_-2px_var(--accent-prism-glow)]'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+          Importar JSON manualmente
+        </button>
+      </div>
+
+      {entryTab === 'auto' ? (
+        <AutoProcessingFlow />
+      ) : (
+        <>
+          {/* Stepper minimalista em pilulas */}
       <ol className="grid grid-cols-3 gap-2" aria-label="Etapas para adicionar prova">
         {[
           { num: 1, label: '1. Dados e Materiais' },
@@ -538,6 +583,8 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
           </CardContent>
         </Card>
       ) : null}
+        </>
+      )}
     </div>
   );
 }
