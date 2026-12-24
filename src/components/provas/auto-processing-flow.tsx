@@ -92,12 +92,18 @@ export function AutoProcessingFlow() {
   const isMultipleChoiceBoard =
     boardHint === 'FGV' || boardHint === 'FCC' || boardHint === 'VUNESP';
 
+  // Na previa local, se o usuario deixar em "Detectar automaticamente" e colar A ou D,
+  // assume multipla escolha (A-E) para nao rejeitar respostas validas com falso erro.
+  const previewLooksMultipleChoice =
+    isMultipleChoiceBoard ||
+    (boardHint === 'AUTO' && /(?:^|\d|\s)[ADad](?:\s|$|\b)/.test(rawAnswersText));
+
   const liveTextPreview = React.useMemo(
     () =>
       parseAnswersText(rawAnswersText, undefined, {
-        questionType: isMultipleChoiceBoard ? 'SINGLE_CHOICE' : 'TRUE_FALSE',
+        questionType: previewLooksMultipleChoice ? 'SINGLE_CHOICE' : 'TRUE_FALSE',
       }),
-    [rawAnswersText, isMultipleChoiceBoard],
+    [rawAnswersText, previewLooksMultipleChoice],
   );
 
   const loadReviewBundle = React.useCallback(async (jobId: string) => {
