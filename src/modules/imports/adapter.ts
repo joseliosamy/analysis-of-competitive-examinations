@@ -1,3 +1,7 @@
+/**
+ * @deprecated Adaptador paralelo legado mantido apenas para compatibilidade com testes antigos.
+ * Utilize `adaptCompactV2ToExamImportPayload` em `src/modules/imports/compact-v2-adapter.ts`.
+ */
 import { createHash } from 'node:crypto';
 import type { ExtendedQuestionType } from '@/server/db/schema/question-bank';
 import { IMPORT_SCHEMA_VERSION } from './contract';

@@ -29,6 +29,13 @@ const serverEnvSchema = z.object({
     .optional(),
   ALLOW_LOCAL_PGLITE: z.enum(['true', 'false']).optional(),
   PGLITE_DATA_DIR: z.string().trim().min(1).optional(),
+  STORAGE_PROVIDER: z.enum(['LOCAL', 'R2']).optional(),
+  R2_ACCOUNT_ID: z.string().trim().min(1).optional(),
+  R2_ACCESS_KEY_ID: z.string().trim().min(1).optional(),
+  R2_SECRET_ACCESS_KEY: z.string().trim().min(1).optional(),
+  R2_BUCKET_NAME: z.string().trim().min(1).optional(),
+  EXTRACTOR_WORKER_URL: z.string().trim().url().optional(),
+  EXTRACTOR_WORKER_SECRET: z.string().trim().min(16).optional(),
 });
 
 export type PublicEnv = z.infer<typeof publicEnvSchema>;
@@ -70,6 +77,13 @@ export function parseServerEnv(
     BETTER_AUTH_SECRET: source.BETTER_AUTH_SECRET || undefined,
     ALLOW_LOCAL_PGLITE: source.ALLOW_LOCAL_PGLITE || undefined,
     PGLITE_DATA_DIR: source.PGLITE_DATA_DIR || undefined,
+    STORAGE_PROVIDER: source.STORAGE_PROVIDER || undefined,
+    R2_ACCOUNT_ID: source.R2_ACCOUNT_ID || undefined,
+    R2_ACCESS_KEY_ID: source.R2_ACCESS_KEY_ID || undefined,
+    R2_SECRET_ACCESS_KEY: source.R2_SECRET_ACCESS_KEY || undefined,
+    R2_BUCKET_NAME: source.R2_BUCKET_NAME || undefined,
+    EXTRACTOR_WORKER_URL: source.EXTRACTOR_WORKER_URL || undefined,
+    EXTRACTOR_WORKER_SECRET: source.EXTRACTOR_WORKER_SECRET || undefined,
   });
 
   if (!result.success) {

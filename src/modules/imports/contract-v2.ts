@@ -1,3 +1,8 @@
+/**
+ * @deprecated Contrato v2 paralelo legado mantido apenas para compatibilidade com testes antigos.
+ * A unica fonte da verdade do contrato JSON v2.0 e `compactV2ImportSchema` em
+ * `src/modules/imports/compact-v2-adapter.ts` (espelhado em `docs/contracts/exam-import-v2.schema.json`).
+ */
 import { z } from 'zod';
 import {
   EXTENDED_QUESTION_TYPES,

@@ -44,6 +44,7 @@ export const qbSourceDocuments = pgTable(
     docKey: text('doc_key').notNull(),
     docType: text('doc_type').notNull().default('OTHER'),
     fileName: text('file_name').notNull(),
+    fileSha256: text('file_sha256'),
     pageCount: integer('page_count'),
     storageRef: text('storage_ref'),
     notes: text('notes'),
@@ -55,6 +56,7 @@ export const qbSourceDocuments = pgTable(
       sql`${table.docType} IN ('BOOKLET', 'OFFICIAL_KEY', 'USER_ANSWERS', 'OTHER')`,
     ),
     index('qb_source_documents_user_exam_idx').on(table.userId, table.examId),
+    index('qb_source_documents_file_sha_idx').on(table.fileSha256),
   ],
 );
 

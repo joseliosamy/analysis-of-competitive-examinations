@@ -69,17 +69,19 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── architecture/         # Marco 2 — Arquitetura, modelo de dados, ADRs e roadmap
 │   └── ux/                   # Marco 2 — UX/UI, telas, Design System e acessibilidade
 ├── src/
-│   ├── app/                  # App Router (paginas, layout, /provas, /questoes, /desempenho, /notas-de-corte, /conta, /admin, /dashboard, /taxonomy, /imports, /exams, /history, /simulator, robots.ts, api/health, api/admin/*, api/question-bank/*, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*, api/history/*, api/simulator/*)
+│   ├── app/                  # App Router (paginas, layout, /provas, /questoes, /desempenho, /notas-de-corte, /conta, /admin, /dashboard, /taxonomy, /imports, /exams, /history, /simulator, robots.ts, api/health, api/admin/*, api/processing-jobs/*, api/question-bank/*, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*, api/history/*, api/simulator/*)
 │   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (admin/, auth/, layout/, maintenance/, provas/, questoes/, results/, desempenho/, notas-de-corte/, taxonomy/, imports/, exams/, dashboard/, history/, simulator/)
 │   ├── lib/                  # Utilitarios puros (cn, formatadores, theme, Result, auth-client)
-│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/, question-bank/, maintenance/)
-│   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/)
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/, question-bank/, maintenance/, processing/)
+│   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/, storage/)
 │   └── styles/               # Design Tokens CSS
+├── services/
+│   └── extractor/            # Microservico Python FastAPI (pdfplumber, OpenCV OMR, Pydantic v2, Dockerfile)
 ├── tests/
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0009_worried_agent_zero.sql)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0010_known_colleen_wing.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento

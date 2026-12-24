@@ -55,11 +55,12 @@ export async function POST(request: Request) {
       }
 
       fileName = uploaded.name || 'prova.json';
-      if (!fileName.toLowerCase().endsWith('.json')) {
+      const lowerName = fileName.toLowerCase();
+      if (!lowerName.endsWith('.json') && !lowerName.endsWith('.txt')) {
         throw new ImportError(
           'UNSUPPORTED_MEDIA_TYPE',
           415,
-          'Formato de arquivo não permitido. Envie apenas arquivos com extensão .json.',
+          'Formato de arquivo não permitido. Envie apenas arquivos com extensão .json ou .txt.',
         );
       }
 
