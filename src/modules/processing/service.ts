@@ -520,29 +520,62 @@ export class ProcessingJobService {
 
     compactV2ImportSchema.parse(draftPayload);
 
-    // 4. Classificacao taxonomica em lotes (somente quando NAO houve reaproveitamento por SHA-256)
+    // 4. Classificacao taxonomica em lotes
+    // Reaproveitamento inteligente: se reusedExamSource === true, so pula a IA se as questoes ja tiverem taxonomia salva.
+    const allReusedClassified =
+      reusedExamSource && draftPayload.questions.every((q) => q.c.length > 0);
     let finalStatus: 'READY_FOR_REVIEW' | 'CLASSIFYING' = 'READY_FOR_REVIEW';
-    let finalMessage = reusedExamSource
+    let finalMessage = allReusedClassified
       ? 'Prova reaproveitada automaticamente da base (extração e IA ignoradas).'
       : 'Extração concluída e rascunho v2.0 pronto para revisão.';
     let finalDraft = draftPayload;
+    let classifierProvider: string | null = null;
+    let classifierModel: string | null = null;
+    let classifiedCount: number | null = draftPayload.questions.filter((q) => q.c.length > 0).length;
+    let classifierError: string | null = null;
+    let batchesDone: number | undefined;
+    let batchesTotal: number | undefined;
 
-    if (!reusedExamSource && this.classifier) {
-      completedSteps.push('CLASSIFYING');
-      const clsOutcome = await runBatchedClassification(
-        this.db,
-        jobId,
-        draftPayload,
-        this.classifier,
-        { batchSize: getClassifierBatchSize() },
-      );
-      finalDraft = clsOutcome.draft;
-      finalStatus = clsOutcome.completed ? 'READY_FOR_REVIEW' : 'CLASSIFYING';
-      finalMessage = clsOutcome.completed
-        ? `Classificação concluída (${clsOutcome.classifiedCount}/${draftPayload.questions.length}).`
-        : `Classificação pausada (${clsOutcome.batchesDoneTotal}/${clsOutcome.batchesTotal}).`;
-      if (clsOutcome.pausedReason) {
-        warnings.push(clsOutcome.pausedReason);
+    if (!allReusedClassified) {
+      let activeClassifier: TaxonomyClassifier | null = null;
+      try {
+        activeClassifier = this.classifier ?? getTaxonomyClassifier();
+      } catch (err) {
+        classifierError =
+          err instanceof Error
+            ? err.message
+            : 'Falha ao inicializar classificador de taxonomia.';
+        console.error('[processing-jobs] Erro ao inicializar classificador:', {
+          jobId,
+          error: classifierError,
+        });
+        warnings.push(classifierError);
+        finalMessage = `Classificação não executada: ${classifierError}`;
+      }
+
+      if (activeClassifier) {
+        classifierProvider = activeClassifier.providerName;
+        classifierModel = activeClassifier.modelName;
+        completedSteps.push('CLASSIFYING');
+        const clsOutcome = await runBatchedClassification(
+          this.db,
+          jobId,
+          draftPayload,
+          activeClassifier,
+          { batchSize: getClassifierBatchSize() },
+        );
+        finalDraft = clsOutcome.draft;
+        finalStatus = clsOutcome.completed ? 'READY_FOR_REVIEW' : 'CLASSIFYING';
+        classifiedCount = clsOutcome.classifiedCount;
+        batchesDone = clsOutcome.batchesDoneTotal;
+        batchesTotal = clsOutcome.batchesTotal;
+        classifierError = clsOutcome.pausedReason;
+        finalMessage = clsOutcome.completed
+          ? `Classificação concluída via ${classifierProvider} (${clsOutcome.classifiedCount}/${draftPayload.questions.length}).`
+          : `Classificação pausada via ${classifierProvider} (${clsOutcome.batchesDoneTotal}/${clsOutcome.batchesTotal}): ${clsOutcome.pausedReason}`;
+        if (clsOutcome.pausedReason) {
+          warnings.push(clsOutcome.pausedReason);
+        }
       }
     }
 
@@ -558,9 +591,16 @@ export class ProcessingJobService {
         examFileSha256: examSha256,
         keyFileSha256: keySha256,
         reusedExamSource,
+        errorLog: classifierError,
         progressJson: {
           stage: finalStatus,
           completedSteps,
+          ...(batchesDone !== undefined ? { batchesDone } : {}),
+          ...(batchesTotal !== undefined ? { batchesTotal } : {}),
+          classifierProvider,
+          classifierModel,
+          classifiedCount,
+          classifierError,
           message: finalMessage,
         },
         draftPayloadJson: finalDraft as unknown as Record<string, unknown>,
@@ -587,7 +627,13 @@ export class ProcessingJobService {
       throw new Error('Job de processamento não encontrado.');
     }
 
-    if (job.reusedExamSource) {
+    if (!job.draftPayloadJson) {
+      throw new Error('Este job ainda não possui rascunho extraído para classificar.');
+    }
+
+    const parsedDraft = compactV2ImportSchema.parse(job.draftPayloadJson);
+    const allAlreadyClassified = parsedDraft.questions.every((q) => q.c.length > 0);
+    if (job.reusedExamSource && allAlreadyClassified) {
       return {
         job,
         outcome: null,
@@ -595,11 +641,6 @@ export class ProcessingJobService {
       };
     }
 
-    if (!job.draftPayloadJson) {
-      throw new Error('Este job ainda não possui rascunho extraído para classificar.');
-    }
-
-    const parsedDraft = compactV2ImportSchema.parse(job.draftPayloadJson);
     const activeClassifier = this.classifier ?? getTaxonomyClassifier();
 
     const outcome = await runBatchedClassification(

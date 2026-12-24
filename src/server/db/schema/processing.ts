@@ -53,6 +53,10 @@ export interface ProcessingProgressJson {
   batchesTotal?: number;
   batchesDone?: number;
   message?: string | null;
+  classifierProvider?: string | null;
+  classifierModel?: string | null;
+  classifiedCount?: number | null;
+  classifierError?: string | null;
 }
 
 export interface OmrCropReferenceJson {

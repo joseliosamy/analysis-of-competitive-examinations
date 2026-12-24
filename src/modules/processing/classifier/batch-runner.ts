@@ -6,7 +6,10 @@ import {
 } from '@/modules/imports/compact-v2-adapter';
 import type { AppDatabase } from '@/server/db';
 import { processingJobs, taxonomySuggestions } from '@/server/db/schema';
-import { loadCanonicalTaxonomyCatalog } from '@/server/db/seeds/canonical-taxonomy';
+import {
+  loadCanonicalTaxonomyCatalog,
+  seedCanonicalTaxonomy,
+} from '@/server/db/seeds/canonical-taxonomy';
 import {
   ClassifierRateLimitError,
   type ClassificationQuestionInput,
@@ -62,7 +65,12 @@ export async function runBatchedClassification(
   const baseDelayMs = options?.baseDelayMs ?? 150;
   const sleep = options?.sleepFn ?? defaultSleep;
 
-  const catalog = await loadCanonicalTaxonomyCatalog(db);
+  let catalog = await loadCanonicalTaxonomyCatalog(db);
+  if (catalog.length === 0) {
+    // Bootstrap idempotente: evita enviar catalogo vazio para o Gemini em bancos recem-criados
+    await seedCanonicalTaxonomy(db);
+    catalog = await loadCanonicalTaxonomyCatalog(db);
+  }
   const catalogById = new Map(catalog.map((node) => [node.id, node]));
 
   const draft: CompactV2ImportPayload = structuredClone(initialDraft);
@@ -149,6 +157,12 @@ export async function runBatchedClassification(
             err instanceof Error
               ? err.message
               : 'Classificação pausada por limite de taxa da API.';
+          console.error('[classifier] Falha ao classificar lote:', {
+            jobId,
+            provider: classifier.providerName,
+            model: classifier.modelName,
+            error: pausedReason,
+          });
           break;
         }
         const waitMs = computeBackoffMs(attempt, baseDelayMs, err.retryAfterMs);
@@ -231,6 +245,9 @@ export async function runBatchedClassification(
           completedSteps: ['CLASSIFYING'],
           batchesDone: batchesDoneTotal,
           batchesTotal: totalBatchesAll,
+          classifierProvider: classifier.providerName,
+          classifierModel: classifier.modelName,
+          classifiedCount: draft.questions.filter((q) => q.c.length > 0).length,
           message: `Lote ${batchesDoneTotal} de ${totalBatchesAll} classificado.`,
         },
         updatedAt: new Date(),
@@ -247,13 +264,18 @@ export async function runBatchedClassification(
     .set({
       status: allCompleted ? 'READY_FOR_REVIEW' : 'CLASSIFYING',
       draftPayloadJson: draft as unknown as Record<string, unknown>,
+      errorLog: pausedReason,
       progressJson: {
         stage: allCompleted ? 'READY_FOR_REVIEW' : 'CLASSIFYING',
         completedSteps: allCompleted ? ['CLASSIFYING', 'READY_FOR_REVIEW'] : ['CLASSIFYING'],
         batchesDone: batchesDoneTotal,
         batchesTotal: totalBatchesAll,
+        classifierProvider: classifier.providerName,
+        classifierModel: classifier.modelName,
+        classifiedCount,
+        classifierError: pausedReason,
         message: allCompleted
-          ? `Classificação concluída (${classifiedCount}/${draft.questions.length} vinculadas ao catálogo).`
+          ? `Classificação concluída via ${classifier.providerName} (${classifiedCount}/${draft.questions.length} vinculadas ao catálogo).`
           : `Classificação pausada no lote ${batchesDoneTotal}/${totalBatchesAll}: ${pausedReason}`,
       },
       updatedAt: new Date(),

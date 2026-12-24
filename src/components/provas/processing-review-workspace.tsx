@@ -399,7 +399,37 @@ export function ProcessingReviewWorkspace({
       {initialJob.reusedExamSource ? (
         <div className="inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3 py-1.5 text-xs font-medium text-[var(--status-correct-fg)]">
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          Prova já catalogada — extração e IA reaproveitadas (0 tokens)
+          Prova já catalogada — extração reaproveitada
+        </div>
+      ) : null}
+
+      {initialJob.progressJson?.classifierProvider || initialJob.progressJson?.classifierError ? (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border px-3.5 py-2 text-xs ${
+            initialJob.progressJson?.classifierError
+              ? 'border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] text-[var(--status-incorrect-fg)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={initialJob.progressJson?.classifierError ? 'incorrect' : 'info'}>
+              Classificador: {initialJob.progressJson?.classifierProvider ?? 'não iniciado'}
+              {initialJob.progressJson?.classifierModel
+                ? ` (${initialJob.progressJson.classifierModel})`
+                : ''}
+            </Badge>
+            {typeof initialJob.progressJson?.classifiedCount === 'number' ? (
+              <span>
+                <strong className="text-[var(--text-primary)] tabular-nums">
+                  {initialJob.progressJson.classifiedCount}
+                </strong>{' '}
+                / {draft.questions.length} classificadas
+              </span>
+            ) : null}
+          </div>
+          {initialJob.progressJson?.classifierError ? (
+            <span className="font-medium">{initialJob.progressJson.classifierError}</span>
+          ) : null}
         </div>
       ) : null}
 

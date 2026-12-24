@@ -309,7 +309,7 @@ describe('Fase 2 (Integração PGlite) — Classificação com IA em lotes, Priv
     expect(finalParse.success).toBe(true);
   });
 
-  it('pula totalmente a chamada ao TaxonomyClassifier (0 chamadas) quando reused_exam_source = true', async () => {
+  it('executa TaxonomyClassifier quando reused_exam_source = true mas a prova reutilizada ainda nao possui taxonomia', async () => {
     const store = new Map<string, Buffer>();
     const memoryStorage: StorageProvider = {
       providerName: 'LOCAL',
@@ -392,6 +392,6 @@ describe('Fase 2 (Integração PGlite) — Classificação com IA em lotes, Priv
     const finished = await service.startJob(userId, created.job.id);
     expect(finished.reusedExamSource).toBe(true);
     expect(finished.status).toBe('READY_FOR_REVIEW');
-    expect(classifierCalls).toBe(0);
+    expect(classifierCalls).toBe(1);
   });
 });

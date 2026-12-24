@@ -36,7 +36,12 @@ const serverEnvSchema = z.object({
   R2_BUCKET_NAME: z.string().trim().min(1).optional(),
   EXTRACTOR_WORKER_URL: z.string().trim().url().optional(),
   EXTRACTOR_WORKER_SECRET: z.string().trim().min(16).optional(),
-  CLASSIFIER_PROVIDER: z.enum(['gemini', 'mock']).optional(),
+  CLASSIFIER_PROVIDER: z
+    .string()
+    .trim()
+    .transform((v) => v.toLowerCase())
+    .pipe(z.enum(['gemini', 'mock']))
+    .optional(),
   GEMINI_API_KEY: z.string().trim().min(1).optional(),
   GEMINI_CLASSIFIER_MODEL: z.string().trim().min(1).optional(),
   CLASSIFIER_BATCH_SIZE: z.coerce.number().int().min(1).max(50).optional(),
