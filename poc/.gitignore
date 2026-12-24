@@ -1,0 +1,7 @@
+# Dados reais/pessoais de provas e saidas locais nunca devem ser commitados
+fixtures/
+output/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
