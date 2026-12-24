@@ -1,0 +1,273 @@
+import 'server-only';
+import { eq } from 'drizzle-orm';
+import {
+  compactV2ImportSchema,
+  type CompactV2ImportPayload,
+} from '@/modules/imports/compact-v2-adapter';
+import type { AppDatabase } from '@/server/db';
+import { processingJobs, taxonomySuggestions } from '@/server/db/schema';
+import { loadCanonicalTaxonomyCatalog } from '@/server/db/seeds/canonical-taxonomy';
+import {
+  ClassifierRateLimitError,
+  type ClassificationQuestionInput,
+  type TaxonomyClassifier,
+} from './types';
+
+export interface BatchedClassificationOptions {
+  batchSize?: number;
+  maxRetriesPerBatch?: number;
+  baseDelayMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+export interface BatchedClassificationOutcome {
+  completed: boolean;
+  batchesProcessedNow: number;
+  batchesDoneTotal: number;
+  batchesTotal: number;
+  classifiedCount: number;
+  suggestionsCreated: number;
+  pausedReason: string | null;
+  draft: CompactV2ImportPayload;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function computeBackoffMs(attempt: number, baseDelayMs: number, retryAfterMs: number | null): number {
+  if (retryAfterMs !== null && retryAfterMs > 0) {
+    return Math.min(retryAfterMs, 15_000);
+  }
+  const exp = baseDelayMs * Math.pow(2, attempt);
+  const jitter = Math.round(exp * 0.2 * Math.random());
+  return Math.min(exp + jitter, 15_000);
+}
+
+/**
+ * Executa a classificacao taxonomica em lotes com:
+ *  - Privacidade estrita: envia apenas { n, s, materials } (nunca u, g ou dados de usuario).
+ *  - Integridade textual: nunca modifica enunciados (s) nem materiais (materials).
+ *  - Checkpointing por lote: persiste progresso e rascunho no banco a cada lote concluido.
+ *  - Retomada exata: pula questoes ja classificadas ou com sugestao PENDING gravada.
+ *  - Retry com backoff exponencial + jitter em erros 429/transitorios.
+ */
+export async function runBatchedClassification(
+  db: AppDatabase,
+  jobId: string,
+  initialDraft: CompactV2ImportPayload,
+  classifier: TaxonomyClassifier,
+  options?: BatchedClassificationOptions,
+): Promise<BatchedClassificationOutcome> {
+  const batchSize = Math.max(1, options?.batchSize ?? 15);
+  const maxRetries = Math.max(0, options?.maxRetriesPerBatch ?? 2);
+  const baseDelayMs = options?.baseDelayMs ?? 150;
+  const sleep = options?.sleepFn ?? defaultSleep;
+
+  const catalog = await loadCanonicalTaxonomyCatalog(db);
+  const catalogById = new Map(catalog.map((node) => [node.id, node]));
+
+  const draft: CompactV2ImportPayload = structuredClone(initialDraft);
+  const materialById = new Map(draft.materials.map((m) => [m.id, m.content]));
+
+  // Carrega sugestoes ja gravadas para este job (garante retomada exata sem duplicar)
+  const existingSuggestions = await db
+    .select({ questionNumber: taxonomySuggestions.questionNumber })
+    .from(taxonomySuggestions)
+    .where(eq(taxonomySuggestions.jobId, jobId));
+  const suggestedQuestionNumbers = new Set(existingSuggestions.map((s) => s.questionNumber));
+
+  // Mapeia taxonomias ja presentes no rascunho
+  const taxIdByFullPath = new Map<string, string>();
+  for (const t of draft.taxonomies) {
+    taxIdByFullPath.set(`${t.subject} > ${t.path.join(' > ')}`, t.id);
+  }
+  let nextTaxSeq = draft.taxonomies.length + 1;
+
+  const ensureDraftTaxonomyId = (
+    subject: string,
+    path: string[],
+    confidence: 'HIGH' | 'MEDIUM' | 'LOW',
+  ): string => {
+    const key = `${subject} > ${path.join(' > ')}`;
+    const existingId = taxIdByFullPath.get(key);
+    if (existingId) return existingId;
+    const newId = `T${String(nextTaxSeq).padStart(3, '0')}`;
+    nextTaxSeq += 1;
+    taxIdByFullPath.set(key, newId);
+    draft.taxonomies.push({ id: newId, subject, path, confidence });
+    return newId;
+  };
+
+  // Identifica apenas as questoes pendentes de classificacao
+  const pendingQuestions = draft.questions.filter(
+    (q) => q.c.length === 0 && !suggestedQuestionNumbers.has(q.n),
+  );
+
+  const totalBatchesAll = Math.ceil(draft.questions.length / batchSize);
+  const alreadyDoneQuestions = draft.questions.length - pendingQuestions.length;
+  const completedBatchesBefore = Math.floor(alreadyDoneQuestions / batchSize);
+
+  const pendingBatches: Array<typeof pendingQuestions> = [];
+  for (let i = 0; i < pendingQuestions.length; i += batchSize) {
+    pendingBatches.push(pendingQuestions.slice(i, i + batchSize));
+  }
+
+  let batchesProcessedNow = 0;
+  let suggestionsCreated = 0;
+  let pausedReason: string | null = null;
+
+  const reviewRequiredSet = new Set<number>(
+    (draft.validation?.review_required ?? []).filter((x): x is number => typeof x === 'number'),
+  );
+  const unresolvedSet = new Set<number>(
+    (draft.validation?.unresolved_classifications ?? []).filter(
+      (x): x is number => typeof x === 'number',
+    ),
+  );
+
+  for (const batch of pendingBatches) {
+    // Payload ESTRITAMENTE higienizado (privacidade obrigatoria!)
+    const sanitizedQuestions: ClassificationQuestionInput[] = batch.map((q) => ({
+      n: q.n,
+      s: q.s,
+      materials: q.m
+        .map((matId) => materialById.get(matId))
+        .filter((content): content is string => Boolean(content)),
+    }));
+
+    let batchResult = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        batchResult = await classifier.classifyBatch({
+          catalog,
+          questions: sanitizedQuestions,
+        });
+        break;
+      } catch (err) {
+        const isRetryable = err instanceof ClassifierRateLimitError;
+        if (!isRetryable || attempt >= maxRetries) {
+          pausedReason =
+            err instanceof Error
+              ? err.message
+              : 'Classificação pausada por limite de taxa da API.';
+          break;
+        }
+        const waitMs = computeBackoffMs(attempt, baseDelayMs, err.retryAfterMs);
+        await sleep(waitMs);
+      }
+    }
+
+    if (!batchResult) {
+      break;
+    }
+
+    const resultByN = new Map(batchResult.items.map((item) => [item.n, item]));
+
+    for (const q of batch) {
+      const item = resultByN.get(q.n);
+      if (!item) {
+        reviewRequiredSet.add(q.n);
+        unresolvedSet.add(q.n);
+        continue;
+      }
+
+      const matchedNode = item.matched_node_id
+        ? catalogById.get(item.matched_node_id)
+        : undefined;
+
+      if (matchedNode) {
+        const taxId = ensureDraftTaxonomyId(
+          matchedNode.subjectName,
+          matchedNode.topicPath,
+          item.confidence,
+        );
+        q.c = [taxId];
+        unresolvedSet.delete(q.n);
+        if (item.confidence === 'LOW') {
+          reviewRequiredSet.add(q.n);
+        }
+      } else {
+        // Nao polui o catalogo canonico: grava em taxonomy_suggestions como PENDING
+        const suggestedSubject = item.suggested_subject?.trim() || 'A classificar';
+        const suggestedPath = item.suggested_path.length > 0 ? item.suggested_path : [];
+
+        await db.insert(taxonomySuggestions).values({
+          jobId,
+          questionNumber: q.n,
+          suggestedSubject,
+          suggestedPathJson: suggestedPath,
+          confidence: item.confidence,
+          status: 'PENDING',
+        });
+        suggestedQuestionNumbers.add(q.n);
+        suggestionsCreated += 1;
+        reviewRequiredSet.add(q.n);
+        unresolvedSet.add(q.n);
+      }
+    }
+
+    batchesProcessedNow += 1;
+    const batchesDoneTotal = completedBatchesBefore + batchesProcessedNow;
+
+    draft.validation = {
+      expected_questions: draft.validation?.expected_questions ?? draft.questions.length,
+      extracted_questions: draft.questions.length,
+      missing_numbers: draft.validation?.missing_numbers ?? [],
+      duplicated_numbers: draft.validation?.duplicated_numbers ?? [],
+      unresolved_answers: draft.validation?.unresolved_answers ?? [],
+      unresolved_classifications: Array.from(unresolvedSet).sort((a, b) => a - b),
+      review_required: Array.from(reviewRequiredSet).sort((a, b) => a - b),
+    };
+
+    compactV2ImportSchema.parse(draft);
+
+    // Checkpoint imediato no banco ao final de cada lote concluido
+    await db
+      .update(processingJobs)
+      .set({
+        status: 'CLASSIFYING',
+        draftPayloadJson: draft as unknown as Record<string, unknown>,
+        progressJson: {
+          stage: 'CLASSIFYING',
+          completedSteps: ['CLASSIFYING'],
+          batchesDone: batchesDoneTotal,
+          batchesTotal: totalBatchesAll,
+          message: `Lote ${batchesDoneTotal} de ${totalBatchesAll} classificado.`,
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(processingJobs.id, jobId));
+  }
+
+  const allCompleted = pausedReason === null;
+  const batchesDoneTotal = completedBatchesBefore + batchesProcessedNow;
+  const classifiedCount = draft.questions.filter((q) => q.c.length > 0).length;
+
+  await db
+    .update(processingJobs)
+    .set({
+      status: allCompleted ? 'READY_FOR_REVIEW' : 'CLASSIFYING',
+      draftPayloadJson: draft as unknown as Record<string, unknown>,
+      progressJson: {
+        stage: allCompleted ? 'READY_FOR_REVIEW' : 'CLASSIFYING',
+        completedSteps: allCompleted ? ['CLASSIFYING', 'READY_FOR_REVIEW'] : ['CLASSIFYING'],
+        batchesDone: batchesDoneTotal,
+        batchesTotal: totalBatchesAll,
+        message: allCompleted
+          ? `Classificação concluída (${classifiedCount}/${draft.questions.length} vinculadas ao catálogo).`
+          : `Classificação pausada no lote ${batchesDoneTotal}/${totalBatchesAll}: ${pausedReason}`,
+      },
+      updatedAt: new Date(),
+    })
+    .where(eq(processingJobs.id, jobId));
+
+  return {
+    completed: allCompleted,
+    batchesProcessedNow,
+    batchesDoneTotal,
+    batchesTotal: totalBatchesAll,
+    classifiedCount,
+    suggestionsCreated,
+    pausedReason,
+    draft,
+  };
+}

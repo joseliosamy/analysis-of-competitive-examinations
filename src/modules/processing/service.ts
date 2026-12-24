@@ -18,6 +18,12 @@ import {
 } from '@/server/storage';
 import { parseAnswersText } from './answer-text-parser';
 import {
+  getClassifierBatchSize,
+  getTaxonomyClassifier,
+  type TaxonomyClassifier,
+} from './classifier';
+import { runBatchedClassification } from './classifier/batch-runner';
+import {
   buildCanonicalV2ExportPayload,
   findReusableExamBySha256,
   sha256Hex,
@@ -55,13 +61,19 @@ export type CreateProcessingJobInput = z.infer<typeof createProcessingJobSchema>
 export class ProcessingJobService {
   private readonly storage: StorageProvider;
   private readonly worker: ExtractorWorkerClient;
+  private readonly classifier?: TaxonomyClassifier;
 
   constructor(
     private readonly db: AppDatabase,
-    deps?: { storage?: StorageProvider; worker?: ExtractorWorkerClient },
+    deps?: {
+      storage?: StorageProvider;
+      worker?: ExtractorWorkerClient;
+      classifier?: TaxonomyClassifier;
+    },
   ) {
     this.storage = deps?.storage ?? getStorageProvider();
     this.worker = deps?.worker ?? createExtractorWorkerClient();
+    this.classifier = deps?.classifier;
   }
 
   /**
@@ -335,24 +347,51 @@ export class ProcessingJobService {
     });
 
     compactV2ImportSchema.parse(draftPayload);
-    completedSteps.push('READY_FOR_REVIEW');
+
+    // 4. Classificacao taxonomica em lotes (somente quando NAO houve reaproveitamento por SHA-256)
+    let finalStatus: 'READY_FOR_REVIEW' | 'CLASSIFYING' = 'READY_FOR_REVIEW';
+    let finalMessage = reusedExamSource
+      ? 'Prova reaproveitada automaticamente da base (extração e IA ignoradas).'
+      : 'Extração concluída e rascunho v2.0 pronto para revisão.';
+    let finalDraft = draftPayload;
+
+    if (!reusedExamSource && this.classifier) {
+      completedSteps.push('CLASSIFYING');
+      const clsOutcome = await runBatchedClassification(
+        this.db,
+        jobId,
+        draftPayload,
+        this.classifier,
+        { batchSize: getClassifierBatchSize() },
+      );
+      finalDraft = clsOutcome.draft;
+      finalStatus = clsOutcome.completed ? 'READY_FOR_REVIEW' : 'CLASSIFYING';
+      finalMessage = clsOutcome.completed
+        ? `Classificação concluída (${clsOutcome.classifiedCount}/${draftPayload.questions.length}).`
+        : `Classificação pausada (${clsOutcome.batchesDoneTotal}/${clsOutcome.batchesTotal}).`;
+      if (clsOutcome.pausedReason) {
+        warnings.push(clsOutcome.pausedReason);
+      }
+    }
+
+    if (finalStatus === 'READY_FOR_REVIEW') {
+      completedSteps.push('READY_FOR_REVIEW');
+    }
 
     const [finalJob] = await this.db
       .update(processingJobs)
       .set({
-        status: 'READY_FOR_REVIEW',
+        status: finalStatus,
         answerInputMode: effectiveMode,
         examFileSha256: examSha256,
         keyFileSha256: keySha256,
         reusedExamSource,
         progressJson: {
-          stage: 'READY_FOR_REVIEW',
+          stage: finalStatus,
           completedSteps,
-          message: reusedExamSource
-            ? 'Prova reaproveitada automaticamente da base (extração de PDF/gabarito ignorada).'
-            : 'Extração concluída e rascunho v2.0 pronto para revisão.',
+          message: finalMessage,
         },
-        draftPayloadJson: draftPayload as unknown as Record<string, unknown>,
+        draftPayloadJson: finalDraft as unknown as Record<string, unknown>,
         omrCropsJson: omrCrops,
         warningsJson: warnings,
         updatedAt: new Date(),
@@ -361,5 +400,53 @@ export class ProcessingJobService {
       .returning();
 
     return finalJob!;
+  }
+
+  /**
+   * Retoma a classificacao taxonomica a partir do primeiro lote ainda pendente.
+   */
+  async resumeClassification(
+    userId: string,
+    jobId: string,
+    options?: { batchSize?: number; maxRetriesPerBatch?: number; baseDelayMs?: number },
+  ) {
+    const job = await this.getJobForUser(userId, jobId);
+    if (!job) {
+      throw new Error('Job de processamento não encontrado.');
+    }
+
+    if (job.reusedExamSource) {
+      return {
+        job,
+        outcome: null,
+        skippedBecauseReused: true,
+      };
+    }
+
+    if (!job.draftPayloadJson) {
+      throw new Error('Este job ainda não possui rascunho extraído para classificar.');
+    }
+
+    const parsedDraft = compactV2ImportSchema.parse(job.draftPayloadJson);
+    const activeClassifier = this.classifier ?? getTaxonomyClassifier();
+
+    const outcome = await runBatchedClassification(
+      this.db,
+      jobId,
+      parsedDraft,
+      activeClassifier,
+      {
+        batchSize: options?.batchSize ?? getClassifierBatchSize(),
+        maxRetriesPerBatch: options?.maxRetriesPerBatch,
+        baseDelayMs: options?.baseDelayMs,
+      },
+    );
+
+    const updatedJob = await this.getJobForUser(userId, jobId);
+    return {
+      job: updatedJob!,
+      outcome,
+      skippedBecauseReused: false,
+    };
   }
 }

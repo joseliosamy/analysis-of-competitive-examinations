@@ -36,6 +36,10 @@ const serverEnvSchema = z.object({
   R2_BUCKET_NAME: z.string().trim().min(1).optional(),
   EXTRACTOR_WORKER_URL: z.string().trim().url().optional(),
   EXTRACTOR_WORKER_SECRET: z.string().trim().min(16).optional(),
+  CLASSIFIER_PROVIDER: z.enum(['gemini', 'mock']).optional(),
+  GEMINI_API_KEY: z.string().trim().min(1).optional(),
+  GEMINI_CLASSIFIER_MODEL: z.string().trim().min(1).optional(),
+  CLASSIFIER_BATCH_SIZE: z.coerce.number().int().min(1).max(50).optional(),
 });
 
 export type PublicEnv = z.infer<typeof publicEnvSchema>;
@@ -84,6 +88,10 @@ export function parseServerEnv(
     R2_BUCKET_NAME: source.R2_BUCKET_NAME || undefined,
     EXTRACTOR_WORKER_URL: source.EXTRACTOR_WORKER_URL || undefined,
     EXTRACTOR_WORKER_SECRET: source.EXTRACTOR_WORKER_SECRET || undefined,
+    CLASSIFIER_PROVIDER: source.CLASSIFIER_PROVIDER || undefined,
+    GEMINI_API_KEY: source.GEMINI_API_KEY || undefined,
+    GEMINI_CLASSIFIER_MODEL: source.GEMINI_CLASSIFIER_MODEL || undefined,
+    CLASSIFIER_BATCH_SIZE: source.CLASSIFIER_BATCH_SIZE || undefined,
   });
 
   if (!result.success) {

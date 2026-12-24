@@ -72,9 +72,10 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── app/                  # App Router (paginas, layout, /provas, /questoes, /desempenho, /notas-de-corte, /conta, /admin, /dashboard, /taxonomy, /imports, /exams, /history, /simulator, robots.ts, api/health, api/admin/*, api/processing-jobs/*, api/question-bank/*, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*, api/history/*, api/simulator/*)
 │   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (admin/, auth/, layout/, maintenance/, provas/, questoes/, results/, desempenho/, notas-de-corte/, taxonomy/, imports/, exams/, dashboard/, history/, simulator/)
 │   ├── lib/                  # Utilitarios puros (cn, formatadores, theme, Result, auth-client)
-│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/, question-bank/, maintenance/, processing/)
-│   ├── server/               # Codigo server-only (env.ts, db/, auth/, audit/, security/, storage/)
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/, question-bank/, maintenance/, processing/ [incl. classifier/])
+│   ├── server/               # Codigo server-only (env.ts, db/ [incl. seeds/canonical-taxonomy.ts], auth/, audit/, security/, storage/)
 │   └── styles/               # Design Tokens CSS
+├── scripts/                  # Scripts auxiliares (seed-canonical-taxonomy.ts)
 ├── services/
 │   └── extractor/            # Microservico Python FastAPI (pdfplumber, OpenCV OMR, Pydantic v2, Dockerfile)
 ├── tests/
@@ -109,7 +110,7 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 - Apenas `.env.example` (com valores fictícios) é versionado.
 - `.env` e `.env*.local` são estritamente ignorados pelo `.gitignore`.
 - `NEXT_PUBLIC_*` apenas para valores públicos (`NEXT_PUBLIC_APP_URL`).
-- Variáveis privadas (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `BETTER_AUTH_SECRET`) acessadas somente em `src/server/env.ts` (`import 'server-only'`).
+- Variáveis privadas (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `BETTER_AUTH_SECRET`, `CLASSIFIER_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_CLASSIFIER_MODEL`, `CLASSIFIER_BATCH_SIZE`) acessadas somente em `src/server/env.ts` (`import 'server-only'`).
 - Nunca copiar credenciais de produção para desenvolvimento nem registrar segredos em logs, screenshots ou relatórios.
 
 ## 11. Regras de Segurança
