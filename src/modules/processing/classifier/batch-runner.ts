@@ -7,8 +7,9 @@ import {
 import type { AppDatabase } from '@/server/db';
 import { UsageTelemetryService } from '@/modules/usage/service';
 import { CIRCUIT_BREAKER_MESSAGE } from '@/modules/usage/types';
-import { processingJobs, taxonomySuggestions } from '@/server/db/schema';
+import { processingJobs } from '@/server/db/schema';
 import {
+  ensureCanonicalTaxonomyPath,
   loadCanonicalTaxonomyCatalog,
   seedCanonicalTaxonomy,
 } from '@/server/db/seeds/canonical-taxonomy';
@@ -109,13 +110,6 @@ export async function runBatchedClassification(
   const draft: CompactV2ImportPayload = structuredClone(initialDraft);
   const materialById = new Map(draft.materials.map((m) => [m.id, m.content]));
 
-  // Carrega sugestoes ja gravadas para este job (garante retomada exata sem duplicar)
-  const existingSuggestions = await db
-    .select({ questionNumber: taxonomySuggestions.questionNumber })
-    .from(taxonomySuggestions)
-    .where(eq(taxonomySuggestions.jobId, jobId));
-  const suggestedQuestionNumbers = new Set(existingSuggestions.map((s) => s.questionNumber));
-
   // Mapeia taxonomias ja presentes no rascunho
   const taxIdByFullPath = new Map<string, string>();
   for (const t of draft.taxonomies) {
@@ -138,10 +132,8 @@ export async function runBatchedClassification(
     return newId;
   };
 
-  // Identifica apenas as questoes pendentes de classificacao
-  const pendingQuestions = draft.questions.filter(
-    (q) => q.c.length === 0 && !suggestedQuestionNumbers.has(q.n),
-  );
+  // Identifica apenas as questoes pendentes de classificacao (sem q.c preenchido)
+  const pendingQuestions = draft.questions.filter((q) => q.c.length === 0);
 
   const totalBatchesAll = Math.ceil(draft.questions.length / batchSize);
   const alreadyDoneQuestions = draft.questions.length - pendingQuestions.length;
@@ -277,33 +269,36 @@ export async function runBatchedClassification(
           reviewRequiredSet.add(q.n);
         }
       } else {
-        // Nao polui o catalogo canonico global: grava em taxonomy_suggestions como PENDING para o /admin,
-        // MAS aplica a sugestao na prova do usuario (draft.taxonomies + q.c) para nenhuma questao ficar sem materia.
+        // Auto-criacao idempotente no catalogo canonico global:
+        // evita pendencias de aprovacao manual e garante zero duplicatas (acento/caixa).
         const { subject: suggestedSubject, path: suggestedPath } = normalizeSuggestedTaxonomy(
           item.suggested_subject,
           item.suggested_path,
         );
 
-        await db.insert(taxonomySuggestions).values({
-          jobId,
-          questionNumber: q.n,
-          suggestedSubject,
-          suggestedPathJson: suggestedPath,
-          confidence: item.confidence,
-          status: 'PENDING',
-        });
-        suggestedQuestionNumbers.add(q.n);
-        suggestionsCreated += 1;
-
-        const draftTaxId = ensureDraftTaxonomyId(
+        const createdNode = await ensureCanonicalTaxonomyPath(
+          db,
           suggestedSubject,
           suggestedPath,
+        );
+        if (!catalogById.has(createdNode.id)) {
+          catalogById.set(createdNode.id, createdNode);
+          catalog.push(createdNode);
+        }
+
+        const draftTaxId = ensureDraftTaxonomyId(
+          createdNode.subjectName,
+          createdNode.topicPath,
           item.confidence,
         );
         q.c = [draftTaxId];
         unresolvedSet.delete(q.n);
-        // Mantem em review_required para o usuario conferir, mas ja aparece em Por Materia e Assunto.
-        reviewRequiredSet.add(q.n);
+        if (item.confidence === 'LOW') {
+          reviewRequiredSet.add(q.n);
+        } else {
+          reviewRequiredSet.delete(q.n);
+        }
+        suggestionsCreated += 1;
       }
     }
 

@@ -18,9 +18,11 @@ from extractors.multiple_choice import extract_mc_key_from_text
 from extractors.omr_cebraspe import extract_cebraspe_omr
 from extractors.registry import (
     EXTRACTORS_BY_ID,
+    read_pdf_sample_text,
     select_extractor,
     select_extractor_from_text,
 )
+from metadata_extractor import extract_exam_metadata
 from models import CanonicalExamImportV2, OmrItemOutput
 from ocr_space import (
     ExtractionDiagnosticError,
@@ -137,6 +139,38 @@ def _build_diagnostics(
         "text_sample": (text_sample or "")[:400],
         "reason": reason,
     }
+
+
+def _build_context_snippets(
+    questions: list[dict[str, Any]],
+    missing_numbers: list[int],
+) -> list[dict[str, Any]]:
+    """Gera trechos curtos próximos às lacunas para facilitar diagnóstico do parser."""
+    if not missing_numbers:
+        return []
+    by_n = {int(q["n"]): q for q in questions}
+    snippets: list[dict[str, Any]] = []
+    for missing in missing_numbers[:10]:
+        prev_n = missing - 1
+        while prev_n >= 1 and prev_n not in by_n:
+            prev_n -= 1
+        prev_q = by_n.get(prev_n)
+        if prev_q:
+            prev_text = str(prev_q.get("s") or "")
+            alts = prev_q.get("a") or []
+            if alts:
+                last_alt = alts[-1]
+                tail = f"{last_alt[0]}) {str(last_alt[1] or '')}"
+            else:
+                tail = prev_text
+            snippets.append(
+                {
+                    "missing": missing,
+                    "after_question": prev_n,
+                    "excerpt": tail[-180:].strip(),
+                }
+            )
+    return snippets
 
 
 def _run_exam_extraction(
@@ -361,6 +395,29 @@ def _run_exam_extraction(
         if ocr_applied and not review_required:
             review_required = [q["n"] for q in questions]
 
+        # Extração determinística de metadados (zero IA) sobre capa/cabeçalho (primeiras 2 páginas)
+        cover_text = ""
+        if clean_ocr_text:
+            cover_pages = clean_ocr_text.split("\f") if "\f" in clean_ocr_text else [clean_ocr_text]
+            cover_text = "\n".join(cover_pages[:2])
+        else:
+            try:
+                cover_text = read_pdf_sample_text(effective_path, max_pages=2)
+            except Exception:
+                cover_text = text_sample
+        metadata = extract_exam_metadata(cover_text)
+        expected_from_cover = metadata.get("expected_questions_from_cover")
+        max_extracted_n = max((int(q["n"]) for q in questions), default=0)
+        missing_for_snippets = sorted(
+            {
+                *result.missing_numbers,
+                *(
+                    [n for n in range(1, max(max_extracted_n, int(expected_from_cover or 0)) + 1) if n not in result.questions]
+                ),
+            }
+        )
+        context_snippets = _build_context_snippets(questions, missing_for_snippets)
+
         return {
             "ok": True,
             "board": result.board,
@@ -371,12 +428,22 @@ def _run_exam_extraction(
             "ocr_pages_used": int(ocr_stats["pages_processed"]) if ocr_stats else 0,
             "ocr_requests_used": int(ocr_stats["requests_used"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
+            "metadata": metadata,
+            "expected_questions_from_cover": expected_from_cover,
+            "context_snippets": context_snippets,
             "questions": questions,
             "materials": materials,
             "missing_numbers": result.missing_numbers,
             "duplicated_numbers": result.duplicated_numbers,
             "review_required": review_required,
-            "diagnostics": result.diagnostics,
+            "diagnostics": {
+                **result.diagnostics,
+                "pages_total": pages_total,
+                "chars_before_ocr": chars_before_ocr,
+                "chars_after_ocr": chars_after_ocr,
+                "chunks_summary": chunks_summary,
+                "text_sample": text_sample[:400],
+            },
             "warnings": warnings,
         }
     finally:

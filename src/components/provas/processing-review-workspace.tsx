@@ -204,8 +204,8 @@ export function ProcessingReviewWorkspace({
 
   function updateOfficialKey(
     n: number,
-    status: 'FINAL' | 'PROVISIONAL' | 'VOID' | 'UNKNOWN',
-    value: 'TRUE' | 'FALSE' | null,
+    status: 'FINAL' | 'PROVISIONAL' | 'VALID' | 'VOID' | 'UNKNOWN',
+    value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
   ) {
     setDraft((prev) =>
       recomputeDraftValidation({
@@ -937,23 +937,46 @@ export function ProcessingReviewWorkspace({
                         {q.g.status === 'VOID' ? 'Anulada' : 'Sem gabarito'}
                       </Badge>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={q.g.status !== 'VOID' && q.g.value === 'TRUE' ? 'primary' : 'secondary'}
-                        onClick={() => updateOfficialKey(q.n, keyVersionType, 'TRUE')}
-                      >
-                        C
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={q.g.status !== 'VOID' && q.g.value === 'FALSE' ? 'primary' : 'secondary'}
-                        onClick={() => updateOfficialKey(q.n, keyVersionType, 'FALSE')}
-                      >
-                        E
-                      </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(q.t || '').toUpperCase() === 'SINGLE_CHOICE' ? (
+                        (q.a && q.a.length === 4 ? (['A', 'B', 'C', 'D'] as const) : (['A', 'B', 'C', 'D', 'E'] as const)).map(
+                          (letter) => {
+                            const selected =
+                              q.g.status !== 'VOID' &&
+                              String(q.g.value ?? '').trim().toUpperCase() === letter;
+                            return (
+                              <Button
+                                key={letter}
+                                type="button"
+                                size="sm"
+                                variant={selected ? 'primary' : 'secondary'}
+                                onClick={() => updateOfficialKey(q.n, keyVersionType, letter)}
+                              >
+                                {letter}
+                              </Button>
+                            );
+                          },
+                        )
+                      ) : (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={q.g.status !== 'VOID' && q.g.value === 'TRUE' ? 'primary' : 'secondary'}
+                            onClick={() => updateOfficialKey(q.n, keyVersionType, 'TRUE')}
+                          >
+                            C
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={q.g.status !== 'VOID' && q.g.value === 'FALSE' ? 'primary' : 'secondary'}
+                            onClick={() => updateOfficialKey(q.n, keyVersionType, 'FALSE')}
+                          >
+                            E
+                          </Button>
+                        </>
+                      )}
                       <Button
                         type="button"
                         size="sm"

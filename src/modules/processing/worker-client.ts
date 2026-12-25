@@ -28,6 +28,17 @@ export interface WorkerOcrProgress {
   message: string;
 }
 
+export interface WorkerExtractedMetadata {
+  banca?: string | null;
+  banca_id?: string | null;
+  orgao?: string | null;
+  cargo?: string | null;
+  ano?: number | null;
+  caderno?: string | null;
+  titulo?: string | null;
+  expected_questions_from_cover?: number | null;
+}
+
 export interface WorkerExamResponse {
   ok: boolean;
   board?: string;
@@ -37,6 +48,10 @@ export interface WorkerExamResponse {
   ocr_fallback_used?: string | null;
   ocr_pages_used?: number;
   ocr_requests_used?: number;
+  metadata?: WorkerExtractedMetadata | null;
+  expected_questions_from_cover?: number | null;
+  context_snippets?: Array<{ missing: number; after_question: number; excerpt: string }>;
+  diagnostics?: Record<string, unknown>;
   questions: Array<{
     n: number;
     t?: string;

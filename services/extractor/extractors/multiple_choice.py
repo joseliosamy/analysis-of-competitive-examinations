@@ -19,7 +19,7 @@ from ocr_space import sanitize_exam_text
 
 # Padroes de inicio de questao:
 # 1) "QUESTAO 1", "Questao 01:"
-# 2) "1. Texto...", "01) Texto...", "1 - Texto...", "01 Texto..."
+# 2) "1. Texto...", "01) Texto...", "1 - Texto...", "30 Com relação à expectativa..." (sem ponto!)
 # 3) Numero isolado na linha: "1", "02", "65" (padrao oficial FGV/Cesgranrio)
 QUESTION_START_RE = re.compile(
     r"^(?:QUEST[ÃA]O\s+0?(\d{1,3})\s*[:.\-)]?\s*|0?(\d{1,3})\s*(?:[.)\-:]\s+|\s+-\s+)|0?(\d{1,3})\s+)(.*)$",
@@ -27,15 +27,19 @@ QUESTION_START_RE = re.compile(
 )
 BARE_QUESTION_NUM_RE = re.compile(r"^0?(\d{1,3})$")
 
+# Reconhece inicio sem ponto quando seguido de letra maiuscula (ex.: "30 Com relação...")
+NO_DOT_CAPITAL_START_RE = re.compile(r"^[A-ZÁÉÍÓÚÂÊÔÃÕÇ]")
+
 # Evita falsos positivos de datas/intervalos (ex.: "15 de maio de 2010", "1 a 5")
 DATE_OR_RANGE_RE = re.compile(
     r"^(?:de\s+)?(?:janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|a\s+\d+|mil|milh[õo]es|%|horas?\b|minutos?\b|anos?\b|dias?\b)",
     re.IGNORECASE,
 )
 
-# Padroes de alternativa: (A) texto | A) texto | A. texto | a) texto | A - texto | A: texto
+# Padroes de alternativa: (A) texto | [A] texto | A) texto | A. texto | a) texto | A - texto | A: texto
+# Tolera ruidos sutis de OCR no marcador (ex.: espaco dentro de "( A )" ou colchete "[A]")
 ALT_START_RE = re.compile(
-    r"^(?:\(([A-Ea-e])\)|([A-Ea-e])(?:\s*[).:]|\s*-\s+))\s*(.+)$",
+    r"^(?:[\(\[]\s*([A-Ea-e])\s*[\)\]]|([A-Ea-e])(?:\s*[).:]|\s*-\s+))\s*(.+)$",
 )
 
 # Padroes de texto de apoio compartilhado
@@ -254,7 +258,7 @@ def extract_mc_exam_from_pages(
     last_confirmed_q = 0
 
     for page_num, lines in content_pages:
-        for raw_line in lines:
+        for line_idx, raw_line in enumerate(lines):
             line = raw_line.strip()
             if _is_noise_line(line):
                 continue
@@ -298,7 +302,7 @@ def extract_mc_exam_from_pages(
                     )
                     continue
 
-            # Caso B: "QUESTAO N", "N. texto", "N) texto", "N - texto" ou "N texto"
+            # Caso B: "QUESTAO N", "N. texto", "N) texto", "N - texto" ou "30 Com relação..." (sem ponto)
             qm = QUESTION_START_RE.match(line)
             if qm:
                 num_str = qm.group(1) or qm.group(2) or qm.group(3)
@@ -306,22 +310,34 @@ def extract_mc_exam_from_pages(
                 q_num = int(num_str)
                 has_explicit_prefix = bool(qm.group(1))
                 is_bare_inline = bool(qm.group(3))
+                starts_capital = bool(NO_DOT_CAPITAL_START_RE.match(rest))
                 is_date_or_range = bool(DATE_OR_RANGE_RE.match(rest))
+                has_nearby_alts = (
+                    last_confirmed_q == 0
+                    and sum(
+                        1
+                        for probe in lines[line_idx + 1 : line_idx + 12]
+                        if ALT_START_RE.match(probe.strip())
+                    )
+                    >= 2
+                )
                 is_expected_next = (
                     has_explicit_prefix
-                    or (last_confirmed_q == 0 and 1 <= q_num <= 5)
-                    or (last_confirmed_q > 0 and last_confirmed_q < q_num <= last_confirmed_q + 3)
+                    or (last_confirmed_q == 0 and (1 <= q_num <= 5 or has_nearby_alts))
+                    or (last_confirmed_q > 0 and last_confirmed_q < q_num <= last_confirmed_q + 5)
                 )
                 current_ready = (
                     current_q_num is None
                     or has_explicit_prefix
                     or len(current_alts) >= 3
                     or current_alt_letter in ("D", "E")
+                    or (is_bare_inline and starts_capital and last_confirmed_q > 0 and q_num == last_confirmed_q + 1)
                 )
                 min_rest_len = 8 if is_bare_inline else 4
                 if (
                     1 <= q_num <= 300
                     and not is_date_or_range
+                    and (not is_bare_inline or starts_capital)
                     and (has_explicit_prefix or len(rest) >= min_rest_len)
                     and is_expected_next
                     and current_ready
@@ -434,7 +450,7 @@ def extract_mc_key_from_text(
 
     scoped_text = _isolate_first_key_block(text, preferred_type=preferred_type)
 
-    # 1) Tenta formato tabular primeiro: linha de numeros seguida de linha de letras A-E/X/*
+    # 1) Tenta formato tabular (2 linhas: "1 2 3 4 5" / "A C D B E", com X/*/ANULADA)
     lines = [ln.strip() for ln in scoped_text.splitlines() if ln.strip()]
     i = 0
     while i + 1 < len(lines):
@@ -465,21 +481,19 @@ def extract_mc_key_from_text(
             continue
         i += 1
 
-    # 2) Se nao encontrou blocos tabulares, tenta pares inline ("1 A", "02: C", "15 ANULADA", "20 X")
-    if len(result.answers) == 0:
-        for m in KEY_PAIR_RE.finditer(scoped_text):
-            n = int(m.group(1))
-            if n <= 0 or n > 300:
-                continue
-            raw_val = m.group(2).upper()
-            if n in result.answers and n not in duplicated:
-                duplicated.append(n)
-            if raw_val.startswith("ANULAD") or raw_val in ("NULA", "X", "*"):
-                result.answers[n] = {"status": "VOID", "value": None}
-                if n not in result.void_numbers:
-                    result.void_numbers.append(n)
-            else:
-                result.answers[n] = {"status": norm_status, "value": raw_val}
+    # 2) Tambem captura pares inline / multiplas colunas verticais ("1 A 2 B", "01: C", "15 ANULADA", "20 X")
+    #    complementando caso haja linhas que nao casaram com a matriz de 2 linhas.
+    for m in KEY_PAIR_RE.finditer(scoped_text):
+        n = int(m.group(1))
+        if n <= 0 or n > 300 or n in result.answers:
+            continue
+        raw_val = m.group(2).upper()
+        if raw_val.startswith("ANULAD") or raw_val in ("NULA", "X", "*"):
+            result.answers[n] = {"status": "VOID", "value": None}
+            if n not in result.void_numbers:
+                result.void_numbers.append(n)
+        else:
+            result.answers[n] = {"status": norm_status, "value": raw_val}
 
     result.void_numbers = sorted(result.void_numbers)
     result.duplicated_numbers = sorted(duplicated)
