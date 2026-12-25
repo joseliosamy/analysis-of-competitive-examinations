@@ -53,6 +53,26 @@ export interface ExtractionContextSnippet {
   excerpt: string;
 }
 
+export interface GapWindowJson {
+  missing_numbers: number[];
+  text_window: string;
+}
+
+export type StepKey = 'EXTRACT_EXAM' | 'EXTRACT_KEY' | 'EXTRACT_ANSWERS' | 'CLASSIFY';
+export type StepStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+
+export interface StepSubstepJson {
+  label: string;
+  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+}
+
+export interface StepProgressJson {
+  status: StepStatus;
+  summary?: string | null;
+  current_detail?: string | null;
+  substeps: StepSubstepJson[];
+}
+
 export interface ExtractionDiagnosticsJson {
   stage:
     | 'OCR_API'
@@ -73,13 +93,16 @@ export interface ExtractionDiagnosticsJson {
   reason: string;
   extracted_count?: number;
   expected_total?: number;
+  recovered_by_ai_count?: number;
   missing_question_numbers?: number[];
   context_snippets?: ExtractionContextSnippet[];
+  gap_recovery_warnings?: string[];
 }
 
 export interface ProcessingProgressJson {
   stage: ProcessingJobStatus;
   completedSteps: string[];
+  steps?: Partial<Record<StepKey, StepProgressJson>>;
   batchesTotal?: number;
   batchesDone?: number;
   ocrApplied?: boolean;

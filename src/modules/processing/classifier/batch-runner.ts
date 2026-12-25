@@ -317,6 +317,22 @@ export async function runBatchedClassification(
 
     compactV2ImportSchema.parse(draft);
 
+    // Preserva as sub-etapas anteriores (EXTRACT_EXAM, EXTRACT_KEY, EXTRACT_ANSWERS) no checkpoint
+    const [currentRow] = await db
+      .select({ progressJson: processingJobs.progressJson })
+      .from(processingJobs)
+      .where(eq(processingJobs.id, jobId))
+      .limit(1);
+    const prevSteps = currentRow?.progressJson?.steps ?? {};
+    const prevCompleted = currentRow?.progressJson?.completedSteps ?? [];
+    const batchLabel = `Classificando lote ${batchesDoneTotal} de ${totalBatchesAll} com IA...`;
+    const prevClassifySubs = (prevSteps.CLASSIFY?.substeps ?? []).map((s) =>
+      s.status === 'RUNNING' ? { ...s, status: 'COMPLETED' as const } : s,
+    );
+    if (!prevClassifySubs.some((s) => s.label === batchLabel)) {
+      prevClassifySubs.push({ label: batchLabel, status: 'RUNNING' });
+    }
+
     // Checkpoint imediato no banco ao final de cada lote concluido
     await db
       .update(processingJobs)
@@ -325,7 +341,15 @@ export async function runBatchedClassification(
         draftPayloadJson: draft as unknown as Record<string, unknown>,
         progressJson: {
           stage: 'CLASSIFYING',
-          completedSteps: ['CLASSIFYING'],
+          completedSteps: Array.from(new Set([...prevCompleted, 'CLASSIFYING'])),
+          steps: {
+            ...prevSteps,
+            CLASSIFY: {
+              status: 'RUNNING',
+              current_detail: batchLabel,
+              substeps: prevClassifySubs,
+            },
+          },
           batchesDone: batchesDoneTotal,
           batchesTotal: totalBatchesAll,
           classifierProvider: classifier.providerName,
@@ -342,6 +366,25 @@ export async function runBatchedClassification(
   const batchesDoneTotal = completedBatchesBefore + batchesProcessedNow;
   const classifiedCount = draft.questions.filter((q) => q.c.length > 0).length;
 
+  const [lastRow] = await db
+    .select({ progressJson: processingJobs.progressJson })
+    .from(processingJobs)
+    .where(eq(processingJobs.id, jobId))
+    .limit(1);
+  const lastSteps = lastRow?.progressJson?.steps ?? {};
+  const lastCompleted = lastRow?.progressJson?.completedSteps ?? [];
+  const finalClassifySubs = (lastSteps.CLASSIFY?.substeps ?? []).map((s) =>
+    s.status === 'RUNNING'
+      ? { ...s, status: allCompleted ? ('COMPLETED' as const) : ('FAILED' as const) }
+      : s,
+  );
+  if (suggestionsCreated > 0 && !finalClassifySubs.some((s) => s.label.includes('novos assuntos'))) {
+    finalClassifySubs.push({
+      label: 'Salvando novos assuntos identificados...',
+      status: allCompleted ? 'COMPLETED' : 'FAILED',
+    });
+  }
+
   await db
     .update(processingJobs)
     .set({
@@ -350,7 +393,24 @@ export async function runBatchedClassification(
       errorLog: pausedReason,
       progressJson: {
         stage: allCompleted ? 'READY_FOR_REVIEW' : 'CLASSIFYING',
-        completedSteps: allCompleted ? ['CLASSIFYING', 'READY_FOR_REVIEW'] : ['CLASSIFYING'],
+        completedSteps: Array.from(
+          new Set(
+            allCompleted
+              ? [...lastCompleted, 'CLASSIFYING', 'READY_FOR_REVIEW']
+              : [...lastCompleted, 'CLASSIFYING'],
+          ),
+        ),
+        steps: {
+          ...lastSteps,
+          CLASSIFY: {
+            status: allCompleted ? 'COMPLETED' : 'FAILED',
+            summary: allCompleted
+              ? `${classifiedCount}/${draft.questions.length} questões classificadas`
+              : null,
+            current_detail: allCompleted ? null : pausedReason,
+            substeps: finalClassifySubs,
+          },
+        },
         batchesDone: batchesDoneTotal,
         batchesTotal: totalBatchesAll,
         classifierProvider: classifier.providerName,
