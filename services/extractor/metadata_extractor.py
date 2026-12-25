@@ -62,6 +62,29 @@ BOOKLET_PATTERNS = [
     re.compile(r"\b(GABARITO\s+\d+)\b", re.IGNORECASE),
 ]
 
+_BOOKLET_STOPWORDS = {
+    "de", "da", "do", "das", "dos", "e", "em", "na", "no", "nas", "nos",
+    "para", "por", "a", "o", "as", "os", "com", "sem", "um", "uma",
+    "prova", "questao", "questão", "questoes", "questões", "objetiva",
+    "objetivo", "tipo", "gabarito", "unico", "único",
+}
+
+
+def _clean_booklet_part(raw: str) -> str | None:
+    cleaned = re.sub(r"\s+", " ", raw.strip(" -–:.,;|"))
+    tokens = cleaned.split(" ")
+    # Remove preposições/palavras soltas no fim (ex.: "Caderno de" -> "Caderno")
+    while len(tokens) > 1 and tokens[-1].lower() in _BOOKLET_STOPWORDS:
+        tokens.pop()
+    # Se sobrou apenas "Caderno" / "Prova" sem identificador real, descarta
+    if len(tokens) == 1 and tokens[0].lower() in {"caderno", "prova", "tipo", "gabarito"}:
+        return None
+    if len(tokens) >= 2 and tokens[0].lower() == "caderno":
+        tail = tokens[1].lower()
+        if tail in _BOOKLET_STOPWORDS:
+            return None
+    return _title_case_pt(" ".join(tokens))
+
 EXPECTED_QUESTIONS_RES = [
     re.compile(
         r"(?i)\b(?:cont[ée]m|composta\s+(?:de|por)|constam|s[ãa]o|total\s+de|apresenta)\s+(\d{1,3})\s*(?:\([a-zà-ÿ\s\-]+\)\s*)?(?:quest[õo]es|itens)\b"
@@ -186,7 +209,9 @@ def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
     for rx in BOOKLET_PATTERNS:
         m = rx.search(text)
         if m:
-            val = _title_case_pt(m.group(1))
+            val = _clean_booklet_part(m.group(1))
+            if not val:
+                continue
             key = val.lower()
             if key not in seen_caderno:
                 seen_caderno.add(key)

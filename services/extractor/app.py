@@ -28,7 +28,9 @@ from ocr_space import (
     ExtractionDiagnosticError,
     inspect_pdf_text_stats,
     needs_ocr,
+    ocr_image_with_ocr_space,
     ocr_pdf_with_ocr_space,
+    sanitize_exam_text,
 )
 
 MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "CESGRANRIO", "GENERIC_MC", "SINGLE_CHOICE"}
@@ -775,6 +777,21 @@ def _run_key_extraction(
                         "value": entry.get("value"),
                     }
                 )
+        # Preserva texto limpo do gabarito para fallback com IA caso faltem itens
+        raw_clean_key_text = ""
+        if clean_ocr_text:
+            raw_clean_key_text = sanitize_exam_text(clean_ocr_text)
+        else:
+            try:
+                import pdfplumber as _pdfp
+
+                with _pdfp.open(effective_path) as _pdf:
+                    raw_clean_key_text = sanitize_exam_text(
+                        "\n\n".join((_p.extract_text() or "") for _p in _pdf.pages)
+                    )
+            except Exception:
+                raw_clean_key_text = text_sample
+
         return {
             "ok": True,
             "board": result.board,
@@ -787,6 +804,7 @@ def _run_key_extraction(
             "ocr_requests_used": int(ocr_stats["requests_used"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
             "items": items,
+            "raw_clean_text": raw_clean_key_text[:40000] if raw_clean_key_text else None,
             "void_numbers": result.void_numbers,
             "missing_numbers": result.missing_numbers,
             "duplicated_numbers": result.duplicated_numbers,
@@ -1040,22 +1058,144 @@ async def extract_key(
         )
 
 
+def _run_sheet_ocr_fallback(
+    raw: bytes,
+    file_name: str,
+    mime_type: str,
+    suffix: str,
+    allow_ocr: bool,
+) -> dict[str, Any]:
+    """Extrai texto limpo da folha de respostas (PDF ou imagem) usando pdfplumber ou OCR.space."""
+    if suffix == ".pdf":
+        tmp_pdf = _write_temp_file(raw, suffix=".pdf")
+        ocr_pdf: Path | None = None
+        try:
+            clean_text = ""
+            try:
+                import pdfplumber as _pdfp
+
+                with _pdfp.open(tmp_pdf) as _pdf:
+                    clean_text = sanitize_exam_text(
+                        "\n\n".join((_p.extract_text() or "") for _p in _pdf.pages)
+                    )
+            except Exception:
+                clean_text = ""
+
+            if not needs_ocr(tmp_pdf) and len(clean_text) >= 20:
+                return {
+                    "ocr_applied": False,
+                    "ocr_provider": None,
+                    "ocr_pages_used": 0,
+                    "ocr_requests_used": 0,
+                    "ocr_text": clean_text[:30000],
+                }
+
+            if not allow_ocr:
+                return {
+                    "ocr_applied": False,
+                    "ocr_provider": "ocr_space",
+                    "ocr_pages_used": 0,
+                    "ocr_requests_used": 0,
+                    "ocr_text": clean_text[:30000] if clean_text else None,
+                    "ocr_error": OCR_BLOCKED_DETAIL,
+                }
+
+            stats = inspect_pdf_text_stats(tmp_pdf)
+            ocr_pdf = _write_temp_file(b"", suffix="-sheet-ocr.pdf")
+            ocr_stats = ocr_pdf_with_ocr_space(
+                tmp_pdf,
+                ocr_pdf,
+                chars_before_ocr=int(stats["total_chars"]),
+                pages_total=int(stats["pages_total"]),
+                corrupted_font_detected=bool(stats.get("corrupted_font_detected", False)),
+            )
+            parsed = str(ocr_stats.get("parsed_text") or "").strip()
+            if not parsed:
+                try:
+                    import pdfplumber as _pdfp
+
+                    with _pdfp.open(ocr_pdf) as _pdf:
+                        parsed = sanitize_exam_text(
+                            "\n\n".join((_p.extract_text() or "") for _p in _pdf.pages)
+                        )
+                except Exception:
+                    parsed = ""
+            return {
+                "ocr_applied": True,
+                "ocr_provider": "ocr_space",
+                "ocr_pages_used": int(ocr_stats.get("pages_processed", 0)),
+                "ocr_requests_used": int(ocr_stats.get("requests_used", 0)),
+                "ocr_text": parsed[:30000] if parsed else None,
+            }
+        except Exception as exc:
+            return {
+                "ocr_applied": False,
+                "ocr_provider": "ocr_space",
+                "ocr_pages_used": 0,
+                "ocr_requests_used": 0,
+                "ocr_text": None,
+                "ocr_error": str(exc),
+            }
+        finally:
+            tmp_pdf.unlink(missing_ok=True)
+            if ocr_pdf is not None:
+                ocr_pdf.unlink(missing_ok=True)
+
+    # Imagem (JPG/PNG/WEBP)
+    if not allow_ocr:
+        return {
+            "ocr_applied": False,
+            "ocr_provider": "ocr_space",
+            "ocr_pages_used": 0,
+            "ocr_requests_used": 0,
+            "ocr_text": None,
+            "ocr_error": OCR_BLOCKED_DETAIL,
+        }
+    try:
+        ocr_stats = ocr_image_with_ocr_space(raw, file_name=file_name, mime_type=mime_type)
+        return {
+            "ocr_applied": True,
+            "ocr_provider": "ocr_space",
+            "ocr_pages_used": int(ocr_stats.get("pages_processed", 1)),
+            "ocr_requests_used": int(ocr_stats.get("requests_used", 1)),
+            "ocr_text": str(ocr_stats.get("parsed_text") or "")[:30000] or None,
+        }
+    except Exception as exc:
+        return {
+            "ocr_applied": False,
+            "ocr_provider": "ocr_space",
+            "ocr_pages_used": 0,
+            "ocr_requests_used": 0,
+            "ocr_text": None,
+            "ocr_error": str(exc),
+        }
+
+
 @app.post("/extract/omr", dependencies=[Depends(verify_worker_secret)])
 async def extract_omr(
     file: UploadFile = File(...),
     board_hint: str = "AUTO",
     evaluation_mode: str = "AUTO",
+    allow_ocr: bool = Query(default=True),
 ) -> dict[str, Any]:
-    if (
+    effective_allow_ocr = allow_ocr if isinstance(allow_ocr, bool) else True
+    is_mc = (
         board_hint.strip().upper() in MULTIPLE_CHOICE_BOARDS
         or evaluation_mode.strip().upper() == "SINGLE_CHOICE"
-    ):
+    )
+    if file is None:
         return {
             "ok": False,
             "omr_failed": True,
-            "reason": "Leitura automática OMR para folha de múltipla escolha ainda em desenvolvimento; preencha na grade rápida ou por texto",
+            "reason": (
+                "Leitura automática OMR para folha de múltipla escolha ainda em desenvolvimento; preencha na grade rápida ou por texto"
+                if is_mc
+                else "Arquivo da folha de respostas está vazio."
+            ),
             "items": [],
             "crops": [],
+            "ocr_applied": False,
+            "ocr_text": None,
         }
 
     raw = await file.read()
@@ -1063,14 +1203,33 @@ async def extract_omr(
         return {
             "ok": False,
             "omr_failed": True,
-            "reason": "Imagem da folha de respostas esta vazia.",
+            "reason": "Arquivo da folha de respostas está vazio.",
             "items": [],
             "crops": [],
+            "ocr_applied": False,
+            "ocr_text": None,
         }
 
-    suffix = Path(file.filename or "sheet.jpg").suffix.lower() or ".jpg"
-    if suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
-        suffix = ".jpg"
+    file_name = file.filename or "sheet.jpg"
+    mime_type = file.content_type or "image/jpeg"
+    suffix = Path(file_name).suffix.lower() or ".jpg"
+    if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".pdf"}:
+        suffix = ".pdf" if "pdf" in mime_type.lower() else ".jpg"
+
+    if is_mc or suffix == ".pdf":
+        ocr_info = _run_sheet_ocr_fallback(raw, file_name, mime_type, suffix, effective_allow_ocr)
+        return {
+            "ok": False,
+            "omr_failed": True,
+            "reason": (
+                "Leitura automática OMR para folha de múltipla escolha ainda em desenvolvimento; preencha na grade rápida ou por texto"
+                if is_mc
+                else "Folha de respostas em PDF encaminhada para leitura por texto/OCR."
+            ),
+            "items": [],
+            "crops": [],
+            **ocr_info,
+        }
 
     tmp_path = _write_temp_file(raw, suffix=suffix)
     try:
@@ -1116,6 +1275,7 @@ async def extract_omr(
                 )
 
         if len(items) == 0:
+            ocr_info = _run_sheet_ocr_fallback(raw, file_name, mime_type, suffix, effective_allow_ocr)
             return {
                 "ok": False,
                 "omr_failed": True,
@@ -1123,7 +1283,15 @@ async def extract_omr(
                 "items": [],
                 "crops": [],
                 "diagnostics": result.diagnostics,
+                **ocr_info,
             }
+
+        has_unreadable = any(it["status"] == "UNREADABLE" for it in items)
+        ocr_info = (
+            _run_sheet_ocr_fallback(raw, file_name, mime_type, suffix, effective_allow_ocr)
+            if has_unreadable
+            else {"ocr_applied": False, "ocr_provider": None, "ocr_pages_used": 0, "ocr_requests_used": 0, "ocr_text": None}
+        )
 
         return {
             "ok": True,
@@ -1132,8 +1300,10 @@ async def extract_omr(
             "items": items,
             "crops": crops,
             "diagnostics": result.diagnostics,
+            **ocr_info,
         }
     except Exception as exc:
+        ocr_info = _run_sheet_ocr_fallback(raw, file_name, mime_type, suffix, effective_allow_ocr)
         # Fallback gracioso: permite redirecionar usuario para TEXT ou MANUAL sem perder a prova
         return {
             "ok": False,
@@ -1141,6 +1311,7 @@ async def extract_omr(
             "reason": f"Nao foi possivel ler a folha de respostas automaticamente: {exc}",
             "items": [],
             "crops": [],
+            **ocr_info,
         }
     finally:
         tmp_path.unlink(missing_ok=True)

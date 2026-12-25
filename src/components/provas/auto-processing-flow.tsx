@@ -104,6 +104,41 @@ export function AutoProcessingFlow() {
   const [expandedStepsOverride, setExpandedStepsOverride] = React.useState<
     Partial<Record<StepKey, boolean>>
   >({});
+  const lastAutoStepRef = React.useRef<StepKey | null>(null);
+
+  const stepOrder: StepKey[] = React.useMemo(
+    () => ['EXTRACT_EXAM', 'EXTRACT_KEY', 'EXTRACT_ANSWERS', 'CLASSIFY'],
+    [],
+  );
+
+  const currentAutoOpenStep: StepKey | null = React.useMemo(() => {
+    if (!job) return null;
+    const legacyMap: Record<StepKey, string> = {
+      EXTRACT_EXAM: 'EXTRACTING_PDF',
+      EXTRACT_KEY: 'EXTRACTING_KEY',
+      EXTRACT_ANSWERS: 'READING_OMR',
+      CLASSIFY: 'CLASSIFYING',
+    };
+    const getStatus = (k: StepKey) => {
+      const s = job.progressJson?.steps?.[k]?.status;
+      if (s) return s;
+      if (job.progressJson?.completedSteps?.includes(legacyMap[k])) return 'COMPLETED';
+      if (job.status === legacyMap[k]) return 'RUNNING';
+      return 'PENDING';
+    };
+    const running = stepOrder.find((k) => getStatus(k) === 'RUNNING');
+    if (running) return running;
+    const failed = stepOrder.find((k) => getStatus(k) === 'FAILED');
+    return failed ?? null;
+  }, [job, stepOrder]);
+
+  // Sempre que a etapa ativa avanca, recolhe imediatamente a etapa concluida anterior
+  React.useEffect(() => {
+    if (currentAutoOpenStep && currentAutoOpenStep !== lastAutoStepRef.current) {
+      lastAutoStepRef.current = currentAutoOpenStep;
+      setExpandedStepsOverride({});
+    }
+  }, [currentAutoOpenStep]);
 
   const isMultipleChoiceBoard =
     boardHint === 'FGV' || boardHint === 'FCC' || boardHint === 'VUNESP';
@@ -257,11 +292,11 @@ export function AutoProcessingFlow() {
           steps: {
             EXTRACT_EXAM: {
               status: 'RUNNING',
-              current_detail: 'Enviando arquivo para análise...',
-              substeps: [{ label: 'Enviando arquivo para análise...', status: 'RUNNING' }],
+              current_detail: 'Enviando arquivo...',
+              substeps: [{ label: 'Enviando arquivo...', status: 'RUNNING' }],
             },
           },
-          message: 'Enviando arquivo para análise...',
+          message: 'Enviando arquivo...',
         },
       });
       setStage('progress');
@@ -843,7 +878,7 @@ export function AutoProcessingFlow() {
                 const isDone = status === 'COMPLETED';
                 const isFailed = status === 'FAILED';
 
-                const defaultOpen = isRunning || isFailed;
+                const defaultOpen = currentAutoOpenStep === item.stepKey;
                 const isOpen =
                   expandedStepsOverride[item.stepKey] !== undefined
                     ? Boolean(expandedStepsOverride[item.stepKey])
@@ -859,7 +894,7 @@ export function AutoProcessingFlow() {
                               stepData?.current_detail ||
                               job.progressJson?.message ||
                               (item.stepKey === 'EXTRACT_EXAM'
-                                ? 'Enviando arquivo para análise...'
+                                ? 'Enviando arquivo...'
                                 : `${item.title}...`),
                             status: 'RUNNING' as const,
                           },

@@ -88,3 +88,47 @@ def test_cesgranrio_no_dot_question_start_and_tabular_50_key() -> None:
     assert key_res.answers[47] == {"status": "VOID", "value": None}
     assert key_res.void_numbers == [47]
     assert key_res.missing_numbers == []
+
+
+def test_metadata_extractor_cleans_trailing_caderno_de() -> None:
+    cover = (
+        "FUNDAÇÃO CESGRANRIO\n"
+        "IBGE\n"
+        "PROVA BRANCA - CADERNO DE QUESTÕES\n"
+        "CARGO: RECENSEADOR\n"
+        "2010\n"
+    )
+    meta = extract_exam_metadata(cover)
+    assert meta["caderno"] == "Prova Branca"
+
+
+def test_extract_omr_mc_triggers_ocr_space_fallback(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    import app as worker_app
+
+    called = {"ocr": False}
+
+    def fake_ocr_image(image_bytes, file_name="sheet.jpg", mime_type="image/jpeg", **_kwargs):
+        called["ocr"] = True
+        return {
+            "ocr_applied": True,
+            "ocr_provider": "ocr_space",
+            "pages_processed": 1,
+            "requests_used": 1,
+            "parsed_text": "1 B\n2 D\n3 C",
+            "duration_ms": 120,
+        }
+
+    monkeypatch.setattr(worker_app, "ocr_image_with_ocr_space", fake_ocr_image)
+    client = TestClient(worker_app.app)
+    resp = client.post(
+        "/extract/omr?board_hint=CESGRANRIO&evaluation_mode=SINGLE_CHOICE&allow_ocr=true",
+        files={"file": ("folha.jpg", b"\xff\xd8\xff\xe0fakejpeg", "image/jpeg")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert called["ocr"] is True
+    assert body["ocr_applied"] is True
+    assert body["ocr_provider"] == "ocr_space"
+    assert body["ocr_requests_used"] == 1
+    assert "1 B" in body["ocr_text"]

@@ -428,7 +428,8 @@ describe('AI Gap Recovery + Stepper em Cascata (Vitest + PGlite)', () => {
     expect(done.status).toBe('READY_FOR_REVIEW');
     expect(midKeySubstepsCount).toBeGreaterThanOrEqual(2);
     const examSubs = done.progressJson?.steps?.EXTRACT_EXAM?.substeps ?? [];
-    expect(examSubs.some((s) => s.label.includes('1 de 2'))).toBe(true);
+    // Atualiza a linha de OCR in-place para nao duplicar paginas no menu em cascata
+    expect(examSubs.filter((s) => s.label.startsWith('Aplicando leitura OCR'))).toHaveLength(1);
     expect(examSubs.some((s) => s.label.includes('2 de 2'))).toBe(true);
     const keySubs = done.progressJson?.steps?.EXTRACT_KEY?.substeps ?? [];
     expect(keySubs.some((s) => s.label.includes('Aplicando OCR no gabarito'))).toBe(true);
