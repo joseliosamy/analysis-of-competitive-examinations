@@ -11,6 +11,8 @@ export const DEFAULT_LIMITS_CONFIG = {
   r2MonthlyClassALimit: 1_000_000,
   r2MonthlyClassBLimit: 10_000_000,
   renderMonthlyHoursLimit: 750,
+  visionMonthlyPagesLimit: 1000,
+  visionCircuitBreakerPct: 90,
 } as const;
 
 export const updateLimitsConfigSchema = z.object({
@@ -23,6 +25,8 @@ export const updateLimitsConfigSchema = z.object({
   r2MonthlyClassALimit: z.coerce.number().int().min(1_000).max(1_000_000_000).optional(),
   r2MonthlyClassBLimit: z.coerce.number().int().min(1_000).max(10_000_000_000).optional(),
   renderMonthlyHoursLimit: z.coerce.number().int().min(1).max(10_000).optional(),
+  visionMonthlyPagesLimit: z.coerce.number().int().min(1).max(1_000_000).optional(),
+  visionCircuitBreakerPct: z.coerce.number().int().min(10).max(100).optional(),
 });
 
 export type UpdateLimitsConfigInput = z.infer<typeof updateLimitsConfigSchema>;
@@ -37,6 +41,8 @@ export interface IntegrationLimitsConfigDto {
   r2MonthlyClassALimit: number;
   r2MonthlyClassBLimit: number;
   renderMonthlyHoursLimit: number;
+  visionMonthlyPagesLimit: number;
+  visionCircuitBreakerPct: number;
   updatedAt: string | null;
 }
 
@@ -63,6 +69,15 @@ export interface GeminiQuotaCheckResult {
   tokensPct: number;
   circuitBreakerPct: number;
   circuitBreakerEnabled: boolean;
+}
+
+export interface VisionQuotaCheckResult {
+  allowed: boolean;
+  reason: string | null;
+  pagesThisMonth: number;
+  monthlyLimit: number;
+  pagesPct: number;
+  circuitBreakerPct: number;
 }
 
 export interface UsageDailyPoint {
@@ -123,11 +138,22 @@ export interface UsageDashboardSummaryDto {
     jobsProcessedInPeriod: number;
     eventsRecordedInPeriod: number;
   };
+  vision: {
+    pagesThisMonth: number;
+    pagesInPeriod: number;
+    monthlyLimit: number;
+    pagesPct: number;
+    circuitBreakerPct: number;
+    blockedByLimitCount: number;
+  };
   dailySeries: UsageDailyPoint[];
 }
 
 export const CIRCUIT_BREAKER_MESSAGE =
   'Classificação pausada pela trava de segurança do plano gratuito.';
+
+export const VISION_CIRCUIT_BREAKER_MESSAGE =
+  'OCR em nuvem (Google Cloud Vision) pausado pela trava de segurança da cota mensal gratuita.';
 
 /**
  * Estima horas ativas do Render (free tier com spin-down de 15 min)

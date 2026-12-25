@@ -17,12 +17,16 @@ from extractors.cebraspe_key import extract_cebraspe_answer_key
 from extractors.omr_cebraspe import extract_cebraspe_omr
 from extractors.registry import select_extractor
 from models import CanonicalExamImportV2, OmrItemOutput
-from ocr_preprocessor import convert_to_searchable_pdf, needs_ocr
+from vision_ocr import needs_ocr, ocr_pdf_with_google_vision
 
 MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "GENERIC_MC", "SINGLE_CHOICE"}
 OCR_REVIEW_WARNING = (
     "Este documento não possuía camada de texto selecionável legível e foi processado via "
-    "OCR local (Tesseract em português). Recomenda-se revisão rápida de textos e números."
+    "Google Cloud Vision (OCR). Recomenda-se revisão rápida de textos e números."
+)
+OCR_BLOCKED_DETAIL = (
+    "Limite mensal de OCR em nuvem (Google Cloud Vision) atingido pela trava de segurança. "
+    "Envie um PDF com texto selecionável ou use a aba 'Importar JSON manualmente'."
 )
 _TASK_TTL_SECONDS = 3600
 _TASKS: dict[str, dict[str, Any]] = {}
@@ -100,6 +104,7 @@ def _run_exam_extraction(
     expected_questions: int,
     board_hint: str,
     on_ocr_progress: Callable[[int, int], None] | None = None,
+    allow_ocr: bool = True,
 ) -> dict[str, Any]:
     tmp_path = _write_temp_file(raw, suffix=".pdf")
     ocr_path: Path | None = None
@@ -108,9 +113,11 @@ def _run_exam_extraction(
     try:
         effective_path = tmp_path
         if needs_ocr(tmp_path):
+            if not allow_ocr:
+                raise HTTPException(status_code=429, detail=OCR_BLOCKED_DETAIL)
             ocr_applied = True
             ocr_path = _write_temp_file(b"", suffix="-ocr.pdf")
-            ocr_stats = convert_to_searchable_pdf(
+            ocr_stats = ocr_pdf_with_google_vision(
                 tmp_path,
                 ocr_path,
                 on_progress=on_ocr_progress,
@@ -140,7 +147,7 @@ def _run_exam_extraction(
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    "Não foi possível extrair questões legíveis deste PDF mesmo após OCR local. "
+                    "Não foi possível extrair questões legíveis deste PDF mesmo após OCR (Google Cloud Vision). "
                     "Verifique a qualidade da digitalização ou use a aba 'Importar JSON manualmente'."
                 ),
             )
@@ -169,6 +176,8 @@ def _run_exam_extraction(
             "board": result.board,
             "evaluation_mode": result.evaluation_mode,
             "ocr_applied": ocr_applied,
+            "ocr_provider": "google_vision" if ocr_applied else None,
+            "ocr_pages_used": int(ocr_stats["pages_processed"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
             "questions": questions,
             "materials": materials,
@@ -190,6 +199,7 @@ def _run_key_extraction(
     normalized_version: str,
     board_hint: str,
     on_ocr_progress: Callable[[int, int], None] | None = None,
+    allow_ocr: bool = True,
 ) -> dict[str, Any]:
     tmp_path = _write_temp_file(raw, suffix=".pdf")
     ocr_path: Path | None = None
@@ -198,9 +208,11 @@ def _run_key_extraction(
     try:
         effective_path = tmp_path
         if needs_ocr(tmp_path):
+            if not allow_ocr:
+                raise HTTPException(status_code=429, detail=OCR_BLOCKED_DETAIL)
             ocr_applied = True
             ocr_path = _write_temp_file(b"", suffix="-ocr.pdf")
-            ocr_stats = convert_to_searchable_pdf(
+            ocr_stats = ocr_pdf_with_google_vision(
                 tmp_path,
                 ocr_path,
                 on_progress=on_ocr_progress,
@@ -240,6 +252,8 @@ def _run_key_extraction(
             "evaluation_mode": result.evaluation_mode,
             "version_type": normalized_version,
             "ocr_applied": ocr_applied,
+            "ocr_provider": "google_vision" if ocr_applied else None,
+            "ocr_pages_used": int(ocr_stats["pages_processed"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
             "items": items,
             "void_numbers": result.void_numbers,
@@ -275,7 +289,7 @@ def get_task_status(task_id: str) -> dict[str, Any]:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "service": "concurso-analytics-extractor", "version": "1.1.0"}
+    return {"ok": True, "service": "concurso-analytics-extractor", "version": "1.2.0"}
 
 
 @app.post("/extract/exam", dependencies=[Depends(verify_worker_secret)])
@@ -284,6 +298,7 @@ async def extract_exam(
     expected_questions: int = 120,
     board_hint: str = "AUTO",
     async_mode: bool = Query(default=False, alias="async"),
+    allow_ocr: bool = Query(default=True),
 ) -> Any:
     raw = await file.read()
     if not raw:
@@ -306,7 +321,9 @@ async def extract_exam(
                         message=f"Aplicando OCR (página {page} de {total})...",
                     )
 
-                res = _run_exam_extraction(raw, expected_questions, board_hint, _on_progress)
+                res = _run_exam_extraction(
+                    raw, expected_questions, board_hint, _on_progress, allow_ocr=allow_ocr
+                )
                 _update_task(
                     task_id,
                     status="COMPLETED",
@@ -332,7 +349,7 @@ async def extract_exam(
         )
 
     try:
-        return _run_exam_extraction(raw, expected_questions, board_hint)
+        return _run_exam_extraction(raw, expected_questions, board_hint, allow_ocr=allow_ocr)
     except HTTPException:
         raise
     except Exception as exc:
@@ -346,6 +363,7 @@ async def extract_key(
     version_type: str = "FINAL",
     board_hint: str = "AUTO",
     async_mode: bool = Query(default=False, alias="async"),
+    allow_ocr: bool = Query(default=True),
 ) -> Any:
     raw = await file.read()
     if not raw:
@@ -371,7 +389,12 @@ async def extract_key(
                     )
 
                 res = _run_key_extraction(
-                    raw, expected_questions, normalized_version, board_hint, _on_progress
+                    raw,
+                    expected_questions,
+                    normalized_version,
+                    board_hint,
+                    _on_progress,
+                    allow_ocr=allow_ocr,
                 )
                 _update_task(
                     task_id,
@@ -398,7 +421,9 @@ async def extract_key(
         )
 
     try:
-        return _run_key_extraction(raw, expected_questions, normalized_version, board_hint)
+        return _run_key_extraction(
+            raw, expected_questions, normalized_version, board_hint, allow_ocr=allow_ocr
+        )
     except HTTPException:
         raise
     except Exception as exc:

@@ -13,7 +13,13 @@ import {
 } from 'drizzle-orm/pg-core';
 import { users } from './auth';
 
-export const USAGE_PROVIDERS = ['GEMINI', 'R2', 'RENDER', 'VERCEL'] as const;
+export const USAGE_PROVIDERS = [
+  'GEMINI',
+  'GOOGLE_VISION',
+  'R2',
+  'RENDER',
+  'VERCEL',
+] as const;
 export type UsageProvider = (typeof USAGE_PROVIDERS)[number];
 
 export const USAGE_STATUSES = [
@@ -42,7 +48,7 @@ export const integrationUsageEvents = pgTable(
   (table) => [
     check(
       'integration_usage_events_provider_check',
-      sql`${table.provider} IN ('GEMINI', 'R2', 'RENDER', 'VERCEL')`,
+      sql`${table.provider} IN ('GEMINI', 'GOOGLE_VISION', 'R2', 'RENDER', 'VERCEL')`,
     ),
     check(
       'integration_usage_events_status_check',
@@ -64,6 +70,8 @@ export const integrationLimitsConfig = pgTable('integration_limits_config', {
   r2MonthlyClassALimit: integer('r2_monthly_class_a_limit').notNull().default(1000000),
   r2MonthlyClassBLimit: integer('r2_monthly_class_b_limit').notNull().default(10000000),
   renderMonthlyHoursLimit: integer('render_monthly_hours_limit').notNull().default(750),
+  visionMonthlyPagesLimit: integer('vision_monthly_pages_limit').notNull().default(1000),
+  visionCircuitBreakerPct: integer('vision_circuit_breaker_pct').notNull().default(90),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
 });

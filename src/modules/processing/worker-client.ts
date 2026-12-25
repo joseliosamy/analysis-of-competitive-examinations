@@ -15,6 +15,8 @@ export interface WorkerExamResponse {
   board?: string;
   evaluation_mode?: 'TRUE_FALSE' | 'SINGLE_CHOICE' | string;
   ocr_applied?: boolean;
+  ocr_provider?: string | null;
+  ocr_pages_used?: number;
   questions: Array<{
     n: number;
     t?: string;
@@ -41,6 +43,8 @@ export interface WorkerKeyResponse {
   board?: string;
   evaluation_mode?: 'TRUE_FALSE' | 'SINGLE_CHOICE' | string;
   ocr_applied?: boolean;
+  ocr_provider?: string | null;
+  ocr_pages_used?: number;
   version_type: 'PROVISIONAL' | 'FINAL';
   items: Array<{ n: number; status: string; value: string | null }>;
   void_numbers: number[];
@@ -73,6 +77,7 @@ export interface ExtractorWorkerClient {
     options?: {
       boardHint?: BoardHint;
       asyncMode?: boolean;
+      allowOcr?: boolean;
       onProgress?: (progress: WorkerOcrProgress) => void | Promise<void>;
     },
   ): Promise<WorkerExamResponse>;
@@ -83,6 +88,7 @@ export interface ExtractorWorkerClient {
       boardHint?: BoardHint;
       versionType?: 'FINAL' | 'PROVISIONAL';
       asyncMode?: boolean;
+      allowOcr?: boolean;
       onProgress?: (progress: WorkerOcrProgress) => void | Promise<void>;
     },
   ): Promise<WorkerKeyResponse>;
@@ -192,6 +198,9 @@ export function createExtractorWorkerClient(
       if (options?.asyncMode) {
         params.set('async', 'true');
       }
+      if (options?.allowOcr === false) {
+        params.set('allow_ocr', 'false');
+      }
       const qs = params.toString();
       return postMultipart<WorkerExamResponse>(
         qs ? `/extract/exam?${qs}` : '/extract/exam',
@@ -211,6 +220,9 @@ export function createExtractorWorkerClient(
       }
       if (options?.asyncMode) {
         params.set('async', 'true');
+      }
+      if (options?.allowOcr === false) {
+        params.set('allow_ocr', 'false');
       }
       const qs = params.toString();
       return postMultipart<WorkerKeyResponse>(

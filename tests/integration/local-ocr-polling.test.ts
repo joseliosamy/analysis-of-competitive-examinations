@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MockTaxonomyClassifier } from '@/modules/processing/classifier/mock-classifier';
 import { ProcessingJobService } from '@/modules/processing/service';
@@ -6,8 +7,9 @@ import {
   type ExtractorWorkerClient,
   type WorkerOcrProgress,
 } from '@/modules/processing/worker-client';
+import { UsageTelemetryService } from '@/modules/usage/service';
 import { createIsolatedTestDatabase } from '@/server/db';
-import { users } from '@/server/db/schema';
+import { integrationUsageEvents, users } from '@/server/db/schema';
 import { seedCanonicalTaxonomy } from '@/server/db/seeds/canonical-taxonomy';
 import type { StorageProvider } from '@/server/storage/types';
 
@@ -34,7 +36,7 @@ function createMemoryStorage() {
   return storage;
 }
 
-describe('Local OCR Pipeline — Worker 202 Polling & Progress (Vitest)', () => {
+describe('Google Cloud Vision OCR — Polling, Telemetria e Circuit Breaker (Vitest + PGlite)', () => {
   let dbCtx: Awaited<ReturnType<typeof createIsolatedTestDatabase>>;
   const userId = '00000000-0000-4000-8000-000000000092';
 
@@ -54,33 +56,25 @@ describe('Local OCR Pipeline — Worker 202 Polling & Progress (Vitest)', () => 
     await dbCtx.close();
   });
 
-  it('faz polling em GET /tasks/{task_id} quando worker responde 202 Accepted com RUNNING_OCR', async () => {
+  it('faz polling em GET /tasks/{task_id} com 202 Accepted e envia allow_ocr=false quando solicitado', async () => {
     const taskId = 'task-ocr-123';
+    const seenUrls: string[] = [];
     const sequence = [
       {
         ok: true,
         task_id: taskId,
         status: 'RUNNING_OCR',
-        page: 1,
-        total_pages: 3,
+        page: 5,
+        total_pages: 10,
         ocr_applied: true,
-        message: 'Aplicando OCR (página 1 de 3)...',
-      },
-      {
-        ok: true,
-        task_id: taskId,
-        status: 'RUNNING_OCR',
-        page: 2,
-        total_pages: 3,
-        ocr_applied: true,
-        message: 'Aplicando OCR (página 2 de 3)...',
+        message: 'Aplicando OCR (página 5 de 10)...',
       },
       {
         ok: true,
         task_id: taskId,
         status: 'COMPLETED',
-        page: 3,
-        total_pages: 3,
+        page: 10,
+        total_pages: 10,
         ocr_applied: true,
         message: 'Extração concluída.',
         result: {
@@ -88,12 +82,14 @@ describe('Local OCR Pipeline — Worker 202 Polling & Progress (Vitest)', () => 
           board: 'CEBRASPE',
           evaluation_mode: 'TRUE_FALSE',
           ocr_applied: true,
-          questions: [{ n: 1, t: 'TRUE_FALSE', s: 'Item extraído via OCR.', p: [1], m: [] }],
+          ocr_provider: 'google_vision',
+          ocr_pages_used: 10,
+          questions: [{ n: 1, t: 'TRUE_FALSE', s: 'Item extraído via Vision OCR.', p: [1], m: [] }],
           materials: [],
           missing_numbers: [],
           duplicated_numbers: [],
           review_required: [1],
-          warnings: ['OCR local aplicado; revise os textos.'],
+          warnings: ['OCR via Google Cloud Vision aplicado.'],
         },
       },
     ];
@@ -101,7 +97,8 @@ describe('Local OCR Pipeline — Worker 202 Polling & Progress (Vitest)', () => 
     let pollIdx = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes('/extract/exam?async=true')) {
+      seenUrls.push(url);
+      if (url.includes('/extract/exam')) {
         return new Response(JSON.stringify({ ok: true, task_id: taskId, status: 'QUEUED' }), {
           status: 202,
           headers: { 'Content-Type': 'application/json' },
@@ -128,59 +125,116 @@ describe('Local OCR Pipeline — Worker 202 Polling & Progress (Vitest)', () => 
       const seen: WorkerOcrProgress[] = [];
       const result = await client.extractExam(Buffer.from('%PDF-1.4 scan'), 'scan.pdf', {
         asyncMode: true,
+        allowOcr: false,
         onProgress: (p) => {
           seen.push(p);
         },
       });
 
+      expect(seenUrls[0]).toContain('allow_ocr=false');
       expect(result.ocr_applied).toBe(true);
-      expect(result.questions).toHaveLength(1);
-      expect(seen).toHaveLength(2);
-      expect(seen[0]).toMatchObject({ status: 'RUNNING_OCR', page: 1, totalPages: 3 });
-      expect(seen[1]).toMatchObject({ status: 'RUNNING_OCR', page: 2, totalPages: 3 });
+      expect(result.ocr_pages_used).toBe(10);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ status: 'RUNNING_OCR', page: 5, totalPages: 10 });
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('atualiza progressJson e mantém aviso de OCR no ProcessingJobService', async () => {
+  it('registra ocr_pages_used na telemetria (GOOGLE_VISION / OCR_PAGES) e reflete no dashboard', async () => {
     const storage = createMemoryStorage();
-    const seenMessages: Array<string | null | undefined> = [];
-
     const mockWorker: ExtractorWorkerClient = {
       extractExam: vi.fn(async (_bytes, _name, options) => {
-        if (options?.onProgress) {
-          await options.onProgress({
-            status: 'RUNNING_OCR',
-            page: 2,
-            totalPages: 5,
-            message: 'Aplicando OCR (página 2 de 5)...',
-          });
-          const snap = await svc.getJobForUser(userId, created.job.id);
-          seenMessages.push(snap?.progressJson?.message);
-        }
+        expect(options?.allowOcr).toBe(true);
         return {
           ok: true,
           board: 'CEBRASPE',
           evaluation_mode: 'TRUE_FALSE',
           ocr_applied: true,
+          ocr_provider: 'google_vision',
+          ocr_pages_used: 12,
           questions: [
-            {
-              n: 1,
-              t: 'TRUE_FALSE',
-              s: 'Questão lida via OCR local.',
-              p: [1],
-              m: [],
-            },
+            { n: 1, t: 'TRUE_FALSE', s: 'Questão lida via Google Cloud Vision.', p: [1], m: [] },
           ],
           materials: [],
           missing_numbers: [],
           duplicated_numbers: [],
           review_required: [1],
-          warnings: [
-            'Este documento não possuía camada de texto selecionável legível e foi processado via OCR local.',
-          ],
+          warnings: ['OCR via Google Cloud Vision aplicado.'],
         };
+      }),
+      extractKey: vi.fn(async (_bytes, _name, options) => {
+        expect(options?.allowOcr).toBe(true);
+        return {
+          ok: true,
+          version_type: 'FINAL' as const,
+          ocr_applied: true,
+          ocr_provider: 'google_vision',
+          ocr_pages_used: 2,
+          items: [{ n: 1, status: 'FINAL', value: 'TRUE' }],
+          void_numbers: [],
+          warnings: [],
+        };
+      }),
+      extractOmr: vi.fn(),
+    };
+
+    const svc = new ProcessingJobService(dbCtx.db, {
+      storage,
+      worker: mockWorker,
+      classifier: new MockTaxonomyClassifier(),
+    });
+
+    const created = await svc.createJob(userId, {
+      answerInputMode: 'MANUAL',
+      examFile: { fileName: 'prova_escaneada.pdf', mimeType: 'application/pdf', sizeBytes: 256 },
+      answerKeyFile: { fileName: 'gab_escaneado.pdf', mimeType: 'application/pdf', sizeBytes: 128 },
+      answerKeyVersionType: 'FINAL',
+    });
+
+    await storage.putObject({
+      key: created.job.storageKeysJson.examPdfKey!,
+      body: Buffer.from('%PDF-1.4 scanned-exam-vision'),
+      contentType: 'application/pdf',
+    });
+    await storage.putObject({
+      key: created.job.storageKeysJson.answerKeyPdfKey!,
+      body: Buffer.from('%PDF-1.4 scanned-key-vision'),
+      contentType: 'application/pdf',
+    });
+
+    const done = await svc.startJob(userId, created.job.id);
+    expect(done.status).toBe('READY_FOR_REVIEW');
+
+    const usageSvc = new UsageTelemetryService(dbCtx.db);
+    const summary = await usageSvc.getDashboardSummary(30);
+    expect(summary.vision.pagesThisMonth).toBe(14);
+    expect(summary.vision.monthlyLimit).toBe(1000);
+    expect(summary.vision.pagesPct).toBeCloseTo(1.4, 1);
+  });
+
+  it('envia allowOcr=false quando o circuit breaker mensal do Vision (90%) é atingido', async () => {
+    const usageSvc = new UsageTelemetryService(dbCtx.db);
+    // Soma +900 páginas no mês atual (total >= 914 >= 90% de 1000)
+    await usageSvc.recordEvent({
+      provider: 'GOOGLE_VISION',
+      operation: 'OCR_PAGES',
+      status: 'SUCCESS',
+      requestsCount: 900,
+    });
+
+    const quota = await usageSvc.checkVisionQuota();
+    expect(quota.allowed).toBe(false);
+    expect(quota.pagesThisMonth).toBeGreaterThanOrEqual(900);
+
+    const storage = createMemoryStorage();
+    let receivedAllowOcr: boolean | undefined;
+    const mockWorker: ExtractorWorkerClient = {
+      extractExam: vi.fn(async (_bytes, _name, options) => {
+        receivedAllowOcr = options?.allowOcr;
+        throw new Error(
+          'Worker Python respondeu 429 em /extract/exam: Limite mensal de OCR em nuvem atingido pela trava de segurança.',
+        );
       }),
       extractKey: vi.fn(),
       extractOmr: vi.fn(),
@@ -194,22 +248,22 @@ describe('Local OCR Pipeline — Worker 202 Polling & Progress (Vitest)', () => 
 
     const created = await svc.createJob(userId, {
       answerInputMode: 'MANUAL',
-      examFile: {
-        fileName: 'prova_escaneada.pdf',
-        mimeType: 'application/pdf',
-        sizeBytes: 256,
-      },
+      examFile: { fileName: 'prova_bloqueada.pdf', mimeType: 'application/pdf', sizeBytes: 256 },
     });
 
     await storage.putObject({
       key: created.job.storageKeysJson.examPdfKey!,
-      body: Buffer.from('%PDF-1.4 scanned'),
+      body: Buffer.from('%PDF-1.4 blocked-by-vision-cb'),
       contentType: 'application/pdf',
     });
 
-    const done = await svc.startJob(userId, created.job.id);
-    expect(done.status).toBe('READY_FOR_REVIEW');
-    expect(seenMessages).toContain('Aplicando OCR (página 2 de 5)...');
-    expect(done.warningsJson.some((w) => w.includes('OCR local'))).toBe(true);
+    await expect(svc.startJob(userId, created.job.id)).rejects.toThrow('trava de segurança');
+    expect(receivedAllowOcr).toBe(false);
+
+    const blockedRows = await dbCtx.db
+      .select()
+      .from(integrationUsageEvents)
+      .where(eq(integrationUsageEvents.status, 'BLOCKED_BY_LIMIT'));
+    expect(blockedRows.some((r) => r.provider === 'GOOGLE_VISION')).toBe(true);
   });
 });
