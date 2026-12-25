@@ -167,6 +167,9 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
     selectedAnswer: string;
   } | null>(null);
 
+  const fetchAbortRef = React.useRef<AbortController | null>(null);
+  const searchMountedRef = React.useRef(false);
+
   const fetchQuestions = React.useCallback(
     async (
       overrides?: Partial<{
@@ -194,6 +197,10 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
       const nextType = overrides?.questionType ?? questionType;
       const nextPage = overrides?.page ?? 1;
 
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
       setIsLoading(true);
       setErrorMessage(null);
 
@@ -211,7 +218,10 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
       params.set('pageSize', String(data.pageSize));
 
       try {
-        const res = await fetch(`/api/question-bank?${params.toString()}`, { cache: 'no-store' });
+        const res = await fetch(`/api/question-bank?${params.toString()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
         const payload = (await res.json()) as {
           ok: boolean;
           data?: QuestionBankListResultDto;
@@ -223,14 +233,19 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
         }
         setData(payload.data);
         setCurrentIdx(
-          targetIdx < 0 ? Math.max(0, payload.data.items.length - 1) : Math.min(targetIdx, Math.max(0, payload.data.items.length - 1)),
+          targetIdx < 0
+            ? Math.max(0, payload.data.items.length - 1)
+            : Math.min(targetIdx, Math.max(0, payload.data.items.length - 1)),
         );
         setStagedOption(null);
         setShowInstructions(false);
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         setErrorMessage('Erro de conexão ao consultar o Banco de Questões.');
       } finally {
-        setIsLoading(false);
+        if (fetchAbortRef.current === controller) {
+          setIsLoading(false);
+        }
       }
     },
     [
@@ -246,6 +261,19 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
       data.pageSize,
     ],
   );
+
+  // Debounce de 450ms na busca textual para evitar rajadas de requests ao digitar
+  React.useEffect(() => {
+    if (!searchMountedRef.current) {
+      searchMountedRef.current = true;
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      void fetchQuestions({ q: searchText, page: 1 });
+    }, 450);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchText]);
 
   const hasActiveFilters = Boolean(
     searchText.trim() ||
@@ -323,6 +351,57 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
 
       setIsSaving(true);
       setErrorMessage(null);
+
+      // Atualizacao otimista imediata (< 16ms) com rollback seguro em caso de erro
+      const optimisticOutcome: PracticeOutcome = currentQuestion.isVoid
+        ? 'VOID'
+        : answerState === 'BLANK'
+          ? 'BLANK'
+          : currentQuestion.officialAnswer &&
+              selected &&
+              currentQuestion.officialAnswer.trim().toUpperCase() === selected.trim().toUpperCase()
+            ? 'CORRECT'
+            : 'INCORRECT';
+
+      const prevRevealed = sessionRevealed[currentQuestion.questionKey];
+      const optimisticResult: SubmitPracticeAnswerResultDto = {
+        questionKey: currentQuestion.questionKey,
+        outcome: optimisticOutcome,
+        officialAnswer: currentQuestion.officialAnswer,
+        isVoid: currentQuestion.isVoid,
+        userPractice: {
+          attemptsCount: (currentQuestion.userPractice?.attemptsCount ?? 0) + 1,
+          correctCount:
+            (currentQuestion.userPractice?.correctCount ?? 0) +
+            (optimisticOutcome === 'CORRECT' ? 1 : 0),
+          incorrectCount:
+            (currentQuestion.userPractice?.incorrectCount ?? 0) +
+            (optimisticOutcome === 'INCORRECT' ? 1 : 0),
+          lastAnswerState: answerState,
+          lastSelectedAnswer: selected,
+          lastOutcome: optimisticOutcome,
+          lastAnsweredAt: new Date().toISOString(),
+        },
+        userStats: data.userStats,
+      };
+      setSessionRevealed((prev) => ({
+        ...prev,
+        [currentQuestion.questionKey]: optimisticResult,
+      }));
+      setStagedOption(null);
+
+      const rollbackOptimistic = () => {
+        setSessionRevealed((prev) => {
+          const next = { ...prev };
+          if (prevRevealed) {
+            next[currentQuestion.questionKey] = prevRevealed;
+          } else {
+            delete next[currentQuestion.questionKey];
+          }
+          return next;
+        });
+      };
+
       try {
         const res = await fetch('/api/question-bank/answer', {
           method: 'POST',
@@ -339,12 +418,12 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
           error?: { message: string };
         };
         if (!res.ok || !payload.ok || !payload.data) {
+          rollbackOptimistic();
           setErrorMessage(payload.error?.message ?? 'Não foi possível registrar sua resposta.');
           return;
         }
         const saved = payload.data;
         setSessionRevealed((prev) => ({ ...prev, [saved.questionKey]: saved }));
-        setStagedOption(null);
         setData((prev) => ({
           ...prev,
           userStats: saved.userStats,
@@ -355,12 +434,13 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
           ),
         }));
       } catch {
+        rollbackOptimistic();
         setErrorMessage('Erro de comunicação ao salvar sua resposta.');
       } finally {
         setIsSaving(false);
       }
     },
-    [currentQuestion, isSaving, stagedOption],
+    [currentQuestion, data.userStats, isSaving, sessionRevealed, stagedOption],
   );
 
   // Atalhos de teclado seguros no modo resolucao

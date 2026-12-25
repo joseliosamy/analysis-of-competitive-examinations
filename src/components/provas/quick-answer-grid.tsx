@@ -12,13 +12,11 @@ export interface QuickGridQuestion {
   value: unknown;
 }
 
+type AnswerValue = 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null;
+
 interface QuickAnswerGridProps {
   questions: QuickGridQuestion[];
-  onChangeAnswer: (
-    n: number,
-    status: 'ANSWERED' | 'BLANK',
-    value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
-  ) => void;
+  onChangeAnswer: (n: number, status: 'ANSWERED' | 'BLANK', value: AnswerValue) => void;
   onMarkRemainingBlank: () => void;
 }
 
@@ -27,24 +25,162 @@ function isFilled(q: QuickGridQuestion): boolean {
   return s === 'ANSWERED' || s === 'BLANK';
 }
 
-function isSingleChoice(q: QuickGridQuestion): boolean {
-  return q.questionType?.toUpperCase() === 'SINGLE_CHOICE';
+function isSingleChoiceType(questionType?: string): boolean {
+  return questionType?.toUpperCase() === 'SINGLE_CHOICE';
 }
 
-function isTrueChoice(q: QuickGridQuestion): boolean {
-  const v = String(q.value ?? '').trim().toUpperCase();
-  return q.status.toUpperCase() === 'ANSWERED' && (v === 'TRUE' || v === 'C' || v === 'CERTO');
+function isTrueChoice(status: string, value: unknown): boolean {
+  const v = String(value ?? '').trim().toUpperCase();
+  return status.toUpperCase() === 'ANSWERED' && (v === 'TRUE' || v === 'C' || v === 'CERTO');
 }
 
-function isFalseChoice(q: QuickGridQuestion): boolean {
-  const v = String(q.value ?? '').trim().toUpperCase();
-  return q.status.toUpperCase() === 'ANSWERED' && (v === 'FALSE' || v === 'E' || v === 'ERRADO');
+function isFalseChoice(status: string, value: unknown): boolean {
+  const v = String(value ?? '').trim().toUpperCase();
+  return status.toUpperCase() === 'ANSWERED' && (v === 'FALSE' || v === 'E' || v === 'ERRADO');
 }
 
-function isLetterChoice(q: QuickGridQuestion, letter: string): boolean {
-  const v = String(q.value ?? '').trim().toUpperCase();
-  return q.status.toUpperCase() === 'ANSWERED' && v === letter;
+function isLetterChoice(status: string, value: unknown, letter: string): boolean {
+  const v = String(value ?? '').trim().toUpperCase();
+  return status.toUpperCase() === 'ANSWERED' && v === letter;
 }
+
+interface QuickGridRowProps {
+  n: number;
+  questionType?: string;
+  alternativesCount?: number;
+  status: string;
+  value: unknown;
+  isFocused: boolean;
+  onSelectAnswer: (n: number, status: 'ANSWERED' | 'BLANK', value: AnswerValue) => void;
+  onFocusRow: (n: number) => void;
+  onKeyDownRow: (e: React.KeyboardEvent<HTMLDivElement>, n: number, questionType?: string, alternativesCount?: number) => void;
+  registerRowRef: (n: number, el: HTMLDivElement | null) => void;
+}
+
+const LETTERS_4 = ['A', 'B', 'C', 'D'] as const;
+const LETTERS_5 = ['A', 'B', 'C', 'D', 'E'] as const;
+
+const QuickGridRow = React.memo(function QuickGridRow({
+  n,
+  questionType,
+  alternativesCount,
+  status,
+  value,
+  isFocused,
+  onSelectAnswer,
+  onFocusRow,
+  onKeyDownRow,
+  registerRowRef,
+}: QuickGridRowProps) {
+  const mc = isSingleChoiceType(questionType);
+  const isB = status.toUpperCase() === 'BLANK';
+  const letters = alternativesCount === 4 ? LETTERS_4 : LETTERS_5;
+  const isTrue = !mc && isTrueChoice(status, value);
+  const isFalse = !mc && isFalseChoice(status, value);
+
+  return (
+    <div
+      ref={(el) => registerRowRef(n, el)}
+      tabIndex={0}
+      role="group"
+      aria-label={`Questão ${n}`}
+      onFocus={() => onFocusRow(n)}
+      onKeyDown={(e) => onKeyDownRow(e, n, questionType, alternativesCount)}
+      className={`flex items-center justify-between gap-1 px-2.5 py-1.5 text-xs outline-none transition-colors ${
+        isFocused
+          ? 'bg-[var(--brand-primary)]/10 ring-1 ring-inset ring-[var(--brand-primary)]/40'
+          : 'hover:bg-[var(--bg-surface-subtle)]'
+      }`}
+    >
+      <span className="w-8 shrink-0 font-semibold text-[var(--text-primary)] tabular-nums">
+        #{String(n).padStart(3, '0')}
+      </span>
+
+      {mc ? (
+        <div className="flex flex-wrap items-center justify-end gap-1">
+          {letters.map((letter) => {
+            const selected = isLetterChoice(status, value, letter);
+            return (
+              <button
+                key={letter}
+                type="button"
+                aria-label={`Questão ${n}: ${letter}`}
+                aria-pressed={selected}
+                onClick={() => onSelectAnswer(n, 'ANSWERED', letter)}
+                className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
+                  selected
+                    ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
+                    : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                {letter}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            aria-label={`Questão ${n}: Em branco`}
+            aria-pressed={isB}
+            onClick={() => onSelectAnswer(n, 'BLANK', null)}
+            className={`inline-flex h-6 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
+              isB
+                ? 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] text-[var(--text-primary)]'
+                : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            {isB ? <CircleDashed className="mr-0.5 h-3 w-3" aria-hidden="true" /> : null}
+            Branco
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label={`Questão ${n}: Certo`}
+            aria-pressed={isTrue}
+            onClick={() => onSelectAnswer(n, 'ANSWERED', 'TRUE')}
+            className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
+              isTrue
+                ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] text-[var(--status-correct-fg)]'
+                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            {isTrue ? <CheckCircle2 className="mr-0.5 h-3 w-3" aria-hidden="true" /> : null}
+            C
+          </button>
+          <button
+            type="button"
+            aria-label={`Questão ${n}: Errado`}
+            aria-pressed={isFalse}
+            onClick={() => onSelectAnswer(n, 'ANSWERED', 'FALSE')}
+            className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
+              isFalse
+                ? 'border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] text-[var(--status-incorrect-fg)]'
+                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            {isFalse ? <XCircle className="mr-0.5 h-3 w-3" aria-hidden="true" /> : null}
+            E
+          </button>
+          <button
+            type="button"
+            aria-label={`Questão ${n}: Em branco`}
+            aria-pressed={isB}
+            onClick={() => onSelectAnswer(n, 'BLANK', null)}
+            className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
+              isB
+                ? 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] text-[var(--text-primary)]'
+                : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            {isB ? <CircleDashed className="mr-0.5 h-3 w-3" aria-hidden="true" /> : null}
+            B
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
 
 export function QuickAnswerGrid({
   questions,
@@ -55,94 +191,124 @@ export function QuickAnswerGrid({
   const [focusedNumber, setFocusedNumber] = React.useState<number>(questions[0]?.n ?? 1);
   const rowRefs = React.useRef<Map<number, HTMLDivElement>>(new Map());
 
-  const sorted = React.useMemo(
-    () => [...questions].sort((a, b) => a.n - b.n),
-    [questions],
-  );
+  const sorted = React.useMemo(() => [...questions].sort((a, b) => a.n - b.n), [questions]);
   const visible = React.useMemo(
     () => (onlyUnfilled ? sorted.filter((q) => !isFilled(q)) : sorted),
     [sorted, onlyUnfilled],
   );
-  const hasMultipleChoice = React.useMemo(() => sorted.some(isSingleChoice), [sorted]);
-
-  const unfilledCount = React.useMemo(
-    () => sorted.filter((q) => !isFilled(q)).length,
+  const hasMultipleChoice = React.useMemo(
+    () => sorted.some((q) => isSingleChoiceType(q.questionType)),
     [sorted],
   );
+  const unfilledCount = React.useMemo(() => sorted.filter((q) => !isFilled(q)).length, [sorted]);
 
-  function focusQuestion(n: number) {
+  const visibleRef = React.useRef(visible);
+  const sortedRef = React.useRef(sorted);
+  React.useEffect(() => {
+    visibleRef.current = visible;
+    sortedRef.current = sorted;
+  }, [visible, sorted]);
+
+  const registerRowRef = React.useCallback((n: number, el: HTMLDivElement | null) => {
+    if (el) rowRefs.current.set(n, el);
+    else rowRefs.current.delete(n);
+  }, []);
+
+  const focusQuestion = React.useCallback((n: number) => {
     setFocusedNumber(n);
     const el = rowRefs.current.get(n);
     if (el) {
       el.focus({ preventScroll: false });
     }
-  }
+  }, []);
 
-  function advanceFrom(currentN: number) {
-    const idx = visible.findIndex((q) => q.n === currentN);
-    const next = visible[idx + 1] ?? sorted.find((q) => q.n > currentN);
-    if (next) {
-      focusQuestion(next.n);
+  const advanceFrom = React.useCallback(
+    (currentN: number) => {
+      const vis = visibleRef.current;
+      const idx = vis.findIndex((q) => q.n === currentN);
+      const next = vis[idx + 1] ?? sortedRef.current.find((q) => q.n > currentN);
+      if (next) {
+        focusQuestion(next.n);
+      }
+    },
+    [focusQuestion],
+  );
+
+  const handleSelectAnswer = React.useCallback(
+    (n: number, status: 'ANSWERED' | 'BLANK', value: AnswerValue) => {
+      onChangeAnswer(n, status, value);
+      advanceFrom(n);
+    },
+    [onChangeAnswer, advanceFrom],
+  );
+
+  const handleKeyDownRow = React.useCallback(
+    (
+      e: React.KeyboardEvent<HTMLDivElement>,
+      n: number,
+      questionType?: string,
+      alternativesCount?: number,
+    ) => {
+      const key = e.key.toLowerCase();
+      if (isSingleChoiceType(questionType)) {
+        const upper = key.toUpperCase();
+        const allowed = alternativesCount === 4 ? ['A', 'B', 'C', 'D'] : ['A', 'B', 'C', 'D', 'E'];
+        if (allowed.includes(upper)) {
+          e.preventDefault();
+          onChangeAnswer(n, 'ANSWERED', upper as 'A' | 'B' | 'C' | 'D' | 'E');
+          advanceFrom(n);
+          return;
+        }
+        if (key === ' ' || key === '-') {
+          e.preventDefault();
+          onChangeAnswer(n, 'BLANK', null);
+          advanceFrom(n);
+          return;
+        }
+      } else {
+        if (key === 'c') {
+          e.preventDefault();
+          onChangeAnswer(n, 'ANSWERED', 'TRUE');
+          advanceFrom(n);
+          return;
+        }
+        if (key === 'e') {
+          e.preventDefault();
+          onChangeAnswer(n, 'ANSWERED', 'FALSE');
+          advanceFrom(n);
+          return;
+        }
+        if (key === ' ' || key === 'b' || key === '-') {
+          e.preventDefault();
+          onChangeAnswer(n, 'BLANK', null);
+          advanceFrom(n);
+          return;
+        }
+      }
+
+      const vis = visibleRef.current;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const idx = vis.findIndex((item) => item.n === n);
+        if (vis[idx + 1]) focusQuestion(vis[idx + 1]!.n);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const idx = vis.findIndex((item) => item.n === n);
+        if (vis[idx - 1]) focusQuestion(vis[idx - 1]!.n);
+      }
+    },
+    [onChangeAnswer, advanceFrom, focusQuestion],
+  );
+
+  const columns = React.useMemo(() => {
+    const columnCount = hasMultipleChoice ? 2 : 4;
+    const colSize = Math.max(1, Math.ceil(visible.length / columnCount));
+    const cols: QuickGridQuestion[][] = [];
+    for (let i = 0; i < visible.length; i += colSize) {
+      cols.push(visible.slice(i, i + colSize));
     }
-  }
-
-  function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>, q: QuickGridQuestion) {
-    const key = e.key.toLowerCase();
-    if (isSingleChoice(q)) {
-      const upper = key.toUpperCase();
-      const maxAlts = q.alternativesCount === 4 ? 4 : 5;
-      const allowed = maxAlts === 4 ? ['A', 'B', 'C', 'D'] : ['A', 'B', 'C', 'D', 'E'];
-      if (allowed.includes(upper)) {
-        e.preventDefault();
-        onChangeAnswer(q.n, 'ANSWERED', upper as 'A' | 'B' | 'C' | 'D' | 'E');
-        advanceFrom(q.n);
-        return;
-      }
-      if (key === ' ' || key === '-') {
-        e.preventDefault();
-        onChangeAnswer(q.n, 'BLANK', null);
-        advanceFrom(q.n);
-        return;
-      }
-    } else {
-      if (key === 'c') {
-        e.preventDefault();
-        onChangeAnswer(q.n, 'ANSWERED', 'TRUE');
-        advanceFrom(q.n);
-        return;
-      }
-      if (key === 'e') {
-        e.preventDefault();
-        onChangeAnswer(q.n, 'ANSWERED', 'FALSE');
-        advanceFrom(q.n);
-        return;
-      }
-      if (key === ' ' || key === 'b' || key === '-') {
-        e.preventDefault();
-        onChangeAnswer(q.n, 'BLANK', null);
-        advanceFrom(q.n);
-        return;
-      }
-    }
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      const idx = visible.findIndex((item) => item.n === q.n);
-      if (visible[idx + 1]) focusQuestion(visible[idx + 1]!.n);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      const idx = visible.findIndex((item) => item.n === q.n);
-      if (visible[idx - 1]) focusQuestion(visible[idx - 1]!.n);
-    }
-  }
-
-  // Divide em 4 colunas (ex.: 4x30 para 120 itens) no desktop para TF; 2-3 colunas confortaveis para MC
-  const columnCount = hasMultipleChoice ? 2 : 4;
-  const colSize = Math.max(1, Math.ceil(visible.length / columnCount));
-  const columns: QuickGridQuestion[][] = [];
-  for (let i = 0; i < visible.length; i += colSize) {
-    columns.push(visible.slice(i, i + colSize));
-  }
+    return cols;
+  }, [hasMultipleChoice, visible]);
 
   return (
     <div className="space-y-3">
@@ -204,145 +370,21 @@ export function QuickAnswerGrid({
               key={colIdx}
               className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
             >
-              {col.map((q) => {
-                const mc = isSingleChoice(q);
-                const isB = q.status.toUpperCase() === 'BLANK';
-                const isFocused = focusedNumber === q.n;
-                const letters =
-                  q.alternativesCount === 4
-                    ? (['A', 'B', 'C', 'D'] as const)
-                    : (['A', 'B', 'C', 'D', 'E'] as const);
-
-                return (
-                  <div
-                    key={q.n}
-                    ref={(el) => {
-                      if (el) rowRefs.current.set(q.n, el);
-                      else rowRefs.current.delete(q.n);
-                    }}
-                    tabIndex={0}
-                    role="group"
-                    aria-label={`Questão ${q.n}`}
-                    onFocus={() => setFocusedNumber(q.n)}
-                    onKeyDown={(e) => handleKeyDown(e, q)}
-                    className={`flex items-center justify-between gap-1 px-2.5 py-1.5 text-xs outline-none transition-colors ${
-                      isFocused
-                        ? 'bg-[var(--brand-primary)]/10 ring-1 ring-inset ring-[var(--brand-primary)]/40'
-                        : 'hover:bg-[var(--bg-surface-subtle)]'
-                    }`}
-                  >
-                    <span className="w-8 shrink-0 font-semibold text-[var(--text-primary)] tabular-nums">
-                      #{String(q.n).padStart(3, '0')}
-                    </span>
-
-                    {mc ? (
-                      <div className="flex flex-wrap items-center justify-end gap-1">
-                        {letters.map((letter) => {
-                          const selected = isLetterChoice(q, letter);
-                          return (
-                            <button
-                              key={letter}
-                              type="button"
-                              aria-label={`Questão ${q.n}: ${letter}`}
-                              aria-pressed={selected}
-                              onClick={() => {
-                                onChangeAnswer(q.n, 'ANSWERED', letter);
-                                advanceFrom(q.n);
-                              }}
-                              className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
-                                selected
-                                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
-                                  : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-                              }`}
-                            >
-                              {letter}
-                            </button>
-                          );
-                        })}
-                        <button
-                          type="button"
-                          aria-label={`Questão ${q.n}: Em branco`}
-                          aria-pressed={isB}
-                          onClick={() => {
-                            onChangeAnswer(q.n, 'BLANK', null);
-                            advanceFrom(q.n);
-                          }}
-                          className={`inline-flex h-6 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
-                            isB
-                              ? 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] text-[var(--text-primary)]'
-                              : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]'
-                          }`}
-                        >
-                          {isB ? (
-                            <CircleDashed className="mr-0.5 h-3 w-3" aria-hidden="true" />
-                          ) : null}
-                          Branco
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          aria-label={`Questão ${q.n}: Certo`}
-                          aria-pressed={isTrueChoice(q)}
-                          onClick={() => {
-                            onChangeAnswer(q.n, 'ANSWERED', 'TRUE');
-                            advanceFrom(q.n);
-                          }}
-                          className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
-                            isTrueChoice(q)
-                              ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] text-[var(--status-correct-fg)]'
-                              : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-                          }`}
-                        >
-                          {isTrueChoice(q) ? (
-                            <CheckCircle2 className="mr-0.5 h-3 w-3" aria-hidden="true" />
-                          ) : null}
-                          C
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Questão ${q.n}: Errado`}
-                          aria-pressed={isFalseChoice(q)}
-                          onClick={() => {
-                            onChangeAnswer(q.n, 'ANSWERED', 'FALSE');
-                            advanceFrom(q.n);
-                          }}
-                          className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
-                            isFalseChoice(q)
-                              ? 'border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] text-[var(--status-incorrect-fg)]'
-                              : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-                          }`}
-                        >
-                          {isFalseChoice(q) ? (
-                            <XCircle className="mr-0.5 h-3 w-3" aria-hidden="true" />
-                          ) : null}
-                          E
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Questão ${q.n}: Em branco`}
-                          aria-pressed={isB}
-                          onClick={() => {
-                            onChangeAnswer(q.n, 'BLANK', null);
-                            advanceFrom(q.n);
-                          }}
-                          className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
-                            isB
-                              ? 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] text-[var(--text-primary)]'
-                              : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]'
-                          }`}
-                        >
-                          {isB ? (
-                            <CircleDashed className="mr-0.5 h-3 w-3" aria-hidden="true" />
-                          ) : null}
-                          B
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {col.map((q) => (
+                <QuickGridRow
+                  key={q.n}
+                  n={q.n}
+                  questionType={q.questionType}
+                  alternativesCount={q.alternativesCount}
+                  status={q.status}
+                  value={q.value}
+                  isFocused={focusedNumber === q.n}
+                  onSelectAnswer={handleSelectAnswer}
+                  onFocusRow={setFocusedNumber}
+                  onKeyDownRow={handleKeyDownRow}
+                  registerRowRef={registerRowRef}
+                />
+              ))}
             </div>
           ))}
         </div>

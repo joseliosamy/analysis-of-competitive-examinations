@@ -56,6 +56,134 @@ interface ProcessingReviewWorkspaceProps {
   onJobUpdated: (job: ProcessingJobDto) => void;
 }
 
+const OFFICIAL_LETTERS_4 = ['A', 'B', 'C', 'D'] as const;
+const OFFICIAL_LETTERS_5 = ['A', 'B', 'C', 'D', 'E'] as const;
+
+interface OfficialKeyRowProps {
+  n: number;
+  questionType: string;
+  alternativesCount: number;
+  officialStatus: string;
+  officialValue: unknown;
+  keyVersionType: 'FINAL' | 'PROVISIONAL';
+  userAnswerLabel: string;
+  rowStatus: string;
+  points: number;
+  weight: number;
+  isFocused: boolean;
+  onUpdateOfficialKey: (
+    n: number,
+    status: 'FINAL' | 'PROVISIONAL' | 'VALID' | 'VOID' | 'UNKNOWN',
+    value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
+  ) => void;
+}
+
+const OfficialKeyRow = React.memo(function OfficialKeyRow({
+  n,
+  questionType,
+  alternativesCount,
+  officialStatus,
+  officialValue,
+  keyVersionType,
+  userAnswerLabel,
+  rowStatus,
+  points,
+  weight,
+  isFocused,
+  onUpdateOfficialKey,
+}: OfficialKeyRowProps) {
+  const statusVariant =
+    rowStatus === 'Acerto'
+      ? 'correct'
+      : rowStatus === 'Erro'
+        ? 'incorrect'
+        : rowStatus === 'Anulada'
+          ? 'void'
+          : rowStatus === 'Em branco'
+            ? 'neutral'
+            : 'pending';
+  const isSingleChoice = questionType.toUpperCase() === 'SINGLE_CHOICE';
+  const letters = alternativesCount === 4 ? OFFICIAL_LETTERS_4 : OFFICIAL_LETTERS_5;
+  const normalizedVal = String(officialValue ?? '').trim().toUpperCase();
+
+  return (
+    <div
+      id={`review-q-official-${n}`}
+      className={`flex flex-col gap-2.5 rounded-[var(--radius-md)] border p-3 sm:flex-row sm:items-center sm:justify-between ${
+        isFocused
+          ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10 ring-1 ring-[var(--brand-primary)]/40'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]'
+      }`}
+    >
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-sm font-semibold tabular-nums">#{String(n).padStart(3, '0')}</span>
+        <span className="text-[var(--text-secondary)]">
+          Sua resp.: <strong className="text-[var(--text-primary)]">{userAnswerLabel}</strong>
+        </span>
+        <Badge variant={statusVariant}>{rowStatus}</Badge>
+        <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+          {points >= 0 ? '+' : ''}
+          {points.toLocaleString('pt-BR', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}{' '}
+          pts
+        </span>
+        {weight !== 1 ? (
+          <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+            (peso {weight})
+          </span>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {isSingleChoice ? (
+          letters.map((letter) => {
+            const selected = officialStatus !== 'VOID' && normalizedVal === letter;
+            return (
+              <Button
+                key={letter}
+                type="button"
+                size="sm"
+                variant={selected ? 'primary' : 'secondary'}
+                onClick={() => onUpdateOfficialKey(n, keyVersionType, letter)}
+              >
+                {letter}
+              </Button>
+            );
+          })
+        ) : (
+          <>
+            <Button
+              type="button"
+              size="sm"
+              variant={officialStatus !== 'VOID' && officialValue === 'TRUE' ? 'primary' : 'secondary'}
+              onClick={() => onUpdateOfficialKey(n, keyVersionType, 'TRUE')}
+            >
+              C
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={officialStatus !== 'VOID' && officialValue === 'FALSE' ? 'primary' : 'secondary'}
+              onClick={() => onUpdateOfficialKey(n, keyVersionType, 'FALSE')}
+            >
+              E
+            </Button>
+          </>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          variant={officialStatus === 'VOID' ? 'primary' : 'secondary'}
+          onClick={() => onUpdateOfficialKey(n, 'VOID', null)}
+        >
+          Anulada
+        </Button>
+      </div>
+    </div>
+  );
+});
+
 export function ProcessingReviewWorkspace({
   initialJob,
   initialSuggestions,
@@ -321,23 +449,26 @@ export function ProcessingReviewWorkspace({
     setIsDirty(true);
   }
 
-  function updateQuestionAnswer(
-    n: number,
-    status: 'ANSWERED' | 'BLANK' | 'NOT_PROVIDED',
-    value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
-  ) {
-    setDraft((prev) =>
-      recomputeDraftValidation({
-        ...prev,
-        questions: prev.questions.map((q) =>
-          q.n === n ? { ...q, u: { status, value: status === 'ANSWERED' ? value : null } } : q,
-        ),
-      }),
-    );
-    setIsDirty(true);
-  }
+  const updateQuestionAnswer = React.useCallback(
+    (
+      n: number,
+      status: 'ANSWERED' | 'BLANK' | 'NOT_PROVIDED',
+      value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
+    ) => {
+      setDraft((prev) =>
+        recomputeDraftValidation({
+          ...prev,
+          questions: prev.questions.map((q) =>
+            q.n === n ? { ...q, u: { status, value: status === 'ANSWERED' ? value : null } } : q,
+          ),
+        }),
+      );
+      setIsDirty(true);
+    },
+    [],
+  );
 
-  function handleMarkRemainingBlank() {
+  const handleMarkRemainingBlank = React.useCallback(() => {
     setDraft((prev) =>
       recomputeDraftValidation({
         ...prev,
@@ -349,25 +480,28 @@ export function ProcessingReviewWorkspace({
       }),
     );
     setIsDirty(true);
-  }
+  }, []);
 
-  function updateOfficialKey(
-    n: number,
-    status: 'FINAL' | 'PROVISIONAL' | 'VALID' | 'VOID' | 'UNKNOWN',
-    value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
-  ) {
-    setDraft((prev) =>
-      recomputeDraftValidation({
-        ...prev,
-        questions: prev.questions.map((q) =>
-          q.n === n ? { ...q, g: { status, value: status === 'VOID' ? null : value } } : q,
-        ),
-      }),
-    );
-    setIsDirty(true);
-  }
+  const updateOfficialKey = React.useCallback(
+    (
+      n: number,
+      status: 'FINAL' | 'PROVISIONAL' | 'VALID' | 'VOID' | 'UNKNOWN',
+      value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
+    ) => {
+      setDraft((prev) =>
+        recomputeDraftValidation({
+          ...prev,
+          questions: prev.questions.map((q) =>
+            q.n === n ? { ...q, g: { status, value: status === 'VOID' ? null : value } } : q,
+          ),
+        }),
+      );
+      setIsDirty(true);
+    },
+    [],
+  );
 
-  function updateQuestionStatement(n: number, statement: string) {
+  const updateQuestionStatement = React.useCallback((n: number, statement: string) => {
     setDraft((prev) =>
       recomputeDraftValidation({
         ...prev,
@@ -375,47 +509,62 @@ export function ProcessingReviewWorkspace({
       }),
     );
     setIsDirty(true);
-  }
+  }, []);
 
-  function assignCanonicalNode(n: number, canonicalNodeId: string) {
-    if (!canonicalNodeId) {
-      setDraft((prev) =>
-        recomputeDraftValidation({
+  const assignCanonicalNode = React.useCallback(
+    (n: number, canonicalNodeId: string) => {
+      if (!canonicalNodeId) {
+        setDraft((prev) =>
+          recomputeDraftValidation({
+            ...prev,
+            questions: prev.questions.map((q) => (q.n === n ? { ...q, c: [] } : q)),
+          }),
+        );
+        setIsDirty(true);
+        return;
+      }
+      const item = canonicalCatalog.find((c) => c.id === canonicalNodeId);
+      if (!item) return;
+
+      const taxId = `CANON_${item.id}`;
+      setDraft((prev) => {
+        const hasTax = prev.taxonomies.some((t) => t.id === taxId);
+        const nextTaxonomies = hasTax
+          ? prev.taxonomies
+          : [
+              ...prev.taxonomies,
+              {
+                id: taxId,
+                subject: item.subjectName,
+                path: Array.isArray(item.topicPath) ? item.topicPath : [],
+                confidence: 'HIGH' as const,
+              },
+            ];
+        return recomputeDraftValidation({
           ...prev,
-          questions: prev.questions.map((q) => (q.n === n ? { ...q, c: [] } : q)),
-        }),
+          taxonomies: nextTaxonomies,
+          questions: prev.questions.map((q) => (q.n === n ? { ...q, c: [taxId] } : q)),
+        });
+      });
+      setSuggestions((prev) =>
+        prev.map((s) => (s.questionNumber === n ? { ...s, status: 'APPROVED' } : s)),
       );
       setIsDirty(true);
-      return;
-    }
-    const item = canonicalCatalog.find((c) => c.id === canonicalNodeId);
-    if (!item) return;
+    },
+    [canonicalCatalog],
+  );
 
-    const taxId = `CANON_${item.id}`;
-    setDraft((prev) => {
-      const hasTax = prev.taxonomies.some((t) => t.id === taxId);
-      const nextTaxonomies = hasTax
-        ? prev.taxonomies
-        : [
-            ...prev.taxonomies,
-            {
-              id: taxId,
-              subject: item.subjectName,
-              path: Array.isArray(item.topicPath) ? item.topicPath : [],
-              confidence: 'HIGH' as const,
-            },
-          ];
-      return recomputeDraftValidation({
-        ...prev,
-        taxonomies: nextTaxonomies,
-        questions: prev.questions.map((q) => (q.n === n ? { ...q, c: [taxId] } : q)),
-      });
-    });
-    setSuggestions((prev) =>
-      prev.map((s) => (s.questionNumber === n ? { ...s, status: 'APPROVED' } : s)),
-    );
-    setIsDirty(true);
-  }
+  const quickGridQuestions = React.useMemo(
+    () =>
+      draft.questions.map((q) => ({
+        n: q.n,
+        questionType: q.t,
+        alternativesCount: q.a?.length,
+        status: q.u.status,
+        value: q.u.value,
+      })),
+    [draft.questions],
+  );
 
   async function applyTextAnswers() {
     setErrorMessage(null);
@@ -1163,13 +1312,7 @@ export function ProcessingReviewWorkspace({
 
             {answerSubMode === 'grid' ? (
               <QuickAnswerGrid
-                questions={draft.questions.map((q) => ({
-                  n: q.n,
-                  questionType: q.t,
-                  alternativesCount: q.a?.length,
-                  status: q.u.status,
-                  value: q.u.value,
-                }))}
+                questions={quickGridQuestions}
                 onChangeAnswer={updateQuestionAnswer}
                 onMarkRemainingBlank={handleMarkRemainingBlank}
               />
@@ -1305,111 +1448,22 @@ export function ProcessingReviewWorkspace({
                 {(officialViewMode === 'pending' ? pendingOfficialItems : draft.questions).map(
                   (q) => {
                     const rowInfo = breakdownByQ.get(q.n);
-                    const statusVariant =
-                      rowInfo?.status === 'Acerto'
-                        ? 'correct'
-                        : rowInfo?.status === 'Erro'
-                          ? 'incorrect'
-                          : rowInfo?.status === 'Anulada'
-                            ? 'void'
-                            : rowInfo?.status === 'Em branco'
-                              ? 'neutral'
-                              : 'pending';
-                    const isFocused = focusedQuestionNumber === q.n;
                     return (
-                      <div
-                        id={`review-q-official-${q.n}`}
+                      <OfficialKeyRow
                         key={q.n}
-                        className={`flex flex-col gap-2.5 rounded-[var(--radius-md)] border p-3 sm:flex-row sm:items-center sm:justify-between ${
-                          isFocused
-                            ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10 ring-1 ring-[var(--brand-primary)]/40'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="text-sm font-semibold tabular-nums">
-                            #{String(q.n).padStart(3, '0')}
-                          </span>
-                          <span className="text-[var(--text-secondary)]">
-                            Sua resp.:{' '}
-                            <strong className="text-[var(--text-primary)]">
-                              {rowInfo?.respostaUsuario ?? '—'}
-                            </strong>
-                          </span>
-                          <Badge variant={statusVariant}>{rowInfo?.status ?? 'Pendente'}</Badge>
-                          <span className="font-semibold text-[var(--text-primary)] tabular-nums">
-                            {(rowInfo?.pontos ?? 0) >= 0 ? '+' : ''}
-                            {(rowInfo?.pontos ?? 0).toLocaleString('pt-BR', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}{' '}
-                            pts
-                          </span>
-                          {(rowInfo?.peso ?? 1) !== 1 ? (
-                            <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">
-                              (peso {rowInfo?.peso})
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {(q.t || '').toUpperCase() === 'SINGLE_CHOICE' ? (
-                            (q.a && q.a.length === 4
-                              ? (['A', 'B', 'C', 'D'] as const)
-                              : (['A', 'B', 'C', 'D', 'E'] as const)
-                            ).map((letter) => {
-                              const selected =
-                                q.g.status !== 'VOID' &&
-                                String(q.g.value ?? '').trim().toUpperCase() === letter;
-                              return (
-                                <Button
-                                  key={letter}
-                                  type="button"
-                                  size="sm"
-                                  variant={selected ? 'primary' : 'secondary'}
-                                  onClick={() => updateOfficialKey(q.n, keyVersionType, letter)}
-                                >
-                                  {letter}
-                                </Button>
-                              );
-                            })
-                          ) : (
-                            <>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant={
-                                  q.g.status !== 'VOID' && q.g.value === 'TRUE'
-                                    ? 'primary'
-                                    : 'secondary'
-                                }
-                                onClick={() => updateOfficialKey(q.n, keyVersionType, 'TRUE')}
-                              >
-                                C
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant={
-                                  q.g.status !== 'VOID' && q.g.value === 'FALSE'
-                                    ? 'primary'
-                                    : 'secondary'
-                                }
-                                onClick={() => updateOfficialKey(q.n, keyVersionType, 'FALSE')}
-                              >
-                                E
-                              </Button>
-                            </>
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={q.g.status === 'VOID' ? 'primary' : 'secondary'}
-                            onClick={() => updateOfficialKey(q.n, 'VOID', null)}
-                          >
-                            Anulada
-                          </Button>
-                        </div>
-                      </div>
+                        n={q.n}
+                        questionType={q.t || ''}
+                        alternativesCount={q.a?.length ?? 5}
+                        officialStatus={q.g.status}
+                        officialValue={q.g.value}
+                        keyVersionType={keyVersionType}
+                        userAnswerLabel={rowInfo?.respostaUsuario ?? '—'}
+                        rowStatus={rowInfo?.status ?? 'Pendente'}
+                        points={rowInfo?.pontos ?? 0}
+                        weight={rowInfo?.peso ?? 1}
+                        isFocused={focusedQuestionNumber === q.n}
+                        onUpdateOfficialKey={updateOfficialKey}
+                      />
                     );
                   },
                 )}
