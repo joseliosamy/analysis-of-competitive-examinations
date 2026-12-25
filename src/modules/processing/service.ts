@@ -394,6 +394,29 @@ export class ProcessingJobService {
         durationMs: Date.now() - examStartMs,
         metadata: { jobId, questionsCount: examRes.questions.length, board: examRes.board ?? boardHint },
       });
+      if (examRes.questions.length === 0) {
+        const message =
+          'Não foi possível extrair texto legível deste PDF (o arquivo pode estar digitalizado ou com fontes codificadas/protegidas). Envie um PDF com texto selecionável ou use a aba "Importar JSON manualmente".';
+        warnings.push(...examRes.warnings, message);
+        await this.db
+          .update(processingJobs)
+          .set({
+            status: 'FAILED',
+            examFileSha256: examSha256,
+            keyFileSha256: keySha256,
+            errorLog: message,
+            warningsJson: warnings,
+            progressJson: {
+              stage: 'FAILED',
+              completedSteps,
+              message,
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(processingJobs.id, jobId));
+        throw new Error(message);
+      }
+
       if (examRes.board) detectedBoard = examRes.board;
       if (examRes.evaluation_mode === 'SINGLE_CHOICE') {
         detectedMode = 'SINGLE_CHOICE';
@@ -568,7 +591,31 @@ export class ProcessingJobService {
       reviewRequired: extractedReviewRequired,
     });
 
-    compactV2ImportSchema.parse(draftPayload);
+    const parsedDraft = compactV2ImportSchema.safeParse(draftPayload);
+    if (!parsedDraft.success) {
+      const summary = parsedDraft.error.issues
+        .map((issue) => `${issue.path.join('.') || 'payload'}: ${issue.message}`)
+        .join('; ');
+      const message = `Os dados extraídos da prova estão incompletos ou inválidos (${summary}). Revise o PDF ou use a aba "Importar JSON manualmente".`;
+      warnings.push(message);
+      await this.db
+        .update(processingJobs)
+        .set({
+          status: 'FAILED',
+          examFileSha256: examSha256,
+          keyFileSha256: keySha256,
+          errorLog: message,
+          warningsJson: warnings,
+          progressJson: {
+            stage: 'FAILED',
+            completedSteps,
+            message,
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(processingJobs.id, jobId));
+      throw new Error(message);
+    }
 
     // 4. Classificacao taxonomica em lotes
     // Reaproveitamento inteligente: se reusedExamSource === true, so pula a IA se as questoes ja tiverem taxonomia salva.

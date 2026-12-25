@@ -81,6 +81,15 @@ async def extract_exam(
             }
             for _, q in sorted(result.questions.items())
         ]
+        if not questions:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Não foi possível extrair texto legível deste PDF (o arquivo pode estar "
+                    "digitalizado ou com fontes codificadas/protegidas). Envie um PDF com texto "
+                    "selecionável ou use a aba 'Importar JSON manualmente'."
+                ),
+            )
         materials = [
             {
                 "id": m.id,
@@ -107,6 +116,8 @@ async def extract_exam(
                 else []
             ),
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Falha ao extrair caderno de prova: {exc}") from exc
     finally:
