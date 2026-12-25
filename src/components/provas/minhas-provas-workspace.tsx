@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -15,7 +16,6 @@ import {
   Trash2,
   TrendingUp,
 } from 'lucide-react';
-import { EvolutionChartPanel } from '@/components/history/evolution-chart-panel';
 import { formatIsoDatePtBr } from '@/components/history/history-formatters';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -23,6 +23,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { CardBlockSkeleton } from '@/components/ui/skeleton';
+
+const EvolutionChartPanel = dynamic(
+  () => import('@/components/history/evolution-chart-panel').then((m) => m.EvolutionChartPanel),
+  { loading: () => <CardBlockSkeleton /> },
+);
 import { formatExamStatusHuman, formatPctHuman, formatScoreHuman } from '@/lib/human-formatters';
 import type { ExamListItemAssessmentDto } from '@/modules/assessment/service';
 import type { EvolutionSeriesDto } from '@/modules/history/analytics-rules';
@@ -41,6 +47,7 @@ export function MinhasProvasWorkspace({
   initialTab = 'lista',
 }: MinhasProvasWorkspaceProps) {
   const router = useRouter();
+  const [, startRefreshTransition] = React.useTransition();
   const [exams, setExams] = React.useState<ExamListItemAssessmentDto[]>(initialExams);
   const [activeTab, setActiveTab] = React.useState<'lista' | 'evolucao'>(
     initialExams.length >= 2 ? initialTab : 'lista',
@@ -120,39 +127,52 @@ export function MinhasProvasWorkspace({
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!editingExam || !editName.trim()) return;
+    const targetExam = editingExam;
+    const nextName = editName.trim();
+    const nextContest = editContest.trim() || null;
+    const nextBoard = editBoard.trim() || null;
+    const nextDate = editDate;
+    const previousExams = exams;
+
     setIsSavingEdit(true);
     setFeedbackError(null);
+    // Atualizacao otimista imediata com rollback em caso de erro
+    setExams((prev) =>
+      prev.map((item) =>
+        item.id === targetExam.id
+          ? {
+              ...item,
+              name: nextName,
+              contestName: nextContest,
+              board: nextBoard,
+              takenAt: nextDate,
+            }
+          : item,
+      ),
+    );
+    setEditingExam(null);
+
     try {
-      const res = await fetch(`/api/history/${editingExam.id}`, {
+      const res = await fetch(`/api/history/${targetExam.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: editName.trim(),
-          contestName: editContest.trim() || null,
-          board: editBoard.trim() || null,
-          takenAt: editDate,
+          name: nextName,
+          contestName: nextContest,
+          board: nextBoard,
+          takenAt: nextDate,
         }),
       });
       if (!res.ok) {
+        setExams(previousExams);
         setFeedbackError('Não foi possível atualizar as informações da prova.');
         return;
       }
-      setExams((prev) =>
-        prev.map((item) =>
-          item.id === editingExam.id
-            ? {
-                ...item,
-                name: editName.trim(),
-                contestName: editContest.trim() || null,
-                board: editBoard.trim() || null,
-                takenAt: editDate,
-              }
-            : item,
-        ),
-      );
-      setEditingExam(null);
-      router.refresh();
+      startRefreshTransition(() => {
+        router.refresh();
+      });
     } catch {
+      setExams(previousExams);
       setFeedbackError('Erro ao salvar alterações. Tente novamente.');
     } finally {
       setIsSavingEdit(false);
@@ -161,22 +181,30 @@ export function MinhasProvasWorkspace({
 
   async function handleConfirmDelete() {
     if (!deletingExam) return;
+    const targetExam = deletingExam;
+    const previousExams = exams;
+
     setIsDeleting(true);
     setFeedbackError(null);
+    setExams((prev) => prev.filter((item) => item.id !== targetExam.id));
+    setDeletingExam(null);
+
     try {
-      const res = await fetch(`/api/history/${deletingExam.id}`, {
+      const res = await fetch(`/api/history/${targetExam.id}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ confirm: true }),
       });
       if (!res.ok) {
+        setExams(previousExams);
         setFeedbackError('Não foi possível excluir a prova. Tente novamente.');
         return;
       }
-      setExams((prev) => prev.filter((item) => item.id !== deletingExam.id));
-      setDeletingExam(null);
-      router.refresh();
+      startRefreshTransition(() => {
+        router.refresh();
+      });
     } catch {
+      setExams(previousExams);
       setFeedbackError('Erro de comunicação ao excluir a prova.');
     } finally {
       setIsDeleting(false);

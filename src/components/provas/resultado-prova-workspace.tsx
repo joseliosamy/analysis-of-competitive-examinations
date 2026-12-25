@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -22,20 +23,30 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { DistributionDonutChart } from '@/components/dashboard/distribution-donut-chart';
 import { formatIsoDatePtBr } from '@/components/history/history-formatters';
 import {
   ResultStatusIcon,
   SegmentedStatusBar,
   StatusCountersRow,
 } from '@/components/results/result-status';
-import { QuestionViewer } from './question-viewer';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { CardBlockSkeleton, Skeleton } from '@/components/ui/skeleton';
+
+const DistributionDonutChart = dynamic(
+  () =>
+    import('@/components/dashboard/distribution-donut-chart').then((m) => m.DistributionDonutChart),
+  { loading: () => <Skeleton className="h-56 w-full" /> },
+);
+
+const QuestionViewer = dynamic(
+  () => import('./question-viewer').then((m) => m.QuestionViewer),
+  { loading: () => <CardBlockSkeleton /> },
+);
 import {
   formatAnswerLabel,
   formatPctHuman,
@@ -311,55 +322,75 @@ export function ResultadoProvaWorkspace({
     });
   }, [questions, questionFilter, subjectFilter]);
 
-  async function handleAnswerChange(
-    question: ExamQuestionAssessmentItemDto,
-    answerState: 'ANSWERED' | 'BLANK' | 'MISSING',
-    selectedAnswer: string | null,
-  ) {
-    setActionError(null);
-    setSavingQuestionId(question.id);
-    try {
-      const res = await fetch(`/api/exams/${exam.id}/questions/${question.id}/answer`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          answerState,
-          selectedAnswer,
-          expectedVersion: question.version,
-        }),
-      });
-      const payload = (await res.json()) as {
-        ok: boolean;
-        data?: {
-          question: ExamQuestionAssessmentItemDto;
-          examStatus: string;
-          summary: ExamAssessmentDetailDto['summary'];
-          taxonomyRollup: ExamAssessmentDetailDto['taxonomyRollup'];
-          lastSnapshot: ExamAssessmentDetailDto['lastSnapshot'];
+  const handleAnswerChange = React.useCallback(
+    async (
+      question: ExamQuestionAssessmentItemDto,
+      answerState: 'ANSWERED' | 'BLANK' | 'MISSING',
+      selectedAnswer: string | null,
+    ) => {
+      setActionError(null);
+      setSavingQuestionId(question.id);
+
+      // Snapshot para rollback seguro em caso de erro + atualizacao otimista imediata (< 16ms)
+      let previousDetail: ExamAssessmentDetailDto | null = null;
+      setDetail((prev) => {
+        previousDetail = prev;
+        return {
+          ...prev,
+          questions: prev.questions.map((item) =>
+            item.id === question.id
+              ? { ...item, answerState, selectedAnswer }
+              : item,
+          ),
         };
-        error?: { message: string };
-      };
-      if (!res.ok || !payload.ok || !payload.data?.question) {
-        setActionError(payload.error?.message ?? 'Não foi possível salvar a resposta.');
-        return;
+      });
+
+      try {
+        const res = await fetch(`/api/exams/${exam.id}/questions/${question.id}/answer`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            answerState,
+            selectedAnswer,
+            expectedVersion: question.version,
+          }),
+        });
+        const payload = (await res.json()) as {
+          ok: boolean;
+          data?: {
+            question: ExamQuestionAssessmentItemDto;
+            examStatus: string;
+            summary: ExamAssessmentDetailDto['summary'];
+            taxonomyRollup: ExamAssessmentDetailDto['taxonomyRollup'];
+            lastSnapshot: ExamAssessmentDetailDto['lastSnapshot'];
+          };
+          error?: { message: string };
+        };
+        if (!res.ok || !payload.ok || !payload.data?.question) {
+          if (previousDetail) setDetail(previousDetail);
+          setActionError(payload.error?.message ?? 'Não foi possível salvar a resposta.');
+          return;
+        }
+        const updated = payload.data;
+        setDetail((prev) => ({
+          ...prev,
+          exam: { ...prev.exam, status: updated.examStatus },
+          summary: updated.summary,
+          taxonomyRollup: updated.taxonomyRollup,
+          lastSnapshot: updated.lastSnapshot,
+          questions: prev.questions.map((item) =>
+            item.id === updated.question.id ? updated.question : item,
+          ),
+        }));
+      } catch {
+        if (previousDetail) setDetail(previousDetail);
+        setActionError('Erro de comunicação ao atualizar a resposta.');
+      } finally {
+        setSavingQuestionId(null);
       }
-      const updated = payload.data;
-      setDetail((prev) => ({
-        ...prev,
-        exam: { ...prev.exam, status: updated.examStatus },
-        summary: updated.summary,
-        taxonomyRollup: updated.taxonomyRollup,
-        lastSnapshot: updated.lastSnapshot,
-        questions: prev.questions.map((item) =>
-          item.id === updated.question.id ? updated.question : item,
-        ),
-      }));
-    } catch {
-      setActionError('Erro de comunicação ao atualizar a resposta.');
-    } finally {
-      setSavingQuestionId(null);
-    }
-  }
+    },
+    [exam.id],
+  );
 
   async function handleSaveMeta(e: React.FormEvent) {
     e.preventDefault();

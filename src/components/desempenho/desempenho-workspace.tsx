@@ -1,14 +1,25 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { ChevronDown, ChevronRight, Filter, Loader2, Plus, RotateCcw } from 'lucide-react';
-import { DistributionDonutChart } from '@/components/dashboard/distribution-donut-chart';
 import { SegmentedStatusBar, StatusCountersRow } from '@/components/results/result-status';
-import { SubjectRadarChart } from './subject-radar-chart';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+
+const DistributionDonutChart = dynamic(
+  () =>
+    import('@/components/dashboard/distribution-donut-chart').then((m) => m.DistributionDonutChart),
+  { loading: () => <Skeleton className="h-56 w-full" /> },
+);
+
+const SubjectRadarChart = dynamic(
+  () => import('./subject-radar-chart').then((m) => m.SubjectRadarChart),
+  { loading: () => <Skeleton className="h-64 w-full" /> },
+);
 import { formatPctHuman, normalizeSubjectDisplayName } from '@/lib/human-formatters';
 import type { DashboardAnalyticsDto } from '@/modules/analytics/service';
 import type { SubjectPerformanceNode, TopicPerformanceNode } from '@/modules/assessment/rollup';

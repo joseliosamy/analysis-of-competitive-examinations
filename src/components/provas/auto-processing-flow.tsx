@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import {
   AlertCircle,
   AlertTriangle,
@@ -22,6 +23,7 @@ import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { CardBlockSkeleton } from '@/components/ui/skeleton';
 import { parseAnswersText } from '@/modules/processing/answer-text-parser';
 import type {
   AnswerInputMode,
@@ -29,12 +31,16 @@ import type {
   StepKey,
   StepProgressJson,
 } from '@/server/db/schema/processing';
-import { ProcessingReviewWorkspace } from './processing-review-workspace';
 import type {
   CanonicalCatalogItemDto,
   ProcessingJobDto,
   TaxonomySuggestionDto,
 } from './processing-types';
+
+const ProcessingReviewWorkspace = dynamic(
+  () => import('./processing-review-workspace').then((m) => m.ProcessingReviewWorkspace),
+  { loading: () => <CardBlockSkeleton /> },
+);
 
 type FlowStage = 'upload' | 'progress' | 'review';
 

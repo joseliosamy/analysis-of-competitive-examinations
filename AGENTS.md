@@ -206,6 +206,34 @@ Um marco somente é considerado concluído quando:
 4. Documentação técnica foi atualizada.
 5. Commits limpos e push foram confirmados no GitHub (ou bloqueio externo explicitamente registrado).
 
+## 21. Padrões Obrigatórios de Performance e Arquitetura
+
+Toda nova feature, rota ou refatoração do Concurso Analytics deve seguir obrigatoriamente este blueprint:
+
+1. **Banco de Dados & Queries (Neon / Drizzle):**
+   - **Projeções explícitas:** proibido `SELECT *` em listagens, dashboards ou rotas de polling quando a tabela possui colunas `text`/`jsonb` pesadas (`statement`, `draft_payload_json`, `details_snapshot_json`, `metadata_json`, `omr_crops_json`).
+   - **Zero waterfalls e zero N+1:** executar leituras independentes com `Promise.all([...])`; nunca consultar o banco dentro de loops (usar `inArray`, `JOIN`s ou agregações `COUNT`/`SUM`/`GROUP BY` no PostgreSQL).
+   - **Paginação real no SQL:** aplicar `LIMIT`/`OFFSET` (ou cursor) no PostgreSQL em qualquer listagem que cresça com o uso.
+   - **Índices compostos:** toda nova consulta frequente com `WHERE`/`JOIN`/`ORDER BY` deve ter cobertura de índice composto via migration aditiva (`npm run db:generate`), 100% compatível com Neon e `PGlite`.
+   - **Instrumentação:** envolver novas rotas principais em `measureServerOp('route:/...', ...)` (`src/lib/perf/measure.ts`), ativo apenas em dev ou com `PERF_DEBUG=1`.
+
+2. **Autenticação & Contexto por Requisição:**
+   - Usar sempre `getServerAuthContext()`, `requireUser()`, `requireAdmin()` (`src/server/auth/session.ts`) e `getMaintenanceConfig()` (`src/modules/maintenance/service.ts`) — já deduplicados com `React.cache()` para evitar consultas repetidas entre `layout.tsx` e `page.tsx`.
+   - Em Route Handlers, usar `requireApiUser()` / `requireApiAdmin()` (que paralelizam sessão e manutenção).
+
+3. **Navegação, Streaming & Camada de Cache (`src/lib/cache/tags.ts`):**
+   - Toda nova rota privada deve incluir `loading.tsx` com skeleton compatível com temas claro/escuro (sem salto de layout/CLS), `<Suspense>` granulares para blocos pesados e `prefetch={true}` nos links de navegação primária.
+   - Leituras custosas e pouco mutáveis devem usar `cachedQuery(...)` com `CACHE_TAGS` e `buildTenantCacheKey(userId, ...)` — **isolamento estrito por `tenantId` é obrigatório** em toda chave/tag de dados privados; dados canônicos globais usam `global:*`.
+   - Toda mutação (`POST`/`PATCH`/`DELETE`) deve chamar os helpers de invalidação (`invalidateTenantExamCache`, `invalidateTenantTaxonomyCache`, etc.), que utilizam `revalidateTag(tag, { expire: 0 })` (assinatura Next.js 16) para consistência imediata.
+   - Dados em tempo real (ex.: polling de `processing_jobs`) permanecem fora do cache.
+   - Tarefas secundárias não-transacionais (telemetria `UsageTelemetryService`, auditoria fora de transação) devem rodar via `runAfterResponse()` (`src/server/runtime/after.ts` — `next/server` `after()`).
+
+4. **Interatividade, Re-renders & Bundle Cliente:**
+   - Mutações disparadas por cliques frequentes devem aplicar **atualização otimista** (com rollback seguro em caso de erro) ou `useTransition` com estado `pending` bloqueando duplo clique.
+   - Campos de busca e auto-save devem aplicar **debounce** (`400–600ms`) e cancelar requisições obsoletas com `AbortController`.
+   - Listas com mais de `30` itens (ex.: grades de 50–120 questões) devem isolar linhas em componentes `React.memo` com callbacks estáveis (`useCallback`) e derivações memoizadas (`useMemo`).
+   - Gráficos, modais avançados, visualizadores extensos e abas secundárias pesadas devem ser carregados sob demanda com `next/dynamic` e skeleton de altura equivalente.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

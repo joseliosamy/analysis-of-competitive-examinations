@@ -1,13 +1,23 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import { Activity, Tags, Wrench } from 'lucide-react';
+import { CardBlockSkeleton } from '@/components/ui/skeleton';
 import type { SystemMaintenanceConfig } from '@/modules/maintenance/types';
 import type { AdminSuggestionsListResultDto } from '@/modules/taxonomy/admin-suggestions.service';
 import type { UsageDashboardSummaryDto } from '@/modules/usage/types';
 import { AdminMaintenanceWorkspace } from './admin-maintenance-workspace';
-import { AdminTaxonomySuggestions } from './admin-taxonomy-suggestions';
-import { AdminUsagePanel } from './admin-usage-panel';
+
+const AdminTaxonomySuggestions = dynamic(
+  () => import('./admin-taxonomy-suggestions').then((m) => m.AdminTaxonomySuggestions),
+  { loading: () => <CardBlockSkeleton /> },
+);
+
+const AdminUsagePanel = dynamic(
+  () => import('./admin-usage-panel').then((m) => m.AdminUsagePanel),
+  { loading: () => <CardBlockSkeleton /> },
+);
 
 interface AdminPanelTabsProps {
   initialConfig: SystemMaintenanceConfig;
