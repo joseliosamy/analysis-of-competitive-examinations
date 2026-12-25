@@ -355,6 +355,12 @@ export async function runBatchedClassification(
           classifierProvider: classifier.providerName,
           classifierModel: classifier.modelName,
           classifiedCount: draft.questions.filter((q) => q.c.length > 0).length,
+          ...(currentRow?.progressJson?.detectedBooklets
+            ? { detectedBooklets: currentRow.progressJson.detectedBooklets }
+            : {}),
+          ...(currentRow?.progressJson?.selectedBooklet
+            ? { selectedBooklet: currentRow.progressJson.selectedBooklet }
+            : {}),
           message: `Lote ${batchesDoneTotal} de ${totalBatchesAll} classificado.`,
         },
         updatedAt: new Date(),
@@ -417,6 +423,12 @@ export async function runBatchedClassification(
         classifierModel: classifier.modelName,
         classifiedCount,
         classifierError: pausedReason,
+        ...(lastRow?.progressJson?.detectedBooklets
+          ? { detectedBooklets: lastRow.progressJson.detectedBooklets }
+          : {}),
+        ...(lastRow?.progressJson?.selectedBooklet
+          ? { selectedBooklet: lastRow.progressJson.selectedBooklet }
+          : {}),
         message: allCompleted
           ? `Classificação concluída via ${classifier.providerName} (${classifiedCount}/${draft.questions.length} vinculadas ao catálogo).`
           : `Classificação pausada no lote ${batchesDoneTotal}/${totalBatchesAll}: ${pausedReason}`,

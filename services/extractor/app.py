@@ -14,7 +14,10 @@ from fastapi.responses import JSONResponse
 
 from extractors.cebraspe_exam import extract_cebraspe_exam
 from extractors.cebraspe_key import extract_cebraspe_answer_key
-from extractors.multiple_choice import extract_mc_key_from_text
+from extractors.multiple_choice import (
+    extract_multi_booklet_keys_from_pdf,
+    extract_multi_booklet_keys_from_text,
+)
 from extractors.omr_cebraspe import extract_cebraspe_omr
 from extractors.registry import (
     EXTRACTORS_BY_ID,
@@ -682,6 +685,7 @@ def _run_key_extraction(
     board_hint: str,
     on_ocr_progress: Callable[[int, int], None] | None = None,
     allow_ocr: bool = True,
+    preferred_booklet: str = "",
 ) -> dict[str, Any]:
     tmp_path = _write_temp_file(raw, suffix=".pdf")
     ocr_path: Path | None = None
@@ -748,13 +752,23 @@ def _run_key_extraction(
             if extractor.board_id == "CEBRASPE" or expected_questions != 120
             else 0
         )
-        if clean_ocr_text and extractor.evaluation_mode == "SINGLE_CHOICE":
-            result = extract_mc_key_from_text(
-                clean_ocr_text,
-                board_id=extractor.board_id,
-                expected_questions=effective_expected,
-                version_type=normalized_version,
-            )
+        if extractor.evaluation_mode == "SINGLE_CHOICE":
+            if clean_ocr_text:
+                result = extract_multi_booklet_keys_from_text(
+                    clean_ocr_text,
+                    board_id=extractor.board_id,
+                    expected_questions=effective_expected,
+                    version_type=normalized_version,
+                    preferred_booklet=preferred_booklet or None,
+                )
+            else:
+                result = extract_multi_booklet_keys_from_pdf(
+                    effective_path,
+                    board_id=extractor.board_id,
+                    expected_questions=effective_expected,
+                    version_type=normalized_version,
+                    preferred_booklet=preferred_booklet or None,
+                )
         else:
             result = extractor.extract_key(
                 effective_path,
@@ -792,6 +806,9 @@ def _run_key_extraction(
             except Exception:
                 raw_clean_key_text = text_sample
 
+        detected_booklets = result.diagnostics.get("detected_booklets") or {}
+        selected_booklet = result.diagnostics.get("selected_booklet")
+
         return {
             "ok": True,
             "board": result.board,
@@ -803,6 +820,8 @@ def _run_key_extraction(
             "ocr_pages_used": int(ocr_stats["pages_processed"]) if ocr_stats else 0,
             "ocr_requests_used": int(ocr_stats["requests_used"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
+            "detected_booklets": detected_booklets,
+            "selected_booklet": selected_booklet,
             "items": items,
             "raw_clean_text": raw_clean_key_text[:40000] if raw_clean_key_text else None,
             "void_numbers": result.void_numbers,
@@ -954,6 +973,7 @@ async def extract_key(
     expected_questions: int = 120,
     version_type: str = "FINAL",
     board_hint: str = "AUTO",
+    preferred_booklet: str = "",
     async_mode: bool = Query(default=False, alias="async"),
     allow_ocr: bool = Query(default=True),
 ) -> Any:
@@ -987,6 +1007,7 @@ async def extract_key(
                     board_hint,
                     _on_progress,
                     allow_ocr=allow_ocr,
+                    preferred_booklet=preferred_booklet,
                 )
                 _update_task(
                     task_id,
@@ -1033,7 +1054,12 @@ async def extract_key(
 
     try:
         return _run_key_extraction(
-            raw, expected_questions, normalized_version, board_hint, allow_ocr=allow_ocr
+            raw,
+            expected_questions,
+            normalized_version,
+            board_hint,
+            allow_ocr=allow_ocr,
+            preferred_booklet=preferred_booklet,
         )
     except ExtractionDiagnosticError as exc:
         return JSONResponse(

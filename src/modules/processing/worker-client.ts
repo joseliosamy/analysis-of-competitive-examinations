@@ -83,6 +83,8 @@ export interface WorkerKeyResponse {
   ocr_pages_used?: number;
   ocr_requests_used?: number;
   raw_clean_text?: string | null;
+  detected_booklets?: Record<string, Array<{ n: number; answer: string }>> | null;
+  selected_booklet?: string | null;
   version_type: 'PROVISIONAL' | 'FINAL';
   items: Array<{ n: number; status: string; value: string | null }>;
   void_numbers: number[];
@@ -131,6 +133,7 @@ export interface ExtractorWorkerClient {
     options?: {
       boardHint?: BoardHint;
       versionType?: 'FINAL' | 'PROVISIONAL';
+      preferredBooklet?: string | null;
       asyncMode?: boolean;
       allowOcr?: boolean;
       onProgress?: (progress: WorkerOcrProgress) => void | Promise<void>;
@@ -299,6 +302,9 @@ export function createExtractorWorkerClient(
       }
       if (options?.versionType) {
         params.set('version_type', options.versionType);
+      }
+      if (options?.preferredBooklet?.trim()) {
+        params.set('preferred_booklet', options.preferredBooklet.trim());
       }
       if (options?.asyncMode) {
         params.set('async', 'true');

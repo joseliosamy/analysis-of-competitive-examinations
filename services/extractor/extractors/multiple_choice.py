@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import unicodedata
 from typing import Any
 
 import pdfplumber
@@ -400,6 +401,342 @@ def extract_mc_exam_from_pages(
     return result
 
 
+MULTILINE_KEY_PAIR_RE = re.compile(
+    r"(?<!\d)(\d{1,3})\s*[-–:\.)]\s*\n?\s*([A-E]|Anul\w*|Nul[ao]|X|\*)(?!\w)",
+    re.IGNORECASE,
+)
+INVERTED_KEY_PAIR_RE = re.compile(
+    r"(?<![A-Za-zÀ-ÿ])([A-E])\s*\n\s*(\d{1,3})\s*[-–:\.)]",
+)
+BOOKLET_HEADER_RE = re.compile(
+    r"(?i)\b(GABARITO\s*\d+(?:\s*[-–:]\s*[A-ZÀ-Ú]+)?|PROVA\s+(?:BRANCA|AMARELA|VERDE|AZUL|ROSA|CINZA|LARANJA|ALGA)|CADERNO\s+(?:BRANCO|AMARELO|VERDE|AZUL|ROSA|CINZA|LARANJA|ALGA|[A-Z0-9]{1,8})|TIPO\s+\d+)\b"
+)
+_BOOKLET_COLOR_WORDS = ("branc", "amarel", "verd", "azul", "ros", "cinz", "laranj", "alg")
+
+
+def _normalize_ascii(raw: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", raw or "")
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower().strip()
+
+
+def _normalize_key_answer_token(raw: str) -> str | None:
+    tok = (raw or "").strip().upper()
+    if tok.startswith("ANUL") or tok in ("NULA", "NULO", "X", "*"):
+        return "ANULADA"
+    if tok in {"A", "B", "C", "D", "E"}:
+        return tok
+    return None
+
+
+def _clean_detected_booklet_name(raw: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (raw or "").strip(" -–:.,;|"))
+    cleaned = re.sub(r"\s*[-–]\s*", " - ", cleaned)
+    return cleaned.upper()
+
+
+def match_preferred_booklet(
+    booklet_names: list[str],
+    preferred_booklet: str | None,
+) -> str | None:
+    """Seleciona o caderno mais compativel com `preferred_booklet` (cor + numero)."""
+    if not booklet_names:
+        return None
+    if not preferred_booklet or not preferred_booklet.strip():
+        return booklet_names[0]
+
+    pref_norm = _normalize_ascii(preferred_booklet)
+    pref_colors = {c for c in _BOOKLET_COLOR_WORDS if c in pref_norm}
+    pref_nums = set(re.findall(r"(?:gabarito|tipo|caderno)\s*(\d+)", pref_norm))
+
+    best_name = booklet_names[0]
+    best_score = -1
+    for name in booklet_names:
+        name_norm = _normalize_ascii(name)
+        score = 0
+        if pref_colors and any(c in name_norm for c in pref_colors):
+            score += 4
+        name_nums = set(re.findall(r"(?:gabarito|tipo|caderno)\s*(\d+)", name_norm))
+        if pref_nums and (pref_nums & name_nums):
+            score += 3
+        if not name_nums and pref_nums:
+            loose = set(re.findall(r"\b(\d+)\b", name_norm))
+            if pref_nums & loose:
+                score += 1
+        if pref_norm in name_norm or name_norm in pref_norm:
+            score += 2
+        if score > best_score:
+            best_score = score
+            best_name = name
+    return best_name
+
+
+def _parse_single_booklet_items(text: str) -> dict[int, str]:
+    """Extrai pares {n: 'A'..'E'|'ANULADA'} de um bloco/coluna de um unico caderno."""
+    items: dict[int, str] = {}
+
+    # 1) Matriz tabular de 2 linhas ("1 2 3 4 5" / "A C D B E")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    i = 0
+    while i + 1 < len(lines):
+        tokens_num = lines[i].split()
+        tokens_val = lines[i + 1].split()
+        if (
+            len(tokens_num) >= 2
+            and all(t.isdigit() for t in tokens_num)
+            and len(tokens_val) >= len(tokens_num)
+            and all(_normalize_key_answer_token(t) is not None for t in tokens_val[: len(tokens_num)])
+        ):
+            for num_tok, val_tok in zip(tokens_num, tokens_val):
+                n = int(num_tok)
+                norm = _normalize_key_answer_token(val_tok)
+                if 1 <= n <= 300 and norm and n not in items:
+                    items[n] = norm
+            i += 2
+            continue
+        i += 1
+
+    # 2) Pares com ou sem quebra de linha ("36-\nB", "37-\nAnul", "1 - B", "01: C", "20 X")
+    for m in MULTILINE_KEY_PAIR_RE.finditer(text):
+        n = int(m.group(1))
+        if not (1 <= n <= 300) or n in items:
+            continue
+        norm = _normalize_key_answer_token(m.group(2))
+        if norm:
+            items[n] = norm
+
+    # 3) Pares inline sem delimitador ("1 A 2 B")
+    for m in KEY_PAIR_RE.finditer(text):
+        n = int(m.group(1))
+        if not (1 <= n <= 300) or n in items:
+            continue
+        norm = _normalize_key_answer_token(m.group(2))
+        if norm:
+            items[n] = norm
+
+    # 4) Caso invertido raro de OCR dentro da coluna ("B\n25-")
+    for m in INVERTED_KEY_PAIR_RE.finditer(text):
+        n = int(m.group(2))
+        if not (1 <= n <= 300) or n in items:
+            continue
+        norm = _normalize_key_answer_token(m.group(1))
+        if norm:
+            items[n] = norm
+
+    return items
+
+
+def _detect_column_headers_on_page(page: Any) -> list[tuple[float, float, float, str]]:
+    """Detecta cabecalhos de caderno em posicoes horizontais distintas usando palavras do pdfplumber."""
+    try:
+        words = page.extract_words(use_text_flow=False, keep_blank_chars=False) or []
+    except Exception:
+        return []
+
+    if not words:
+        return []
+
+    rows: list[list[dict[str, Any]]] = []
+    for w in sorted(words, key=lambda item: (float(item["top"]), float(item["x0"]))):
+        top = float(w["top"])
+        placed = False
+        for row in rows:
+            if abs(float(row[0]["top"]) - top) <= 4.0:
+                row.append(w)
+                placed = True
+                break
+        if not placed:
+            rows.append([w])
+
+    headers: list[tuple[float, float, float, str]] = []
+    for row in rows:
+        row_sorted = sorted(row, key=lambda item: float(item["x0"]))
+        segments: list[list[dict[str, Any]]] = []
+        for w in row_sorted:
+            if not segments:
+                segments.append([w])
+                continue
+            prev_x1 = float(segments[-1][-1]["x1"])
+            if float(w["x0"]) - prev_x1 <= 22.0:
+                segments[-1].append(w)
+            else:
+                segments.append([w])
+
+        row_headers: list[tuple[float, float, float, str]] = []
+        for seg in segments:
+            seg_text = " ".join(str(w["text"]) for w in seg)
+            hm = BOOKLET_HEADER_RE.search(seg_text)
+            if hm:
+                name = _clean_detected_booklet_name(hm.group(1))
+                x0 = float(seg[0]["x0"])
+                x1 = float(seg[-1]["x1"])
+                top = min(float(w["top"]) for w in seg)
+                row_headers.append((x0, x1, top, name))
+
+        if len(row_headers) >= 2:
+            distinct: list[tuple[float, float, float, str]] = []
+            for h in sorted(row_headers, key=lambda item: item[0]):
+                if not distinct or (h[0] - distinct[-1][0]) >= 45.0:
+                    distinct.append(h)
+            if len(distinct) >= 2:
+                headers = distinct
+                break
+
+    return headers
+
+
+def _extract_booklets_from_text(text: str) -> dict[str, dict[int, str]]:
+    """Fallback textual: divide em secoes por cabecalho de caderno/gabarito."""
+    matches = list(BOOKLET_HEADER_RE.finditer(text))
+    if len(matches) < 2:
+        single = _parse_single_booklet_items(text)
+        return {"DEFAULT": single} if single else {}
+
+    booklets: dict[str, dict[int, str]] = {}
+    for idx, m in enumerate(matches):
+        name = _clean_detected_booklet_name(m.group(1))
+        start = m.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        chunk = text[start:end]
+        parsed = _parse_single_booklet_items(chunk)
+        if parsed:
+            existing = booklets.get(name, {})
+            for n, ans in parsed.items():
+                existing.setdefault(n, ans)
+            booklets[name] = existing
+    return booklets
+
+
+def _build_key_result_from_booklets(
+    booklets_map: dict[str, dict[int, str]],
+    *,
+    board_id: str,
+    expected_questions: int,
+    version_type: str,
+    preferred_booklet: str | None,
+) -> KeyExtractionResult:
+    result = KeyExtractionResult(board=board_id, evaluation_mode="SINGLE_CHOICE")
+    norm_status = (
+        "VALID" if version_type.upper() not in ("PROVISIONAL", "PRELIMINARY") else "PROVISIONAL"
+    )
+    names = list(booklets_map.keys())
+    selected = match_preferred_booklet(names, preferred_booklet)
+
+    detected_payload: dict[str, list[dict[str, Any]]] = {
+        name: [{"n": n, "answer": ans} for n, ans in sorted(bmap.items())]
+        for name, bmap in booklets_map.items()
+    }
+
+    chosen_items = booklets_map.get(selected, {}) if selected else {}
+    for n, ans in sorted(chosen_items.items()):
+        if ans == "ANULADA":
+            result.answers[n] = {"status": "VOID", "value": None}
+            result.void_numbers.append(n)
+        else:
+            result.answers[n] = {"status": norm_status, "value": ans}
+
+    result.void_numbers = sorted(result.void_numbers)
+    target = (
+        expected_questions
+        if expected_questions > 0
+        else (max(result.answers.keys()) if result.answers else 0)
+    )
+    if target > 0:
+        result.missing_numbers = [n for n in range(1, target + 1) if n not in result.answers]
+
+    result.diagnostics = {
+        "board": board_id,
+        "evaluation_mode": "SINGLE_CHOICE",
+        "extracted_count": len(result.answers),
+        "void_count": len(result.void_numbers),
+        "detected_booklets": detected_payload,
+        "selected_booklet": selected,
+    }
+    return result
+
+
+def extract_multi_booklet_keys_from_text(
+    text: str,
+    board_id: str,
+    expected_questions: int = 0,
+    version_type: str = "FINAL",
+    preferred_booklet: str | None = None,
+) -> KeyExtractionResult:
+    booklets_map = _extract_booklets_from_text(text)
+    if len(booklets_map) <= 1 and "DEFAULT" in booklets_map:
+        return extract_mc_key_from_text(
+            text,
+            board_id=board_id,
+            expected_questions=expected_questions,
+            version_type=version_type,
+        )
+    if not booklets_map:
+        return extract_mc_key_from_text(
+            text,
+            board_id=board_id,
+            expected_questions=expected_questions,
+            version_type=version_type,
+        )
+    return _build_key_result_from_booklets(
+        booklets_map,
+        board_id=board_id,
+        expected_questions=expected_questions,
+        version_type=version_type,
+        preferred_booklet=preferred_booklet,
+    )
+
+
+def extract_multi_booklet_keys_from_pdf(
+    pdf_path: str | Path,
+    board_id: str,
+    expected_questions: int = 0,
+    version_type: str = "FINAL",
+    preferred_booklet: str | None = None,
+) -> KeyExtractionResult:
+    """Segmenta gabaritos multi-caderno em colunas via `page.crop` quando ha 2+ cabecalhos."""
+    booklets_map: dict[str, dict[int, str]] = {}
+    all_page_texts: list[str] = []
+
+    with pdfplumber.open(Path(pdf_path)) as pdf:
+        for page in pdf.pages:
+            headers = _detect_column_headers_on_page(page)
+            if len(headers) >= 2:
+                width = float(page.width)
+                height = float(page.height)
+                y_start = max(0.0, min(h[2] for h in headers) - 4.0)
+                for idx, (x0, _x1, _top, name) in enumerate(headers):
+                    x_start = 0.0 if idx == 0 else (headers[idx - 1][0] + x0) / 2.0
+                    x_end = width if idx + 1 == len(headers) else (x0 + headers[idx + 1][0]) / 2.0
+                    x_start = max(0.0, min(x_start, x0 - 4.0))
+                    x_end = min(width, max(x_end, x0 + 40.0))
+                    cropped = page.crop((x_start, y_start, x_end, height))
+                    band_text = sanitize_exam_text(cropped.extract_text() or "")
+                    parsed = _parse_single_booklet_items(band_text)
+                    if parsed:
+                        existing = booklets_map.get(name, {})
+                        for n, ans in parsed.items():
+                            existing.setdefault(n, ans)
+                        booklets_map[name] = existing
+            else:
+                all_page_texts.append(sanitize_exam_text(page.extract_text() or ""))
+
+    if booklets_map:
+        return _build_key_result_from_booklets(
+            booklets_map,
+            board_id=board_id,
+            expected_questions=expected_questions,
+            version_type=version_type,
+            preferred_booklet=preferred_booklet,
+        )
+
+    return extract_multi_booklet_keys_from_text(
+        "\n".join(all_page_texts),
+        board_id=board_id,
+        expected_questions=expected_questions,
+        version_type=version_type,
+        preferred_booklet=preferred_booklet,
+    )
+
+
 def _isolate_first_key_block(text: str, preferred_type: str = "1") -> str:
     """Quando o PDF tem varios cadernos (TIPO 1..4, MANHA/TARDE), seleciona o primeiro bloco TIPO 1."""
     lines = text.splitlines()
@@ -555,16 +892,14 @@ class _BaseMultipleChoiceExtractor(BoardExtractor):
         pdf_path: str | Path,
         expected_questions: int = 0,
         version_type: str = "FINAL",
+        preferred_booklet: str | None = None,
     ) -> KeyExtractionResult:
-        texts: list[str] = []
-        with pdfplumber.open(Path(pdf_path)) as pdf:
-            for page in pdf.pages:
-                texts.append(sanitize_exam_text(page.extract_text() or ""))
-        return extract_mc_key_from_text(
-            "\n".join(texts),
+        return extract_multi_booklet_keys_from_pdf(
+            pdf_path,
             board_id=self.board_id,
             expected_questions=expected_questions,
             version_type=version_type,
+            preferred_booklet=preferred_booklet,
         )
 
 

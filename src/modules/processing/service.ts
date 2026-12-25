@@ -433,6 +433,8 @@ export class ProcessingJobService {
         : 'TRUE_FALSE';
     let extractedMetadata: NonNullable<WorkerExamResponse['metadata']> = {};
     let expectedFromCover: number | null = null;
+    let detectedBooklets: Record<string, Array<{ n: number; answer: string }>> | null = null;
+    let selectedBooklet: string | null = null;
     let examOcrApplied = false;
     let examOcrProvider: string | null = null;
     let examOcrFallbackUsed: string | null = null;
@@ -990,6 +992,7 @@ export class ProcessingJobService {
                   ? detectedBoard
                   : 'AUTO',
             versionType: keyVersionType,
+            preferredBooklet: extractedMetadata.caderno ?? null,
             asyncMode: true,
             allowOcr: keyOcrQuota.allowed,
             onProgress: async (progress) => {
@@ -1048,6 +1051,12 @@ export class ProcessingJobService {
           });
         }
         setStepSubstep('EXTRACT_KEY', 'Lendo tabela do gabarito oficial...');
+        if (keyRes.detected_booklets && Object.keys(keyRes.detected_booklets).length > 0) {
+          detectedBooklets = keyRes.detected_booklets;
+        }
+        if (keyRes.selected_booklet) {
+          selectedBooklet = keyRes.selected_booklet;
+        }
         for (const item of keyRes.items) {
           if (!keyMap.has(item.n)) {
             keyMap.set(item.n, { status: item.status, value: item.value });
@@ -1102,7 +1111,8 @@ export class ProcessingJobService {
                 missingNumbers: missingKeys,
                 evaluationMode: detectedMode,
                 versionType: keyVersionType,
-                bookletHint: extractedMetadata.caderno ?? null,
+                bookletHint: selectedBooklet ?? extractedMetadata.caderno ?? null,
+                availableBooklets: detectedBooklets ? Object.keys(detectedBooklets) : undefined,
               });
               await this.usage.recordEvent({
                 provider: 'GEMINI',
@@ -1548,6 +1558,8 @@ export class ProcessingJobService {
           classifierModel,
           classifiedCount,
           classifierError,
+          ...(detectedBooklets ? { detectedBooklets } : {}),
+          ...(selectedBooklet ? { selectedBooklet } : {}),
           message: finalMessage,
         },
         draftPayloadJson: finalDraft as unknown as Record<string, unknown>,

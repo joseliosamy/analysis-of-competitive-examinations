@@ -128,6 +128,8 @@ export interface ProcessingProgressJson {
   classifierModel?: string | null;
   classifiedCount?: number | null;
   classifierError?: string | null;
+  detectedBooklets?: Record<string, Array<{ n: number; answer: string }>> | null;
+  selectedBooklet?: string | null;
 }
 
 export interface OmrCropReferenceJson {
