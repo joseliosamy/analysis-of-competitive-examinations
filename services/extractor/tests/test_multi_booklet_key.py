@@ -141,3 +141,69 @@ def test_multi_booklet_text_fallback_handles_multiline_pairs() -> None:
     assert res.answers[1] == {"status": "VALID", "value": "C"}
     assert res.answers[37] == {"status": "VOID", "value": None}
     assert res.answers[50] == {"status": "VALID", "value": "D"}
+
+
+def test_ibge_2010_exact_50_items_via_overlay_words_no_leakage() -> None:
+    from extractors.multiple_choice import extract_multi_booklet_keys_from_words
+
+    real_branca = [
+        "B", "D", "A", "C", "C", "C", "D", "D", "A", "B",
+        "D", "A", "C", "A", "B", "D", "B", "C", "D", "D",
+        "C", "B", "C", "D", "A", "B", "D", "A", "B", "D",
+        "B", "C", "D", "D", "B", "B", "Anul", "B", "C", "D",
+        "A", "D", "D", "C", "A", "C", "B", "A", "D", "C",
+    ]
+    real_amarela = ["D" if (i % 2 == 0) else "A" for i in range(50)]
+    real_verde = ["A" if (i % 2 == 0) else "E" for i in range(50)]
+    real_azul = ["C" if (i % 2 == 0) else "B" for i in range(50)]
+
+    # Simula coordenadas OCR.space TextOverlay (4 colunas x 1000px de largura com sub-colunas)
+    words: list[dict] = []
+    cols = [
+        ("GABARITO 1 - BRANCA", 40.0, real_branca),
+        ("GABARITO 2 - AMARELA", 290.0, real_amarela),
+        ("GABARITO 3 - VERDE", 540.0, real_verde),
+        ("GABARITO 4 - AZUL", 790.0, real_azul),
+    ]
+    for header, x_base, ans_list in cols:
+        cx = x_base
+        for tok in header.split(" "):
+            w_len = max(14.0, len(tok) * 7.5)
+            words.append({"text": tok, "x0": cx, "x1": cx + w_len, "top": 40.0, "bottom": 54.0})
+            cx += w_len + 6.0
+
+        # 2 sub-colunas internas por caderno (1..25 na esquerda, 26..50 na direita)
+        for idx, ans in enumerate(ans_list):
+            n = idx + 1
+            sub_x = x_base if n <= 25 else x_base + 95.0
+            row_idx = (n - 1) if n <= 25 else (n - 26)
+            y = 90.0 + row_idx * 24.0
+            if n in (36, 37, 38, 39, 40, 50):
+                # Quebra de linha entre numero-hifen e letra ("36-\nB", "37-\nAnul")
+                words.append({"text": f"{n}-", "x0": sub_x, "x1": sub_x + 22.0, "top": y, "bottom": y + 10.0})
+                words.append({"text": ans, "x0": sub_x, "x1": sub_x + 26.0, "top": y + 10.0, "bottom": y + 20.0})
+            else:
+                words.append({"text": f"{n}-", "x0": sub_x, "x1": sub_x + 22.0, "top": y, "bottom": y + 12.0})
+                words.append({"text": ans, "x0": sub_x + 25.0, "x1": sub_x + 40.0, "top": y, "bottom": y + 12.0})
+
+    res = extract_multi_booklet_keys_from_words(
+        [words],
+        board_id="CESGRANRIO",
+        expected_questions=50,
+        version_type="FINAL",
+        preferred_booklet="Prova Branca - Gabarito 1",
+    )
+
+    assert res.diagnostics["selected_booklet"] == "GABARITO 1 - BRANCA"
+    assert len(res.answers) == 50
+    for idx, expected in enumerate(real_branca, start=1):
+        if expected == "Anul":
+            assert res.answers[idx] == {"status": "VOID", "value": None}, f"Q{idx}"
+        else:
+            assert res.answers[idx] == {"status": "VALID", "value": expected}, f"Q{idx}"
+
+    booklet_debug = res.diagnostics["booklet_debug"]
+    assert len(booklet_debug["headers"]) == 4
+    assert booklet_debug["previews"]["GABARITO 1 - BRANCA"]["count"] == 50
+    assert len(booklet_debug["previews"]["GABARITO 1 - BRANCA"]["first_5"]) == 5
+    assert len(booklet_debug["previews"]["GABARITO 1 - BRANCA"]["last_5"]) == 5

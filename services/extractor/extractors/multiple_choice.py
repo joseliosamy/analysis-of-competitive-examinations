@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import re
 import unicodedata
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 import pdfplumber
 
@@ -525,22 +528,28 @@ def _parse_single_booklet_items(text: str) -> dict[int, str]:
     return items
 
 
-def _detect_column_headers_on_page(page: Any) -> list[tuple[float, float, float, str]]:
-    """Detecta cabecalhos de caderno em posicoes horizontais distintas usando palavras do pdfplumber."""
-    try:
-        words = page.extract_words(use_text_flow=False, keep_blank_chars=False) or []
-    except Exception:
-        return []
-
+def _detect_column_headers_from_words(
+    words: list[dict[str, Any]],
+) -> list[tuple[float, float, float, str]]:
+    """Detecta cabecalhos de caderno em posicoes horizontais distintas a partir de palavras com coordenadas."""
     if not words:
         return []
+
+    heights = [
+        max(1.0, float(w.get("bottom", float(w["top"]) + 8.0)) - float(w["top"]))
+        for w in words
+    ]
+    median_h = sorted(heights)[len(heights) // 2] if heights else 8.0
+    row_tol = max(4.0, min(16.0, median_h * 0.9))
+    seg_gap = max(22.0, median_h * 2.8)
+    min_distinct_gap = max(45.0, median_h * 5.0)
 
     rows: list[list[dict[str, Any]]] = []
     for w in sorted(words, key=lambda item: (float(item["top"]), float(item["x0"]))):
         top = float(w["top"])
         placed = False
         for row in rows:
-            if abs(float(row[0]["top"]) - top) <= 4.0:
+            if abs(float(row[0]["top"]) - top) <= row_tol:
                 row.append(w)
                 placed = True
                 break
@@ -556,7 +565,7 @@ def _detect_column_headers_on_page(page: Any) -> list[tuple[float, float, float,
                 segments.append([w])
                 continue
             prev_x1 = float(segments[-1][-1]["x1"])
-            if float(w["x0"]) - prev_x1 <= 22.0:
+            if float(w["x0"]) - prev_x1 <= seg_gap:
                 segments[-1].append(w)
             else:
                 segments.append([w])
@@ -575,13 +584,46 @@ def _detect_column_headers_on_page(page: Any) -> list[tuple[float, float, float,
         if len(row_headers) >= 2:
             distinct: list[tuple[float, float, float, str]] = []
             for h in sorted(row_headers, key=lambda item: item[0]):
-                if not distinct or (h[0] - distinct[-1][0]) >= 45.0:
+                if not distinct or (h[0] - distinct[-1][0]) >= min_distinct_gap:
                     distinct.append(h)
             if len(distinct) >= 2:
                 headers = distinct
                 break
 
     return headers
+
+
+def _reconstruct_column_text_from_words(col_words: list[dict[str, Any]]) -> str:
+    """Reconstroi linhas dentro de uma coluna respeitando sub-colunas internas e quebras N-\\nLETRA."""
+    if not col_words:
+        return ""
+
+    heights = [
+        max(1.0, float(w.get("bottom", float(w["top"]) + 8.0)) - float(w["top"]))
+        for w in col_words
+    ]
+    median_h = sorted(heights)[len(heights) // 2] if heights else 8.0
+    row_tol = max(3.5, min(12.0, median_h * 0.55))
+
+    rows: list[list[dict[str, Any]]] = []
+    for w in sorted(col_words, key=lambda item: (float(item["top"]), float(item["x0"]))):
+        top = float(w["top"])
+        placed = False
+        for row in rows:
+            if abs(float(row[0]["top"]) - top) <= row_tol:
+                row.append(w)
+                placed = True
+                break
+        if not placed:
+            rows.append([w])
+
+    lines: list[str] = []
+    for row in rows:
+        ordered = sorted(row, key=lambda item: float(item["x0"]))
+        line_text = sanitize_exam_text(" ".join(str(w["text"]) for w in ordered))
+        if line_text:
+            lines.append(line_text)
+    return "\n".join(lines)
 
 
 def _extract_booklets_from_text(text: str) -> dict[str, dict[int, str]]:
@@ -606,6 +648,24 @@ def _extract_booklets_from_text(text: str) -> dict[str, dict[int, str]]:
     return booklets
 
 
+def _build_booklet_debug(
+    booklets_map: dict[str, dict[int, str]],
+    headers_debug: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    previews: dict[str, Any] = {}
+    for name, bmap in booklets_map.items():
+        ordered = [{"n": n, "answer": ans} for n, ans in sorted(bmap.items())]
+        previews[name] = {
+            "count": len(ordered),
+            "first_5": ordered[:5],
+            "last_5": ordered[-5:] if len(ordered) > 5 else ordered,
+        }
+    return {
+        "headers": headers_debug or [],
+        "previews": previews,
+    }
+
+
 def _build_key_result_from_booklets(
     booklets_map: dict[str, dict[int, str]],
     *,
@@ -613,6 +673,7 @@ def _build_key_result_from_booklets(
     expected_questions: int,
     version_type: str,
     preferred_booklet: str | None,
+    headers_debug: list[dict[str, Any]] | None = None,
 ) -> KeyExtractionResult:
     result = KeyExtractionResult(board=board_id, evaluation_mode="SINGLE_CHOICE")
     norm_status = (
@@ -643,6 +704,15 @@ def _build_key_result_from_booklets(
     if target > 0:
         result.missing_numbers = [n for n in range(1, target + 1) if n not in result.answers]
 
+    booklet_debug = _build_booklet_debug(booklets_map, headers_debug=headers_debug)
+    logger.info(
+        "[ConcursoAnalytics][extract_key] board=%s preferred=%r selected=%r booklet_debug=%s",
+        board_id,
+        preferred_booklet,
+        selected,
+        booklet_debug,
+    )
+
     result.diagnostics = {
         "board": board_id,
         "evaluation_mode": "SINGLE_CHOICE",
@@ -650,8 +720,93 @@ def _build_key_result_from_booklets(
         "void_count": len(result.void_numbers),
         "detected_booklets": detected_payload,
         "selected_booklet": selected,
+        "booklet_debug": booklet_debug,
     }
     return result
+
+
+def extract_multi_booklet_keys_from_words(
+    pages_words: list[list[dict[str, Any]]],
+    board_id: str,
+    expected_questions: int = 0,
+    version_type: str = "FINAL",
+    preferred_booklet: str | None = None,
+) -> KeyExtractionResult:
+    """Segmenta gabaritos multi-caderno estritamente pelo centro horizontal (x0..x1) de cada cabecalho."""
+    booklets_map: dict[str, dict[int, str]] = {}
+    headers_debug: list[dict[str, Any]] = []
+    fallback_texts: list[str] = []
+
+    for page_idx, raw_words in enumerate(pages_words, start=1):
+        clean_words: list[dict[str, Any]] = []
+        for w in raw_words:
+            txt = sanitize_exam_text(str(w.get("text") or ""))
+            if not txt:
+                continue
+            clean_words.append(
+                {
+                    "text": txt,
+                    "x0": float(w["x0"]),
+                    "x1": float(w["x1"]),
+                    "top": float(w["top"]),
+                    "bottom": float(w.get("bottom", float(w["top"]) + 8.0)),
+                }
+            )
+
+        headers = _detect_column_headers_from_words(clean_words)
+        if len(headers) >= 2:
+            max_x = max((w["x1"] for w in clean_words), default=600.0)
+            y_start = min(h[2] for h in headers) - 2.0
+            bands: list[tuple[float, float, str]] = []
+            for idx, (x0, x1, _top, name) in enumerate(headers):
+                band_start = 0.0 if idx == 0 else (headers[idx - 1][1] + x0) / 2.0
+                band_end = (max_x + 50.0) if idx + 1 == len(headers) else (x1 + headers[idx + 1][0]) / 2.0
+                bands.append((band_start, band_end, name))
+                headers_debug.append(
+                    {
+                        "page": page_idx,
+                        "name": name,
+                        "x0": round(x0, 1),
+                        "x1": round(x1, 1),
+                        "band_start": round(band_start, 1),
+                        "band_end": round(band_end, 1),
+                    }
+                )
+
+            for band_start, band_end, name in bands:
+                col_words = [
+                    w
+                    for w in clean_words
+                    if float(w["top"]) >= y_start
+                    and band_start <= ((float(w["x0"]) + float(w["x1"])) / 2.0) < band_end
+                ]
+                band_text = _reconstruct_column_text_from_words(col_words)
+                parsed = _parse_single_booklet_items(band_text)
+                if parsed:
+                    existing = booklets_map.get(name, {})
+                    for n, ans in parsed.items():
+                        existing.setdefault(n, ans)
+                    booklets_map[name] = existing
+        else:
+            fallback_texts.append(_reconstruct_column_text_from_words(clean_words))
+
+    if booklets_map:
+        return _build_key_result_from_booklets(
+            booklets_map,
+            board_id=board_id,
+            expected_questions=expected_questions,
+            version_type=version_type,
+            preferred_booklet=preferred_booklet,
+            headers_debug=headers_debug,
+        )
+
+    return extract_multi_booklet_keys_from_text(
+        "\n".join(fallback_texts),
+        board_id=board_id,
+        expected_questions=expected_questions,
+        version_type=version_type,
+        preferred_booklet=preferred_booklet,
+    )
 
 
 def extract_multi_booklet_keys_from_text(
@@ -692,44 +847,26 @@ def extract_multi_booklet_keys_from_pdf(
     version_type: str = "FINAL",
     preferred_booklet: str | None = None,
 ) -> KeyExtractionResult:
-    """Segmenta gabaritos multi-caderno em colunas via `page.crop` quando ha 2+ cabecalhos."""
-    booklets_map: dict[str, dict[int, str]] = {}
-    all_page_texts: list[str] = []
-
+    """Extrai palavras via pdfplumber (filtrando cid:X) e segmenta gabaritos multi-caderno por faixa horizontal."""
+    pages_words: list[list[dict[str, Any]]] = []
     with pdfplumber.open(Path(pdf_path)) as pdf:
         for page in pdf.pages:
-            headers = _detect_column_headers_on_page(page)
-            if len(headers) >= 2:
-                width = float(page.width)
-                height = float(page.height)
-                y_start = max(0.0, min(h[2] for h in headers) - 4.0)
-                for idx, (x0, _x1, _top, name) in enumerate(headers):
-                    x_start = 0.0 if idx == 0 else (headers[idx - 1][0] + x0) / 2.0
-                    x_end = width if idx + 1 == len(headers) else (x0 + headers[idx + 1][0]) / 2.0
-                    x_start = max(0.0, min(x_start, x0 - 4.0))
-                    x_end = min(width, max(x_end, x0 + 40.0))
-                    cropped = page.crop((x_start, y_start, x_end, height))
-                    band_text = sanitize_exam_text(cropped.extract_text() or "")
-                    parsed = _parse_single_booklet_items(band_text)
-                    if parsed:
-                        existing = booklets_map.get(name, {})
-                        for n, ans in parsed.items():
-                            existing.setdefault(n, ans)
-                        booklets_map[name] = existing
-            else:
-                all_page_texts.append(sanitize_exam_text(page.extract_text() or ""))
+            raw_words = page.extract_words(use_text_flow=False, keep_blank_chars=False) or []
+            pages_words.append(
+                [
+                    {
+                        "text": str(w["text"]),
+                        "x0": float(w["x0"]),
+                        "x1": float(w["x1"]),
+                        "top": float(w["top"]),
+                        "bottom": float(w.get("bottom", float(w["top"]) + 8.0)),
+                    }
+                    for w in raw_words
+                ]
+            )
 
-    if booklets_map:
-        return _build_key_result_from_booklets(
-            booklets_map,
-            board_id=board_id,
-            expected_questions=expected_questions,
-            version_type=version_type,
-            preferred_booklet=preferred_booklet,
-        )
-
-    return extract_multi_booklet_keys_from_text(
-        "\n".join(all_page_texts),
+    return extract_multi_booklet_keys_from_words(
+        pages_words,
         board_id=board_id,
         expected_questions=expected_questions,
         version_type=version_type,

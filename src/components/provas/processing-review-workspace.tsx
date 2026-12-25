@@ -12,9 +12,11 @@ import {
   Grid,
   Keyboard,
   Loader2,
+  Plus,
   Save,
   Sparkles,
   Tags,
+  Trash2,
   Type,
   XCircle,
 } from 'lucide-react';
@@ -27,9 +29,14 @@ import type { CompactV2ImportPayload } from '@/modules/imports/compact-v2-adapte
 import { parseAnswersText } from '@/modules/processing/answer-text-parser';
 import {
   applyBookletKeyToDraft,
+  type BlockingDraftError,
+  collectBlockingDraftErrors,
   computeDraftSummary,
+  computePerQuestionBreakdown,
   findSuspiciousStatementIssues,
   recomputeDraftValidation,
+  resolveDraftQuestionWeight,
+  type WeightRuleRange,
 } from '@/modules/processing/draft-utils';
 import type {
   CanonicalCatalogItemDto,
@@ -83,8 +90,100 @@ export function ProcessingReviewWorkspace({
   const [isCommitting, setIsCommitting] = React.useState(false);
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [serverBlockingErrors, setServerBlockingErrors] = React.useState<BlockingDraftError[]>([]);
+  const [officialViewMode, setOfficialViewMode] = React.useState<'pending' | 'all'>('all');
+  const [textViewMode, setTextViewMode] = React.useState<'pending' | 'all'>('pending');
+  const [focusedQuestionNumber, setFocusedQuestionNumber] = React.useState<number | null>(null);
+  const [useWeightRules, setUseWeightRules] = React.useState<boolean>(
+    () => (initialJob.draftPayloadJson?.exam.scoring?.weight_rules?.length ?? 0) > 0,
+  );
 
   const summary = React.useMemo(() => computeDraftSummary(draft), [draft]);
+  const perQuestionBreakdown = React.useMemo(() => computePerQuestionBreakdown(draft), [draft]);
+  const breakdownByQ = React.useMemo(
+    () => new Map(perQuestionBreakdown.map((row) => [row.n, row])),
+    [perQuestionBreakdown],
+  );
+  const localBlockingErrors = React.useMemo(() => collectBlockingDraftErrors(draft), [draft]);
+  const blockingErrors = React.useMemo(() => {
+    const activeServerErrors =
+      isDirty && localBlockingErrors.length === 0 ? [] : serverBlockingErrors;
+    const merged: BlockingDraftError[] = [...localBlockingErrors];
+    const seen = new Set(merged.map((e) => `${e.code}:${e.questionNumber ?? 'x'}:${e.field}`));
+    for (const se of activeServerErrors) {
+      const k = `${se.code}:${se.questionNumber ?? 'x'}:${se.field}`;
+      if (!seen.has(k)) {
+        merged.push(se);
+        seen.add(k);
+      }
+    }
+    return merged;
+  }, [localBlockingErrors, serverBlockingErrors, isDirty]);
+
+  const emitReviewDebugLog = React.useCallback(
+    (reason: string) => {
+      if (typeof window === 'undefined') return;
+      const snapshot = {
+        reason,
+        blockingErrors,
+        bookletAndMetadata: {
+          preferredBooklet: initialJob.storageKeysJson?.boardHint ?? null,
+          selectedBooklet: selectedBooklet || draft.booklets[0]?.code || null,
+          detectedBookletsKeys: bookletNames,
+          weightRules: draft.exam.scoring?.weight_rules ?? [],
+          scoringConfig: draft.exam.scoring ?? null,
+        },
+        scoreSummary: {
+          correct: summary.correctCount,
+          wrong: summary.incorrectCount,
+          blank: summary.blankCount,
+          annulled: summary.voidCount,
+          netScore: summary.netScore,
+          maxPoints: summary.maxPossibleScore,
+        },
+        perQuestionBreakdown,
+      };
+      (window as unknown as { __CONCURSO_DEBUG__?: unknown }).__CONCURSO_DEBUG__ = snapshot;
+      console.groupCollapsed('[ConcursoAnalytics][ReviewDebug]');
+      console.warn('Blocking Errors:', snapshot.blockingErrors);
+      console.log('Booklet & Metadata:', snapshot.bookletAndMetadata);
+      console.log('Score Summary:', snapshot.scoreSummary);
+      console.table(snapshot.perQuestionBreakdown);
+      console.groupEnd();
+    },
+    [
+      blockingErrors,
+      initialJob.storageKeysJson?.boardHint,
+      selectedBooklet,
+      draft.booklets,
+      draft.exam.scoring,
+      bookletNames,
+      summary,
+      perQuestionBreakdown,
+    ],
+  );
+
+  React.useEffect(() => {
+    emitReviewDebugLog('draft-updated');
+  }, [emitReviewDebugLog]);
+
+  function handleJumpToError(err: BlockingDraftError) {
+    setActiveTab(err.targetTab);
+    if (err.targetTab === 'text') {
+      setTextViewMode('all');
+    } else if (err.targetTab === 'official') {
+      setOfficialViewMode('all');
+    } else if (err.targetTab === 'answers') {
+      setAnswerSubMode('grid');
+    }
+    if (err.questionNumber !== null) {
+      setFocusedQuestionNumber(err.questionNumber);
+      setTimeout(() => {
+        const el = document.getElementById(`review-q-${err.targetTab}-${err.questionNumber}`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    }
+  }
   const draftQuestionType = React.useMemo(
     () =>
       draft.exam.evaluation_mode?.toUpperCase() === 'SINGLE_CHOICE' ||
@@ -173,9 +272,97 @@ export function ProcessingReviewWorkspace({
             blank: prev.exam.scoring?.blank ?? 0,
             void_policy: prev.exam.scoring?.void_policy ?? 'AWARD_TO_ALL',
             allow_negative: prev.exam.scoring?.allow_negative ?? true,
+            ...(prev.exam.scoring?.weight_rules
+              ? { weight_rules: prev.exam.scoring.weight_rules }
+              : {}),
             [key]: value,
           },
         },
+      }),
+    );
+    setIsDirty(true);
+  }
+
+  function applyWeightRules(nextRules: WeightRuleRange[] | undefined) {
+    setDraft((prev) => {
+      const nextScoring = {
+        correct: prev.exam.scoring?.correct ?? 1,
+        wrong: prev.exam.scoring?.wrong ?? 0,
+        blank: prev.exam.scoring?.blank ?? 0,
+        void_policy: prev.exam.scoring?.void_policy ?? 'AWARD_TO_ALL',
+        allow_negative: prev.exam.scoring?.allow_negative ?? false,
+        ...(nextRules && nextRules.length > 0 ? { weight_rules: nextRules } : {}),
+      };
+      const nextQuestions = prev.questions.map((q) => {
+        const w = resolveDraftQuestionWeight(q.n, undefined, nextRules);
+        return { ...q, w };
+      });
+      return recomputeDraftValidation({
+        ...prev,
+        exam: { ...prev.exam, scoring: nextScoring },
+        questions: nextQuestions,
+      });
+    });
+    setIsDirty(true);
+  }
+
+  function toggleWeightRules(enabled: boolean) {
+    setUseWeightRules(enabled);
+    if (enabled) {
+      const current = draft.exam.scoring?.weight_rules;
+      if (!current || current.length === 0) {
+        const total = draft.questions.length || 50;
+        applyWeightRules([{ from: 1, to: total, weight: 1 }]);
+      }
+    } else {
+      applyWeightRules(undefined);
+    }
+  }
+
+  function updateQuestionOptionText(n: number, optIdx: number, newText: string) {
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) => {
+          if (q.n !== n) return q;
+          const nextAlts: Array<[string, string | null]> = [...(q.a ?? [])];
+          const cur = nextAlts[optIdx];
+          if (!cur) return q;
+          nextAlts[optIdx] = [cur[0], newText];
+          return { ...q, a: nextAlts };
+        }),
+      }),
+    );
+    setIsDirty(true);
+  }
+
+  function addQuestionOption(n: number) {
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) => {
+          if (q.n !== n) return q;
+          const cur = [...(q.a ?? [])];
+          const used = new Set(cur.map(([k]) => k.trim().toUpperCase()));
+          const nextKey = (['A', 'B', 'C', 'D', 'E'] as const).find((k) => !used.has(k));
+          if (!nextKey) return q;
+          cur.push([nextKey, '']);
+          return { ...q, a: cur };
+        }),
+      }),
+    );
+    setIsDirty(true);
+  }
+
+  function removeQuestionOption(n: number, optIdx: number) {
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) => {
+          if (q.n !== n) return q;
+          const cur = (q.a ?? []).filter((_, i) => i !== optIdx);
+          return { ...q, a: cur };
+        }),
       }),
     );
     setIsDirty(true);
@@ -336,6 +523,8 @@ export function ProcessingReviewWorkspace({
           questions: draft.questions.map((q) => ({
             n: q.n,
             s: q.s,
+            ...(q.a !== undefined ? { a: q.a } : {}),
+            ...(q.w !== undefined && q.w !== null ? { w: q.w } : {}),
             u: q.u,
             g: q.g,
             c: q.c,
@@ -371,6 +560,13 @@ export function ProcessingReviewWorkspace({
 
   async function handleCommit() {
     setErrorMessage(null);
+    emitReviewDebugLog('commit-attempt');
+    if (localBlockingErrors.length > 0) {
+      setErrorMessage(
+        `Não é possível confirmar: existem ${localBlockingErrors.length} erro(s) impeditivo(s). Corrija os itens destacados abaixo.`,
+      );
+      return;
+    }
     if (isDirty) {
       const saved = await saveDraftToServer();
       if (!saved) return;
@@ -383,12 +579,33 @@ export function ProcessingReviewWorkspace({
       const json = (await res.json()) as {
         ok: boolean;
         data?: { examId: string };
-        error?: { message: string };
+        error?: {
+          message: string;
+          blocking_errors?: Array<{
+            questionNumber: number | null;
+            field: string;
+            code: string;
+            message: string;
+          }>;
+        };
       };
       if (!res.ok || !json.ok || !json.data?.examId) {
+        if (json.error?.blocking_errors?.length) {
+          setServerBlockingErrors(
+            json.error.blocking_errors.map((be) => ({
+              ...be,
+              targetTab: be.field.includes('.g')
+                ? 'official'
+                : be.field.includes('.u')
+                  ? 'answers'
+                  : 'text',
+            })),
+          );
+        }
         setErrorMessage(json.error?.message ?? 'Não foi possível confirmar a importação.');
         return;
       }
+      setServerBlockingErrors([]);
       router.push(`/provas/${json.data.examId}`);
       router.refresh();
     } catch {
@@ -442,7 +659,34 @@ export function ProcessingReviewWorkspace({
         </div>
       ) : null}
 
-      {errorMessage ? (
+      {blockingErrors.length > 0 ? (
+        <Alert variant="error" role="alert" className="space-y-2.5">
+          <div className="flex items-start gap-2 font-semibold">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Não é possível confirmar: existem {blockingErrors.length} erro(s) impeditivo(s).
+            </span>
+          </div>
+          <ul className="space-y-1.5 pl-6 text-xs">
+            {blockingErrors.map((err, idx) => (
+              <li
+                key={`${err.code}-${err.questionNumber ?? 'x'}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded bg-black/5 px-2.5 py-1.5 dark:bg-black/25"
+              >
+                <span className="break-words">{err.message}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => handleJumpToError(err)}
+                >
+                  Corrigir agora
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Alert>
+      ) : errorMessage ? (
         <Alert variant="error" role="alert" className="flex items-start gap-2">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{errorMessage}</span>
@@ -648,6 +892,121 @@ export function ProcessingReviewWorkspace({
                   Nota negativa
                 </label>
               </div>
+            </div>
+
+            {/* Toggle e editor de pesos por faixa */}
+            <div className="mt-3 border-t border-[var(--border-subtle)] pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={useWeightRules}
+                    onChange={(e) => toggleWeightRules(e.target.checked)}
+                  />
+                  Usar pesos por faixa de questões
+                </label>
+                {useWeightRules ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const current = draft.exam.scoring?.weight_rules ?? [];
+                      const lastEnd = current.reduce((acc, r) => Math.max(acc, r.to), 0);
+                      const maxQ = draft.questions.length || 50;
+                      const nextFrom = Math.min(maxQ, lastEnd + 1);
+                      const nextTo = Math.min(maxQ, nextFrom + 4);
+                      applyWeightRules([...current, { from: nextFrom, to: nextTo, weight: 1 }]);
+                    }}
+                  >
+                    <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                    Adicionar faixa
+                  </Button>
+                ) : null}
+              </div>
+
+              {useWeightRules ? (
+                <div className="mt-2.5 space-y-2">
+                  {(draft.exam.scoring?.weight_rules ?? []).map((rule, idx) => (
+                    <div
+                      key={`wr-${idx}`}
+                      className="grid grid-cols-12 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+                    >
+                      <div className="col-span-3 space-y-0.5">
+                        <span className="block text-[10px] text-[var(--text-secondary)]">De</span>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={rule.from}
+                          aria-label={`Faixa ${idx + 1} de`}
+                          onChange={(e) => {
+                            const next = [...(draft.exam.scoring?.weight_rules ?? [])];
+                            next[idx] = {
+                              ...rule,
+                              from: Math.max(1, Number.parseInt(e.target.value, 10) || 1),
+                            };
+                            applyWeightRules(next);
+                          }}
+                        />
+                      </div>
+                      <div className="col-span-3 space-y-0.5">
+                        <span className="block text-[10px] text-[var(--text-secondary)]">Até</span>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={rule.to}
+                          aria-label={`Faixa ${idx + 1} até`}
+                          onChange={(e) => {
+                            const next = [...(draft.exam.scoring?.weight_rules ?? [])];
+                            next[idx] = {
+                              ...rule,
+                              to: Math.max(rule.from, Number.parseInt(e.target.value, 10) || rule.from),
+                            };
+                            applyWeightRules(next);
+                          }}
+                        />
+                      </div>
+                      <div className="col-span-4 space-y-0.5">
+                        <span className="block text-[10px] text-[var(--text-secondary)]">
+                          Pontos por acerto
+                        </span>
+                        <Input
+                          type="number"
+                          step="0.5"
+                          min={0.1}
+                          value={rule.weight}
+                          aria-label={`Faixa ${idx + 1} peso`}
+                          onChange={(e) => {
+                            const next = [...(draft.exam.scoring?.weight_rules ?? [])];
+                            next[idx] = {
+                              ...rule,
+                              weight: Math.max(0.1, Number.parseFloat(e.target.value) || 1),
+                            };
+                            applyWeightRules(next);
+                          }}
+                        />
+                      </div>
+                      <div className="col-span-2 flex justify-end pt-3">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          aria-label={`Remover faixa ${idx + 1}`}
+                          onClick={() => {
+                            const next = (draft.exam.scoring?.weight_rules ?? []).filter(
+                              (_, i) => i !== idx,
+                            );
+                            applyWeightRules(next.length > 0 ? next : undefined);
+                            if (next.length === 0) setUseWeightRules(false);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -961,113 +1320,290 @@ export function ProcessingReviewWorkspace({
               </div>
             </div>
 
-            {pendingOfficialItems.length === 0 ? (
+            {/* Alternancia Pendencias / Todos */}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={officialViewMode === 'pending' ? 'primary' : 'secondary'}
+                onClick={() => setOfficialViewMode('pending')}
+              >
+                Pendências ({pendingOfficialItems.length})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={officialViewMode === 'all' ? 'primary' : 'secondary'}
+                onClick={() => setOfficialViewMode('all')}
+              >
+                Todos ({draft.questions.length})
+              </Button>
+            </div>
+
+            {(officialViewMode === 'pending' ? pendingOfficialItems : draft.questions).length ===
+            0 ? (
               <p className="text-sm text-[var(--text-secondary)]">
                 Nenhuma questão anulada ou sem gabarito oficial.
               </p>
             ) : (
               <div className="space-y-2">
-                {pendingOfficialItems.map((q) => (
-                  <div
-                    key={q.n}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold tabular-nums">
-                        #{String(q.n).padStart(3, '0')}
-                      </span>
-                      <Badge variant={q.g.status === 'VOID' ? 'void' : 'pending'}>
-                        {q.g.status === 'VOID' ? 'Anulada' : 'Sem gabarito'}
-                      </Badge>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(q.t || '').toUpperCase() === 'SINGLE_CHOICE' ? (
-                        (q.a && q.a.length === 4 ? (['A', 'B', 'C', 'D'] as const) : (['A', 'B', 'C', 'D', 'E'] as const)).map(
-                          (letter) => {
-                            const selected =
-                              q.g.status !== 'VOID' &&
-                              String(q.g.value ?? '').trim().toUpperCase() === letter;
-                            return (
+                {(officialViewMode === 'pending' ? pendingOfficialItems : draft.questions).map(
+                  (q) => {
+                    const rowInfo = breakdownByQ.get(q.n);
+                    const statusVariant =
+                      rowInfo?.status === 'Acerto'
+                        ? 'correct'
+                        : rowInfo?.status === 'Erro'
+                          ? 'incorrect'
+                          : rowInfo?.status === 'Anulada'
+                            ? 'void'
+                            : rowInfo?.status === 'Em branco'
+                              ? 'neutral'
+                              : 'pending';
+                    const isFocused = focusedQuestionNumber === q.n;
+                    return (
+                      <div
+                        id={`review-q-official-${q.n}`}
+                        key={q.n}
+                        className={`flex flex-col gap-2.5 rounded-[var(--radius-md)] border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                          isFocused
+                            ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10 ring-1 ring-[var(--brand-primary)]/40'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-sm font-semibold tabular-nums">
+                            #{String(q.n).padStart(3, '0')}
+                          </span>
+                          <span className="text-[var(--text-secondary)]">
+                            Sua resp.:{' '}
+                            <strong className="text-[var(--text-primary)]">
+                              {rowInfo?.respostaUsuario ?? '—'}
+                            </strong>
+                          </span>
+                          <Badge variant={statusVariant}>{rowInfo?.status ?? 'Pendente'}</Badge>
+                          <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+                            {(rowInfo?.pontos ?? 0) >= 0 ? '+' : ''}
+                            {(rowInfo?.pontos ?? 0).toLocaleString('pt-BR', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}{' '}
+                            pts
+                          </span>
+                          {(rowInfo?.peso ?? 1) !== 1 ? (
+                            <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                              (peso {rowInfo?.peso})
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(q.t || '').toUpperCase() === 'SINGLE_CHOICE' ? (
+                            (q.a && q.a.length === 4
+                              ? (['A', 'B', 'C', 'D'] as const)
+                              : (['A', 'B', 'C', 'D', 'E'] as const)
+                            ).map((letter) => {
+                              const selected =
+                                q.g.status !== 'VOID' &&
+                                String(q.g.value ?? '').trim().toUpperCase() === letter;
+                              return (
+                                <Button
+                                  key={letter}
+                                  type="button"
+                                  size="sm"
+                                  variant={selected ? 'primary' : 'secondary'}
+                                  onClick={() => updateOfficialKey(q.n, keyVersionType, letter)}
+                                >
+                                  {letter}
+                                </Button>
+                              );
+                            })
+                          ) : (
+                            <>
                               <Button
-                                key={letter}
                                 type="button"
                                 size="sm"
-                                variant={selected ? 'primary' : 'secondary'}
-                                onClick={() => updateOfficialKey(q.n, keyVersionType, letter)}
+                                variant={
+                                  q.g.status !== 'VOID' && q.g.value === 'TRUE'
+                                    ? 'primary'
+                                    : 'secondary'
+                                }
+                                onClick={() => updateOfficialKey(q.n, keyVersionType, 'TRUE')}
                               >
-                                {letter}
+                                C
                               </Button>
-                            );
-                          },
-                        )
-                      ) : (
-                        <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={
+                                  q.g.status !== 'VOID' && q.g.value === 'FALSE'
+                                    ? 'primary'
+                                    : 'secondary'
+                                }
+                                onClick={() => updateOfficialKey(q.n, keyVersionType, 'FALSE')}
+                              >
+                                E
+                              </Button>
+                            </>
+                          )}
                           <Button
                             type="button"
                             size="sm"
-                            variant={q.g.status !== 'VOID' && q.g.value === 'TRUE' ? 'primary' : 'secondary'}
-                            onClick={() => updateOfficialKey(q.n, keyVersionType, 'TRUE')}
+                            variant={q.g.status === 'VOID' ? 'primary' : 'secondary'}
+                            onClick={() => updateOfficialKey(q.n, 'VOID', null)}
                           >
-                            C
+                            Anulada
                           </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={q.g.status !== 'VOID' && q.g.value === 'FALSE' ? 'primary' : 'secondary'}
-                            onClick={() => updateOfficialKey(q.n, keyVersionType, 'FALSE')}
-                          >
-                            E
-                          </Button>
-                        </>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={q.g.status === 'VOID' ? 'primary' : 'secondary'}
-                        onClick={() => updateOfficialKey(q.n, 'VOID', null)}
-                      >
-                        Anulada
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                        </div>
+                      </div>
+                    );
+                  },
+                )}
               </div>
             )}
           </CardContent>
         </Card>
       ) : null}
 
-      {/* ABA 3: TEXTO E FORMATACAO */}
+      {/* ABA 3: TEXTO E FORMATACAO + EDITOR INLINE DE ALTERNATIVAS */}
       {activeTab === 'text' ? (
         <Card>
           <CardContent className="space-y-3 pt-6">
-            {statementIssueItems.length === 0 ? (
-              <p className="text-sm text-[var(--text-secondary)]">
-                Nenhum problema de formatação detectado nos enunciados extraídos.
-              </p>
-            ) : (
-              statementIssueItems.map(({ q, issues }) => (
-                <div
-                  key={q.n}
-                  className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-semibold tabular-nums">
-                      Questão #{String(q.n).padStart(3, '0')}
-                    </span>
-                    <span className="text-xs text-[var(--status-incorrect-fg)]">
-                      {issues.join(' ')}
-                    </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={textViewMode === 'pending' ? 'primary' : 'secondary'}
+                onClick={() => setTextViewMode('pending')}
+              >
+                Pendências ({statementIssueItems.length})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={textViewMode === 'all' ? 'primary' : 'secondary'}
+                onClick={() => setTextViewMode('all')}
+              >
+                Todas ({draft.questions.length})
+              </Button>
+            </div>
+
+            {(() => {
+              const blockingQs = new Set(
+                blockingErrors
+                  .filter((e) => e.targetTab === 'text' && e.questionNumber !== null)
+                  .map((e) => e.questionNumber!),
+              );
+              const itemsToShow =
+                textViewMode === 'all'
+                  ? draft.questions.map((q) => ({
+                      q,
+                      issues: findSuspiciousStatementIssues(q.s),
+                    }))
+                  : draft.questions
+                      .map((q) => ({ q, issues: findSuspiciousStatementIssues(q.s) }))
+                      .filter(
+                        (item) =>
+                          item.issues.length > 0 ||
+                          blockingQs.has(item.q.n) ||
+                          focusedQuestionNumber === item.q.n,
+                      );
+
+              if (itemsToShow.length === 0) {
+                return (
+                  <p className="text-sm text-[var(--text-secondary)]">
+                    Nenhum problema de formatação detectado nos enunciados extraídos. Use &quot;Todas&quot; para editar qualquer questão ou suas alternativas.
+                  </p>
+                );
+              }
+
+              return itemsToShow.map(({ q, issues }) => {
+                const isMc =
+                  (q.t || '').toUpperCase() === 'SINGLE_CHOICE' ||
+                  (q.t || '').toUpperCase() === 'MULTIPLE_CHOICE';
+                const qBlocking = blockingErrors.filter((e) => e.questionNumber === q.n);
+                const isFocused = focusedQuestionNumber === q.n;
+                const alts = q.a ?? [];
+
+                return (
+                  <div
+                    id={`review-q-text-${q.n}`}
+                    key={q.n}
+                    className={`space-y-2.5 rounded-[var(--radius-md)] border p-3.5 ${
+                      isFocused || qBlocking.length > 0
+                        ? 'border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-semibold tabular-nums">
+                        Questão #{String(q.n).padStart(3, '0')}
+                      </span>
+                      {qBlocking.length > 0 ? (
+                        <span className="text-xs font-medium text-[var(--status-incorrect-fg)]">
+                          {qBlocking.map((b) => b.message).join(' ')}
+                        </span>
+                      ) : issues.length > 0 ? (
+                        <span className="text-xs text-[var(--status-incorrect-fg)]">
+                          {issues.join(' ')}
+                        </span>
+                      ) : null}
+                    </div>
+                    <textarea
+                      rows={3}
+                      aria-label={`Enunciado da questão ${q.n}`}
+                      value={q.s}
+                      onChange={(e) => updateQuestionStatement(q.n, e.target.value)}
+                      className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)]"
+                    />
+
+                    {isMc ? (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[var(--text-primary)]">
+                            Alternativas ({alts.length})
+                          </span>
+                          {alts.length < 5 ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => addQuestionOption(q.n)}
+                            >
+                              <Plus className="mr-1 h-3 w-3" aria-hidden="true" />
+                              Adicionar alternativa
+                            </Button>
+                          ) : null}
+                        </div>
+                        {alts.map(([optKey, optText], optIdx) => (
+                          <div key={`${q.n}-alt-${optKey}-${optIdx}`} className="flex items-center gap-2">
+                            <span className="w-6 shrink-0 text-center text-xs font-bold text-[var(--text-primary)]">
+                              {optKey}
+                            </span>
+                            <Input
+                              aria-label={`Questão ${q.n} alternativa ${optKey}`}
+                              value={optText ?? ''}
+                              placeholder={`Texto da alternativa ${optKey}`}
+                              onChange={(e) =>
+                                updateQuestionOptionText(q.n, optIdx, e.target.value)
+                              }
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              aria-label={`Remover alternativa ${optKey} da questão ${q.n}`}
+                              onClick={() => removeQuestionOption(q.n, optIdx)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                  <textarea
-                    rows={3}
-                    value={q.s}
-                    onChange={(e) => updateQuestionStatement(q.n, e.target.value)}
-                    className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)]"
-                  />
-                </div>
-              ))
-            )}
+                );
+              });
+            })()}
           </CardContent>
         </Card>
       ) : null}

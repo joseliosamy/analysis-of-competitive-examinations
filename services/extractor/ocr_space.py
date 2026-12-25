@@ -338,14 +338,54 @@ def _format_error_message(body: dict[str, Any]) -> str:
     return f"OCR.space falhou ao processar o arquivo (OCRExitCode={exit_code})."
 
 
+def _extract_overlay_words(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extrai palavras com coordenadas do TextOverlay retornado pela OCR.space."""
+    overlay = item.get("TextOverlay")
+    if not isinstance(overlay, dict):
+        return []
+    raw_lines = overlay.get("Lines")
+    if not isinstance(raw_lines, list):
+        return []
+    words_out: list[dict[str, Any]] = []
+    for line in raw_lines:
+        if not isinstance(line, dict):
+            continue
+        raw_words = line.get("Words")
+        if not isinstance(raw_words, list):
+            continue
+        line_text = " ".join(str(w.get("WordText") or "") for w in raw_words if isinstance(w, dict))
+        if PCI_WATERMARK_LINE_RE.search(line_text):
+            continue
+        for w in raw_words:
+            if not isinstance(w, dict):
+                continue
+            txt = CID_PATTERN.sub("", str(w.get("WordText") or "")).strip()
+            if not txt:
+                continue
+            left = float(w.get("Left") or 0.0)
+            top = float(w.get("Top") or 0.0)
+            width = float(w.get("Width") or 0.0)
+            height = float(w.get("Height") or 0.0)
+            words_out.append(
+                {
+                    "text": txt,
+                    "x0": left,
+                    "x1": left + max(width, 1.0),
+                    "top": top,
+                    "bottom": top + max(height, 1.0),
+                }
+            )
+    return words_out
+
+
 def _process_chunk_ocr_space(
     chunk_pdf_bytes: bytes,
     chunk_label: str,
     api_key: str,
     *,
     timeout: float = 90.0,
-) -> tuple[bytes | None, list[str]]:
-    """Envia um chunk PDF para OCR.space; retorna `(searchable_pdf_bytes, parsed_texts)`."""
+) -> tuple[bytes | None, list[str], list[list[dict[str, Any]]]]:
+    """Envia um chunk PDF para OCR.space; retorna `(searchable_pdf_bytes, parsed_texts, overlay_pages)`."""
     response = httpx.post(
         OCR_SPACE_API_URL,
         headers={"apikey": api_key},
@@ -355,6 +395,7 @@ def _process_chunk_ocr_space(
             "OCREngine": "2",
             "isCreateSearchablePdf": "true",
             "isSearchablePdfHideTextLayer": "true",
+            "isOverlayRequired": "true",
             "scale": "true",
         },
         timeout=timeout,
@@ -374,10 +415,12 @@ def _process_chunk_ocr_space(
 
     parsed_results = body.get("ParsedResults") or []
     parsed_texts: list[str] = []
+    overlay_pages: list[list[dict[str, Any]]] = []
     if isinstance(parsed_results, list):
         for item in parsed_results:
             if isinstance(item, dict):
                 parsed_texts.append(str(item.get("ParsedText") or ""))
+                overlay_pages.append(_extract_overlay_words(item))
 
     pdf_url = str(body.get("SearchablePDFURL") or "").strip()
     searchable_bytes: bytes | None = None
@@ -394,7 +437,7 @@ def _process_chunk_ocr_space(
             "OCR.space API não retornou SearchablePDFURL nem ParsedText."
         )
 
-    return searchable_bytes, parsed_texts
+    return searchable_bytes, parsed_texts, overlay_pages
 
 
 def ocr_pdf_with_ocr_space(
@@ -489,6 +532,7 @@ def ocr_pdf_with_ocr_space(
     total_chunks = len(chunks)
     pdf_by_order: dict[int, bytes | None] = {}
     texts_by_order: dict[int, list[str]] = {}
+    overlay_by_order: dict[int, list[list[dict[str, Any]]]] = {}
     chunks_ok = 0
     chunk_errors: list[str] = []
     pages_done = 0
@@ -506,9 +550,15 @@ def ocr_pdf_with_ocr_space(
         for future in as_completed(future_to_meta):
             idx, start, end = future_to_meta[future]
             try:
-                searchable_bytes, parsed_texts = future.result()
+                res = future.result()
+                if len(res) == 3:
+                    searchable_bytes, parsed_texts, chunk_overlay = res
+                else:
+                    searchable_bytes, parsed_texts = res  # type: ignore[misc]
+                    chunk_overlay = []
                 pdf_by_order[idx] = searchable_bytes
                 texts_by_order[idx] = parsed_texts
+                overlay_by_order[idx] = chunk_overlay
                 chunks_ok += 1
             except Exception as exc:
                 chunk_errors.append(f"chunk {idx + 1}: {exc}")
@@ -542,9 +592,12 @@ def ocr_pdf_with_ocr_space(
 
     chunks_summary = f"{total_chunks} enviados, {chunks_ok} OK"
     clean_parsed_pages: list[str] = []
+    combined_overlay_pages: list[list[dict[str, Any]]] = []
     for idx in range(total_chunks):
         for page_txt in texts_by_order.get(idx, []):
             clean_parsed_pages.append(sanitize_exam_text(page_txt))
+        for page_words in overlay_by_order.get(idx, []):
+            combined_overlay_pages.append(page_words)
     combined_parsed_text = "\f".join(clean_parsed_pages).strip()
 
     has_all_pdfs = all(pdf_by_order.get(idx) for idx in range(total_chunks))
@@ -628,6 +681,7 @@ def ocr_pdf_with_ocr_space(
         "chunks_summary": chunks_summary,
         "text_sample": text_sample,
         "parsed_text": combined_parsed_text if combined_parsed_text else None,
+        "overlay_pages": combined_overlay_pages,
         "duration_ms": duration_ms,
     }
 

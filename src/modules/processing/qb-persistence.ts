@@ -63,6 +63,7 @@ export interface ReusedQbExamBundle {
     materialRefs: string[];
     officialStatus: string;
     officialValue: string | null;
+    w?: number | null;
   }>;
   materials: Array<{
     id: string;
@@ -402,6 +403,7 @@ export function buildCanonicalV2ExportPayload(input: {
     materialRefs: string[];
     officialStatus: string;
     officialValue: string | null;
+    w?: number | null;
   }>;
   attemptsByNumber: Map<number, { status: string; value: string | null }>;
   reviewRequired?: number[];
@@ -428,6 +430,7 @@ export function buildCanonicalV2ExportPayload(input: {
       t: q.questionType ?? 'TRUE_FALSE',
       s: q.statement,
       ...(q.alternatives ? { a: q.alternatives } : {}),
+      ...(q.w !== undefined && q.w !== null ? { w: q.w } : {}),
       m: q.materialRefs,
       p: q.pages,
       c: [],

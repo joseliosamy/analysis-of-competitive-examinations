@@ -698,11 +698,22 @@ export class ImportService {
         );
 
         if (!revalidation.parsedPayload || revalidation.blockingErrorCount > 0) {
+          const blockingErrors = revalidation.issues
+            .filter((i) => i.severity === 'ERROR')
+            .map((i) => ({
+              questionNumber: i.questionNumber ?? null,
+              field: i.fieldPath,
+              code: i.code,
+              message: i.message,
+            }));
           throw new ImportError(
             'BLOCKING_ERRORS_PRESENT',
             422,
             `Não é possível confirmar: existem ${revalidation.blockingErrorCount} erro(s) impeditivo(s).`,
-            { blockingErrorCount: revalidation.blockingErrorCount },
+            {
+              blockingErrorCount: revalidation.blockingErrorCount,
+              blockingErrors,
+            },
           );
         }
 

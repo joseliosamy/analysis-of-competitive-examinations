@@ -19,12 +19,49 @@ export type UserAnswerState = 'ANSWERED' | 'BLANK' | 'MISSING';
 export type VoidPolicy = 'EXCLUDE_FROM_TOTAL' | 'AWARD_ALL' | 'CUSTOM_POINTS';
 export type QuestionOutcome = 'CORRECT' | 'INCORRECT' | 'BLANK' | 'VOID' | 'PENDING';
 
+export interface WeightRuleRange {
+  from: number;
+  to: number;
+  weight: number;
+  label?: string;
+}
+
 export interface ScoringRuleConfig {
   pointsPerCorrect: string | number;
   pointsPerWrong: string | number;
   pointsPerBlank: string | number;
   voidPolicy: VoidPolicy;
   allowNegativeScore: boolean;
+  weightRules?: WeightRuleRange[];
+}
+
+export function resolveQuestionWeight(
+  questionNumber: number,
+  explicitWeight?: string | number | null,
+  weightRules?: WeightRuleRange[] | null,
+): string | number {
+  if (weightRules && weightRules.length > 0) {
+    const ruleMatch = weightRules.find(
+      (r) => questionNumber >= r.from && questionNumber <= r.to && r.weight > 0,
+    );
+    if (ruleMatch && (explicitWeight === null || explicitWeight === undefined)) {
+      return ruleMatch.weight;
+    }
+  }
+  return explicitWeight ?? '1.0000';
+}
+
+export function applyWeightRulesToQuestions<T extends { questionNumber: number; weight?: string | number | null }>(
+  questions: T[],
+  weightRules?: WeightRuleRange[] | null,
+): T[] {
+  if (!weightRules || weightRules.length === 0) return questions;
+  return questions.map((q) => {
+    const ruleMatch = weightRules.find(
+      (r) => q.questionNumber >= r.from && q.questionNumber <= r.to && r.weight > 0,
+    );
+    return ruleMatch ? { ...q, weight: ruleMatch.weight } : q;
+  });
 }
 
 export interface QuestionEvaluationInput {
@@ -140,7 +177,10 @@ export function evaluateSingleQuestion(
   const pc4 = parseToScaled4(rule.pointsPerCorrect, SCALE_4);
   const pw4 = parseToScaled4(rule.pointsPerWrong, 0n);
   const pb4 = parseToScaled4(rule.pointsPerBlank, 0n);
-  const qWeight4 = parseToScaled4(question.weight ?? '1.0000', SCALE_4);
+  const qWeight4 = parseToScaled4(
+    resolveQuestionWeight(question.questionNumber, question.weight, rule.weightRules),
+    SCALE_4,
+  );
   const sWeight4 = parseToScaled4(subjectWeight, SCALE_4);
 
   if (qWeight4 <= 0n || sWeight4 <= 0n) {

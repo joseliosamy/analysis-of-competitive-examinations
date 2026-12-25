@@ -132,3 +132,29 @@ def test_extract_omr_mc_triggers_ocr_space_fallback(monkeypatch) -> None:
     assert body["ocr_provider"] == "ocr_space"
     assert body["ocr_requests_used"] == 1
     assert "1 B" in body["ocr_text"]
+
+
+def test_metadata_extractor_detects_ibge_2010_weight_rules() -> None:
+    cover = (
+        "FUNDAÇÃO CESGRANRIO\n"
+        "IBGE - RECENSEADOR 2010\n"
+        "PROVA BRANCA\n"
+        "Pontuação por faixa de questões:\n"
+        "Língua Portuguesa - Questões 1 a 5 — 1,0 ponto\n"
+        "Língua Portuguesa - Questões 6 a 10 — 2,0 pontos\n"
+        "Língua Portuguesa - Questões 11 a 20 — 2,0 pontos\n"
+        "Matemática - Questões 21 a 25 — 1,0 ponto\n"
+        "Matemática - Questões 26 a 30 — 2,0 pontos\n"
+        "Conhecimentos Técnicos - Questões 31 a 40 — 2,0 pontos\n"
+        "Conhecimentos Técnicos - Questões 41 a 50 — 3,0 pontos\n"
+    )
+    meta = extract_exam_metadata(cover)
+    rules = meta["weight_rules"]
+    assert len(rules) == 7
+    assert rules[0]["from"] == 1 and rules[0]["to"] == 5 and rules[0]["weight"] == 1.0
+    assert rules[1]["from"] == 6 and rules[1]["to"] == 10 and rules[1]["weight"] == 2.0
+    assert rules[2]["from"] == 11 and rules[2]["to"] == 20 and rules[2]["weight"] == 2.0
+    assert rules[3]["from"] == 21 and rules[3]["to"] == 25 and rules[3]["weight"] == 1.0
+    assert rules[4]["from"] == 26 and rules[4]["to"] == 30 and rules[4]["weight"] == 2.0
+    assert rules[5]["from"] == 31 and rules[5]["to"] == 40 and rules[5]["weight"] == 2.0
+    assert rules[6]["from"] == 41 and rules[6]["to"] == 50 and rules[6]["weight"] == 3.0

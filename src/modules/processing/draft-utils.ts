@@ -1,5 +1,260 @@
 import type { CompactV2ImportPayload } from '@/modules/imports/compact-v2-adapter';
 
+export interface WeightRuleRange {
+  from: number;
+  to: number;
+  weight: number;
+  label?: string;
+}
+
+export interface BlockingDraftError {
+  questionNumber: number | null;
+  field: string;
+  code: string;
+  message: string;
+  targetTab: 'answers' | 'official' | 'text' | 'classifications';
+}
+
+export interface PerQuestionScoreRow {
+  n: number;
+  tipo: string;
+  respostaUsuario: string;
+  gabaritoOficial: string;
+  status: 'Acerto' | 'Erro' | 'Em branco' | 'Anulada' | 'Pendente';
+  peso: number;
+  pontos: number;
+  qtdAlternativas: number;
+}
+
+export function resolveDraftQuestionWeight(
+  questionNumber: number,
+  explicitWeight?: number | null,
+  weightRules?: WeightRuleRange[] | null,
+): number {
+  if (weightRules && weightRules.length > 0) {
+    const matched = weightRules.find(
+      (r) => questionNumber >= r.from && questionNumber <= r.to && r.weight > 0,
+    );
+    if (matched) return matched.weight;
+  }
+  return explicitWeight && explicitWeight > 0 ? explicitWeight : 1;
+}
+
+/**
+ * Coleta todos os erros impeditivos reais do rascunho v2.0 (espelha regras do validator.ts).
+ */
+export function collectBlockingDraftErrors(draft: CompactV2ImportPayload): BlockingDraftError[] {
+  const errors: BlockingDraftError[] = [];
+  const seenNumbers = new Set<number>();
+
+  for (const q of draft.questions) {
+    const rawType = (q.t || 'TRUE_FALSE').trim().toUpperCase();
+    const isMC = rawType === 'SINGLE_CHOICE' || rawType === 'MULTIPLE_CHOICE';
+
+    if (seenNumbers.has(q.n)) {
+      errors.push({
+        questionNumber: q.n,
+        field: `questions[${q.n}].n`,
+        code: 'DUPLICATE_QUESTION_NUMBER',
+        message: `Questão #${q.n}: número de questão duplicado no rascunho.`,
+        targetTab: 'text',
+      });
+    }
+    seenNumbers.add(q.n);
+
+    if (!q.s || !q.s.trim()) {
+      errors.push({
+        questionNumber: q.n,
+        field: `questions[${q.n}].s`,
+        code: 'EMPTY_STATEMENT',
+        message: `Questão #${q.n}: enunciado está vazio.`,
+        targetTab: 'text',
+      });
+    }
+
+    const validKeys = new Set<string>();
+    if (isMC) {
+      const opts = q.a ?? [];
+      if (opts.length < 2) {
+        errors.push({
+          questionNumber: q.n,
+          field: `questions[${q.n}].a`,
+          code: 'MISSING_OPTIONS',
+          message: `Questão #${q.n} (${rawType}): exige pelo menos 2 alternativas em "a".`,
+          targetTab: 'text',
+        });
+      }
+      for (const [rawKey] of opts) {
+        const k = (rawKey ?? '').trim().toUpperCase();
+        if (!k) continue;
+        if (validKeys.has(k)) {
+          errors.push({
+            questionNumber: q.n,
+            field: `questions[${q.n}].a`,
+            code: 'DUPLICATE_OPTION_KEY',
+            message: `Questão #${q.n}: alternativa "${k}" duplicada.`,
+            targetTab: 'text',
+          });
+        }
+        validKeys.add(k);
+      }
+    } else {
+      validKeys.add('TRUE');
+      validKeys.add('FALSE');
+    }
+
+    const gStatus = q.g.status.trim().toUpperCase();
+    if (
+      gStatus === 'FINAL' ||
+      gStatus === 'VALID' ||
+      gStatus === 'CONFIRMED' ||
+      gStatus === 'DEFINED' ||
+      gStatus === 'PROVISIONAL'
+    ) {
+      const gVal = normalizeChoice(q.g.value, q.t);
+      if (!gVal) {
+        errors.push({
+          questionNumber: q.n,
+          field: `questions[${q.n}].g`,
+          code: 'MISSING_OFFICIAL_ANSWER_VALUE',
+          message: `Questão #${q.n}: gabarito marcado como definido, mas sem valor informado.`,
+          targetTab: 'official',
+        });
+      } else if (validKeys.size > 0 && !validKeys.has(gVal)) {
+        errors.push({
+          questionNumber: q.n,
+          field: `questions[${q.n}].g`,
+          code: 'OFFICIAL_ANSWER_OUT_OF_OPTIONS',
+          message: `Questão #${q.n}: gabarito "${gVal}" não corresponde às alternativas (${Array.from(validKeys).join(', ')}).`,
+          targetTab: 'official',
+        });
+      }
+    }
+
+    const uStatus = q.u.status.trim().toUpperCase();
+    if (uStatus === 'ANSWERED') {
+      const uVal = normalizeChoice(q.u.value, q.t);
+      if (uVal && validKeys.size > 0 && !validKeys.has(uVal)) {
+        errors.push({
+          questionNumber: q.n,
+          field: `questions[${q.n}].u`,
+          code: 'USER_ANSWER_OUT_OF_OPTIONS',
+          message: `Questão #${q.n}: resposta "${uVal}" não corresponde às alternativas (${Array.from(validKeys).join(', ')}).`,
+          targetTab: 'answers',
+        });
+      }
+    }
+  }
+
+  return errors;
+}
+
+export function computePerQuestionBreakdown(draft: CompactV2ImportPayload): PerQuestionScoreRow[] {
+  const scoring = draft.exam.scoring ?? {
+    correct: 1,
+    wrong: -1,
+    blank: 0,
+    void_policy: 'AWARD_TO_ALL',
+    allow_negative: true,
+  };
+  const voidPolicy = normalizeVoidPolicyKey(scoring.void_policy);
+  const weightRules = scoring.weight_rules;
+
+  return draft.questions.map((q) => {
+    const peso = resolveDraftQuestionWeight(q.n, q.w, weightRules);
+    const gStatus = q.g.status.toUpperCase();
+    const uStatus = q.u.status.toUpperCase();
+    const isVoid = gStatus === 'VOID';
+    const isUnknownKey = gStatus === 'UNKNOWN';
+    const userNorm = uStatus === 'ANSWERED' ? normalizeChoice(q.u.value, q.t) : null;
+    const offNorm = !isVoid && !isUnknownKey ? normalizeChoice(q.g.value, q.t) : null;
+
+    const formatVal = (val: string | null) => {
+      if (!val) return '—';
+      if (q.t?.toUpperCase() === 'TRUE_FALSE') {
+        if (val === 'TRUE') return 'C';
+        if (val === 'FALSE') return 'E';
+      }
+      return val;
+    };
+
+    const respostaUsuario =
+      uStatus === 'BLANK'
+        ? 'Branco'
+        : uStatus === 'UNREADABLE'
+          ? 'Ilegível'
+          : uStatus === 'ANSWERED'
+            ? formatVal(userNorm)
+            : '—';
+    const gabaritoOficial = isVoid ? 'Anulada' : isUnknownKey ? 'Sem gabarito' : formatVal(offNorm);
+    const qtdAlternativas = q.t?.toUpperCase() === 'TRUE_FALSE' ? 2 : (q.a?.length ?? 0);
+
+    if (isVoid) {
+      const pts = voidPolicy === 'AWARD_ALL' ? Math.round(scoring.correct * peso * 100) / 100 : 0;
+      return {
+        n: q.n,
+        tipo: q.t,
+        respostaUsuario,
+        gabaritoOficial,
+        status: 'Anulada',
+        peso,
+        pontos: pts,
+        qtdAlternativas,
+      };
+    }
+
+    if (isUnknownKey) {
+      return {
+        n: q.n,
+        tipo: q.t,
+        respostaUsuario,
+        gabaritoOficial,
+        status: 'Pendente',
+        peso,
+        pontos: 0,
+        qtdAlternativas,
+      };
+    }
+
+    if (uStatus === 'BLANK' || uStatus === 'NOT_PROVIDED' || uStatus === 'UNREADABLE' || uStatus === 'UNKNOWN') {
+      return {
+        n: q.n,
+        tipo: q.t,
+        respostaUsuario,
+        gabaritoOficial,
+        status: uStatus === 'BLANK' ? 'Em branco' : 'Pendente',
+        peso,
+        pontos: Math.round(scoring.blank * peso * 100) / 100,
+        qtdAlternativas,
+      };
+    }
+
+    if (offNorm && userNorm && offNorm === userNorm) {
+      return {
+        n: q.n,
+        tipo: q.t,
+        respostaUsuario,
+        gabaritoOficial,
+        status: 'Acerto',
+        peso,
+        pontos: Math.round(scoring.correct * peso * 100) / 100,
+        qtdAlternativas,
+      };
+    }
+
+    return {
+      n: q.n,
+      tipo: q.t,
+      respostaUsuario,
+      gabaritoOficial,
+      status: 'Erro',
+      peso,
+      pontos: Math.round(scoring.wrong * peso * 100) / 100,
+      qtdAlternativas,
+    };
+  });
+}
+
 export interface DraftScoreSummary {
   expectedQuestions: number;
   extractedQuestions: number;
@@ -164,6 +419,7 @@ export function computeDraftSummary(draft: CompactV2ImportPayload): DraftScoreSu
   let maxPossibleScore = 0;
 
   for (const q of draft.questions) {
+    const peso = resolveDraftQuestionWeight(q.n, q.w, scoring.weight_rules);
     const gStatus = q.g.status.toUpperCase();
     const uStatus = q.u.status.toUpperCase();
     const isVoid = gStatus === 'VOID';
@@ -190,18 +446,18 @@ export function computeDraftSummary(draft: CompactV2ImportPayload): DraftScoreSu
     if (isVoid) {
       if (voidPolicy === 'AWARD_ALL') {
         awardedVoidCount += 1;
-        rawScore += scoring.correct;
-        maxPossibleScore += scoring.correct;
+        rawScore += scoring.correct * peso;
+        maxPossibleScore += scoring.correct * peso;
       }
       continue;
     }
 
     if (isUnknownKey) continue;
 
-    maxPossibleScore += scoring.correct;
+    maxPossibleScore += scoring.correct * peso;
 
     if (uStatus === 'BLANK' || uStatus === 'NOT_PROVIDED' || uStatus === 'UNREADABLE' || uStatus === 'UNKNOWN') {
-      rawScore += scoring.blank;
+      rawScore += scoring.blank * peso;
       continue;
     }
 
@@ -210,10 +466,10 @@ export function computeDraftSummary(draft: CompactV2ImportPayload): DraftScoreSu
     if (officialVal && userVal) {
       if (officialVal === userVal) {
         correctCount += 1;
-        rawScore += scoring.correct;
+        rawScore += scoring.correct * peso;
       } else {
         incorrectCount += 1;
-        rawScore += scoring.wrong;
+        rawScore += scoring.wrong * peso;
       }
     }
   }

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { ProcessingJobService } from '@/modules/processing/service';
+import { CommitBlockedError, ProcessingJobService } from '@/modules/processing/service';
 import { requireApiUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
 
@@ -26,6 +26,20 @@ export async function POST(
       { status: 200, headers: NO_INDEX_HEADERS },
     );
   } catch (err) {
+    if (err instanceof CommitBlockedError) {
+      console.error('[ConcursoAnalytics][ConfirmBlocked]', err.blockingErrors);
+      return NextResponse.json(
+        {
+          ok: false,
+          error: {
+            code: 'BLOCKING_ERRORS_PRESENT',
+            message: err.message,
+            blocking_errors: err.blockingErrors,
+          },
+        },
+        { status: 422, headers: NO_INDEX_HEADERS },
+      );
+    }
     const msg = err instanceof Error ? err.message : 'Não foi possível confirmar a importação.';
     const status = msg.includes('não encontrado') ? 404 : 422;
     return NextResponse.json(
