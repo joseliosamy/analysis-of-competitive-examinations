@@ -13,6 +13,9 @@ export const DEFAULT_LIMITS_CONFIG = {
   renderMonthlyHoursLimit: 750,
   visionMonthlyPagesLimit: 1000,
   visionCircuitBreakerPct: 90,
+  ocrSpaceDailyRequestLimit: 500,
+  ocrSpaceMonthlyRequestLimit: 25_000,
+  ocrSpaceCircuitBreakerPct: 90,
 } as const;
 
 export const updateLimitsConfigSchema = z.object({
@@ -27,6 +30,9 @@ export const updateLimitsConfigSchema = z.object({
   renderMonthlyHoursLimit: z.coerce.number().int().min(1).max(10_000).optional(),
   visionMonthlyPagesLimit: z.coerce.number().int().min(1).max(1_000_000).optional(),
   visionCircuitBreakerPct: z.coerce.number().int().min(10).max(100).optional(),
+  ocrSpaceDailyRequestLimit: z.coerce.number().int().min(1).max(1_000_000).optional(),
+  ocrSpaceMonthlyRequestLimit: z.coerce.number().int().min(1).max(10_000_000).optional(),
+  ocrSpaceCircuitBreakerPct: z.coerce.number().int().min(10).max(100).optional(),
 });
 
 export type UpdateLimitsConfigInput = z.infer<typeof updateLimitsConfigSchema>;
@@ -43,6 +49,9 @@ export interface IntegrationLimitsConfigDto {
   renderMonthlyHoursLimit: number;
   visionMonthlyPagesLimit: number;
   visionCircuitBreakerPct: number;
+  ocrSpaceDailyRequestLimit: number;
+  ocrSpaceMonthlyRequestLimit: number;
+  ocrSpaceCircuitBreakerPct: number;
   updatedAt: string | null;
 }
 
@@ -77,6 +86,18 @@ export interface VisionQuotaCheckResult {
   pagesThisMonth: number;
   monthlyLimit: number;
   pagesPct: number;
+  circuitBreakerPct: number;
+}
+
+export interface OcrSpaceQuotaCheckResult {
+  allowed: boolean;
+  reason: string | null;
+  requestsToday: number;
+  requestsThisMonth: number;
+  dailyLimit: number;
+  monthlyLimit: number;
+  dailyPct: number;
+  monthlyPct: number;
   circuitBreakerPct: number;
 }
 
@@ -146,6 +167,17 @@ export interface UsageDashboardSummaryDto {
     circuitBreakerPct: number;
     blockedByLimitCount: number;
   };
+  ocrSpace: {
+    requestsToday: number;
+    requestsThisMonth: number;
+    requestsInPeriod: number;
+    dailyLimit: number;
+    monthlyLimit: number;
+    dailyPct: number;
+    monthlyPct: number;
+    circuitBreakerPct: number;
+    blockedByLimitCount: number;
+  };
   dailySeries: UsageDailyPoint[];
 }
 
@@ -154,6 +186,9 @@ export const CIRCUIT_BREAKER_MESSAGE =
 
 export const VISION_CIRCUIT_BREAKER_MESSAGE =
   'OCR em nuvem (Google Cloud Vision) pausado pela trava de segurança da cota mensal gratuita.';
+
+export const OCR_SPACE_CIRCUIT_BREAKER_MESSAGE =
+  'OCR em nuvem (OCR.space) pausado pela trava de segurança do plano gratuito.';
 
 /**
  * Estima horas ativas do Render (free tier com spin-down de 15 min)

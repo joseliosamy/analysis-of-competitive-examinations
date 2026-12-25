@@ -73,7 +73,7 @@ function ProgressBar({
 
 const EXTERNAL_LINKS = [
   { label: 'Google AI Studio', href: 'https://aistudio.google.com/' },
-  { label: 'Google Cloud Vision', href: 'https://console.cloud.google.com/apis/api/vision.googleapis.com/metrics' },
+  { label: 'OCR.space', href: 'https://ocr.space/ocrapi' },
   { label: 'Neon Console', href: 'https://console.neon.tech/' },
   { label: 'Cloudflare R2', href: 'https://dash.cloudflare.com/' },
   { label: 'Render Dashboard', href: 'https://dashboard.render.com/' },
@@ -144,6 +144,9 @@ export function AdminUsagePanel({ initialSummary }: AdminUsagePanelProps) {
           renderMonthlyHoursLimit: limitsForm.renderMonthlyHoursLimit,
           visionMonthlyPagesLimit: limitsForm.visionMonthlyPagesLimit,
           visionCircuitBreakerPct: limitsForm.visionCircuitBreakerPct,
+          ocrSpaceDailyRequestLimit: limitsForm.ocrSpaceDailyRequestLimit,
+          ocrSpaceMonthlyRequestLimit: limitsForm.ocrSpaceMonthlyRequestLimit,
+          ocrSpaceCircuitBreakerPct: limitsForm.ocrSpaceCircuitBreakerPct,
         }),
       });
       const json = (await res.json()) as {
@@ -312,26 +315,38 @@ export function AdminUsagePanel({ initialSummary }: AdminUsagePanelProps) {
           </CardContent>
         </Card>
 
-        {/* Google Cloud Vision (OCR) */}
+        {/* OCR.space (Plano Grátis sem cartão) */}
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="flex items-center gap-2 text-sm font-semibold">
               <ScanText className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
-              Google Cloud Vision (OCR)
+              OCR.space (OCR gratuito)
             </CardTitle>
-            <Badge variant={trafficLightBadgeVariant(summary.vision.pagesPct)}>
-              Trava {summary.vision.circuitBreakerPct}%
+            <Badge
+              variant={trafficLightBadgeVariant(
+                Math.max(summary.ocrSpace.dailyPct, summary.ocrSpace.monthlyPct),
+              )}
+            >
+              Trava {summary.ocrSpace.circuitBreakerPct}%
             </Badge>
           </CardHeader>
           <CardContent className="space-y-3">
             <ProgressBar
-              label="Páginas OCR no mês (cota grátis)"
-              usedText={`${summary.vision.pagesThisMonth.toLocaleString('pt-BR')} / ${summary.vision.monthlyLimit.toLocaleString('pt-BR')} págs.`}
-              pct={summary.vision.pagesPct}
+              label="Requisições hoje (chunks ≤ 3 págs.)"
+              usedText={`${summary.ocrSpace.requestsToday.toLocaleString('pt-BR')} / ${summary.ocrSpace.dailyLimit.toLocaleString('pt-BR')}`}
+              pct={summary.ocrSpace.dailyPct}
+            />
+            <ProgressBar
+              label="Requisições no mês (cota grátis)"
+              usedText={`${summary.ocrSpace.requestsThisMonth.toLocaleString('pt-BR')} / ${summary.ocrSpace.monthlyLimit.toLocaleString('pt-BR')}`}
+              pct={summary.ocrSpace.monthlyPct}
             />
             <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-[var(--text-secondary)]">
-              <span>Período: {summary.vision.pagesInPeriod.toLocaleString('pt-BR')} págs.</span>
-              <span>Bloqueados pela trava: {summary.vision.blockedByLimitCount}</span>
+              <span>Período: {summary.ocrSpace.requestsInPeriod.toLocaleString('pt-BR')} reqs.</span>
+              <span>Bloqueados pela trava: {summary.ocrSpace.blockedByLimitCount}</span>
+              {summary.vision.pagesThisMonth > 0 ? (
+                <span>Histórico Vision: {summary.vision.pagesThisMonth} págs.</span>
+              ) : null}
             </div>
           </CardContent>
         </Card>
@@ -662,35 +677,51 @@ export function AdminUsagePanel({ initialSummary }: AdminUsagePanelProps) {
                 />
               </div>
               <div className="space-y-1">
-                <label htmlFor="lim-vision-pages" className="text-[11px] text-[var(--text-secondary)]">
-                  Vision OCR págs./mês
+                <label htmlFor="lim-ocr-day" className="text-[11px] text-[var(--text-secondary)]">
+                  OCR.space req/dia
                 </label>
                 <Input
-                  id="lim-vision-pages"
+                  id="lim-ocr-day"
                   type="number"
-                  value={limitsForm.visionMonthlyPagesLimit}
+                  value={limitsForm.ocrSpaceDailyRequestLimit}
                   onChange={(e) =>
                     setLimitsForm((prev) => ({
                       ...prev,
-                      visionMonthlyPagesLimit: Number(e.target.value) || 1000,
+                      ocrSpaceDailyRequestLimit: Number(e.target.value) || 500,
                     }))
                   }
                 />
               </div>
               <div className="space-y-1">
-                <label htmlFor="lim-vision-pct" className="text-[11px] text-[var(--text-secondary)]">
-                  Trava Vision (%)
+                <label htmlFor="lim-ocr-month" className="text-[11px] text-[var(--text-secondary)]">
+                  OCR.space req/mês
                 </label>
                 <Input
-                  id="lim-vision-pct"
+                  id="lim-ocr-month"
                   type="number"
-                  min={10}
-                  max={100}
-                  value={limitsForm.visionCircuitBreakerPct}
+                  value={limitsForm.ocrSpaceMonthlyRequestLimit}
                   onChange={(e) =>
                     setLimitsForm((prev) => ({
                       ...prev,
-                      visionCircuitBreakerPct: Number(e.target.value) || 90,
+                      ocrSpaceMonthlyRequestLimit: Number(e.target.value) || 25000,
+                    }))
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="lim-ocr-pct" className="text-[11px] text-[var(--text-secondary)]">
+                  Trava OCR.space (%)
+                </label>
+                <Input
+                  id="lim-ocr-pct"
+                  type="number"
+                  min={10}
+                  max={100}
+                  value={limitsForm.ocrSpaceCircuitBreakerPct}
+                  onChange={(e) =>
+                    setLimitsForm((prev) => ({
+                      ...prev,
+                      ocrSpaceCircuitBreakerPct: Number(e.target.value) || 90,
                     }))
                   }
                 />
