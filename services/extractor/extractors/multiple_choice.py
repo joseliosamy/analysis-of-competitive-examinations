@@ -15,20 +15,27 @@ from extractors.cebraspe_exam import (
     ExtractedQuestion,
 )
 from extractors.cebraspe_key import KeyExtractionResult
+from ocr_space import sanitize_exam_text
 
 # Padroes de inicio de questao:
 # 1) "QUESTAO 1", "Questao 01:"
-# 2) "1. Texto...", "01) Texto..."
-# 3) Numero isolado na linha: "1", "02", "65" (padrao oficial FGV!)
+# 2) "1. Texto...", "01) Texto...", "1 - Texto...", "01 Texto..."
+# 3) Numero isolado na linha: "1", "02", "65" (padrao oficial FGV/Cesgranrio)
 QUESTION_START_RE = re.compile(
-    r"^(?:QUEST[ÃA]O\s+(\d{1,3})\s*[:.\-]?\s*|(\d{1,3})\s*[.)\-:]\s+)(.*)$",
+    r"^(?:QUEST[ÃA]O\s+0?(\d{1,3})\s*[:.\-)]?\s*|0?(\d{1,3})\s*(?:[.)\-:]\s+|\s+-\s+)|0?(\d{1,3})\s+)(.*)$",
     re.IGNORECASE,
 )
-BARE_QUESTION_NUM_RE = re.compile(r"^(\d{1,3})$")
+BARE_QUESTION_NUM_RE = re.compile(r"^0?(\d{1,3})$")
 
-# Padroes de alternativa: (A) texto | A) texto | A. texto | A - texto
+# Evita falsos positivos de datas/intervalos (ex.: "15 de maio de 2010", "1 a 5")
+DATE_OR_RANGE_RE = re.compile(
+    r"^(?:de\s+)?(?:janeiro|fevereiro|mar[çc]o|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|a\s+\d+|mil|milh[õo]es|%|horas?\b|minutos?\b|anos?\b|dias?\b)",
+    re.IGNORECASE,
+)
+
+# Padroes de alternativa: (A) texto | A) texto | A. texto | a) texto | A - texto | A: texto
 ALT_START_RE = re.compile(
-    r"^(?:\(([A-Ea-e])\)|([A-Ea-e])[).:\-])\s*(.+)$",
+    r"^(?:\(([A-Ea-e])\)|([A-Ea-e])(?:\s*[).:]|\s*-\s+))\s*(.+)$",
 )
 
 # Padroes de texto de apoio compartilhado
@@ -43,6 +50,8 @@ NOISE_LINE_RES = [
     re.compile(r"^FUNDA[ÇC][ÃA]O\s+GET[ÚU]LIO\s+VARGAS\b", re.IGNORECASE),
     re.compile(r"^FUNDA[ÇC][ÃA]O\s+CARLOS\s+CHAGAS\b", re.IGNORECASE),
     re.compile(r"^FUNDA[ÇC][ÃA]O\s+VUNESP\b", re.IGNORECASE),
+    re.compile(r"^FUNDA[ÇC][ÃA]O\s+CESGRANRIO\b", re.IGNORECASE),
+    re.compile(r"^CESGRANRIO\s*(?:\-|\|)?\s*$", re.IGNORECASE),
     re.compile(r"^FGV\s*(?:Conhecimento|\-|\|)?\s*$", re.IGNORECASE),
     re.compile(r"^FCC\s*(?:\-|\|)?\s*$", re.IGNORECASE),
     re.compile(r"^VUNESP\s*(?:\-|\|)?\s*$", re.IGNORECASE),
@@ -87,7 +96,7 @@ def _extract_pages_lines(pdf_path: str | Path) -> list[tuple[int, list[str]]]:
 
             words = page.extract_words(keep_blank_chars=False, use_text_flow=False)
             if not words:
-                text = page.extract_text() or ""
+                text = sanitize_exam_text(page.extract_text() or "")
                 lines = [ln.strip() for ln in text.splitlines() if not _is_noise_line(ln)]
                 pages_out.append((idx, lines))
                 continue
@@ -132,10 +141,11 @@ def _extract_pages_lines(pdf_path: str | Path) -> list[tuple[int, list[str]]]:
                     yb = round(float(w["top"]) / 4.0) * 4
                     rows.setdefault(yb, []).append(w)
                 for yb in sorted(rows.keys()):
-                    line = " ".join(
+                    raw_line = " ".join(
                         w["text"] for w in sorted(rows[yb], key=lambda item: float(item["x0"]))
                     ).strip()
-                    if not _is_noise_line(line):
+                    line = sanitize_exam_text(raw_line)
+                    if line and not _is_noise_line(line):
                         page_lines.append(line)
 
             pages_out.append((idx, page_lines))
@@ -288,13 +298,15 @@ def extract_mc_exam_from_pages(
                     )
                     continue
 
-            # Caso B: "QUESTAO N" ou "N. texto" / "N) texto"
+            # Caso B: "QUESTAO N", "N. texto", "N) texto", "N - texto" ou "N texto"
             qm = QUESTION_START_RE.match(line)
             if qm:
-                num_str = qm.group(1) or qm.group(2)
-                rest = (qm.group(3) or "").strip()
+                num_str = qm.group(1) or qm.group(2) or qm.group(3)
+                rest = (qm.group(4) or "").strip()
                 q_num = int(num_str)
                 has_explicit_prefix = bool(qm.group(1))
+                is_bare_inline = bool(qm.group(3))
+                is_date_or_range = bool(DATE_OR_RANGE_RE.match(rest))
                 is_expected_next = (
                     has_explicit_prefix
                     or (last_confirmed_q == 0 and 1 <= q_num <= 5)
@@ -306,7 +318,14 @@ def extract_mc_exam_from_pages(
                     or len(current_alts) >= 3
                     or current_alt_letter in ("D", "E")
                 )
-                if 1 <= q_num <= 300 and (has_explicit_prefix or len(rest) >= 4) and is_expected_next and current_ready:
+                min_rest_len = 8 if is_bare_inline else 4
+                if (
+                    1 <= q_num <= 300
+                    and not is_date_or_range
+                    and (has_explicit_prefix or len(rest) >= min_rest_len)
+                    and is_expected_next
+                    and current_ready
+                ):
                     if in_material:
                         flush_material()
                     flush_question()
@@ -497,6 +516,26 @@ class _BaseMultipleChoiceExtractor(BoardExtractor):
             flag_all_for_review=self._flag_all_for_review,
         )
 
+    def extract_exam_from_text(
+        self,
+        clean_text: str,
+        expected_questions: int = 0,
+    ) -> ExamExtractionResult:
+        """Extrai questões diretamente de texto puro sanitizado (ex.: fallback ParsedText)."""
+        raw_pages = clean_text.split("\f") if "\f" in clean_text else [clean_text]
+        pages_lines: list[tuple[int, list[str]]] = []
+        for idx, page_txt in enumerate(raw_pages, start=1):
+            sanitized = sanitize_exam_text(page_txt)
+            lines = [ln.strip() for ln in sanitized.splitlines() if ln.strip() and not _is_noise_line(ln)]
+            if lines:
+                pages_lines.append((idx, lines))
+        return extract_mc_exam_from_pages(
+            pages_lines,
+            board_id=self.board_id,
+            expected_questions=expected_questions,
+            flag_all_for_review=self._flag_all_for_review,
+        )
+
     def extract_key(
         self,
         pdf_path: str | Path,
@@ -506,7 +545,7 @@ class _BaseMultipleChoiceExtractor(BoardExtractor):
         texts: list[str] = []
         with pdfplumber.open(Path(pdf_path)) as pdf:
             for page in pdf.pages:
-                texts.append(page.extract_text() or "")
+                texts.append(sanitize_exam_text(page.extract_text() or ""))
         return extract_mc_key_from_text(
             "\n".join(texts),
             board_id=self.board_id,
@@ -564,12 +603,32 @@ class VUNESPExtractor(_BaseMultipleChoiceExtractor):
         return min(1.0, score)
 
 
+class CesgranrioExtractor(_BaseMultipleChoiceExtractor):
+    board_id = "CESGRANRIO"
+
+    def detect(self, pdf_text: str) -> float:
+        upper = pdf_text.upper()
+        score = 0.0
+        if "FUNDAÇÃO CESGRANRIO" in upper or "FUNDACAO CESGRANRIO" in upper:
+            score += 0.70
+        elif re.search(r"\bCESGRANRIO\b", upper):
+            score += 0.65
+        if len(re.findall(r"(?m)^\s*\([A-E]\)\s+", pdf_text)) >= 4:
+            score += 0.20
+        return min(1.0, score)
+
+
 class GenericMultipleChoiceExtractor(_BaseMultipleChoiceExtractor):
     board_id = "GENERIC_MC"
     _flag_all_for_review = True
 
     def detect(self, pdf_text: str) -> float:
-        matches = len(re.findall(r"(?m)^\s*(?:\([A-E]\)|[A-E][).])\s+", pdf_text))
+        matches = len(
+            re.findall(
+                r"(?m)^\s*(?:\([A-Ea-e]\)|[A-Ea-e](?:\s*[).:]|\s*-\s+))\s+",
+                pdf_text,
+            )
+        )
         if matches >= 8:
             return 0.45
         if matches >= 4:

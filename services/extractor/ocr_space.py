@@ -1,13 +1,13 @@
-"""OCR em nuvem via OCR.space API (plano gratuito sem cartão) com geração de PDF pesquisável.
+r"""OCR em nuvem via OCR.space API (plano gratuito sem cartão) com geração de PDF pesquisável.
 
 - PDFs que já possuem camada de texto válida NÃO chamam a API.
-- Divide o PDF em chunks de até 3 páginas (limite do plano grátis da OCR.space).
-- Se algum chunk ultrapassar ~950 KB (limite de 1 MB), reduz automaticamente para 2 ou 1 página.
-- Se 1 página ainda exceder 950 KB, tenta compressão leve; se continuar acima do limite, retorna
-  erro explícito com diagnóstico técnico ("Chunk excedeu 1 MB (tamanho: X KB)").
-- Envia chunks em paralelo controlado (ThreadPoolExecutor(max_workers=3)) para
-  POST https://api.ocr.space/parse/image com OCREngine=2 e language=por.
+- Detecta automaticamente fontes corrompidas com padrões `(cid:\d+)` (> 15% do texto ou < 40 chars
+  úteis/página após limpeza de `(cid:\d+)` e marcas d'água `pcimarkpci`).
+- Divide o PDF em chunks de até 3 páginas (limite do plano grátis da OCR.space) e <= 950 KB.
 - Guarda também o `ParsedText` de cada página do JSON retornado pela OCR.space.
+- Se `corrupted_font_detected == True` OU o PDF pesquisável devolvido ainda contiver `(cid:\d+)`,
+  ignora a camada corrompida do PDF e usa diretamente o `ParsedText` limpo
+  (`ocr_fallback_used="parsed_text_clean_cid"`).
 - Se o PDF pesquisável devolvido resultar em < 50 caracteres lidos pelo `pdfplumber`, usa
   automaticamente o `ParsedText` como fallback (`ocr_fallback_used="parsed_text"`).
 """
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -33,9 +34,15 @@ MIN_AVG_CHARS_PER_PAGE = 40.0
 MIN_PAGE_TEXT_CHARS = 15
 MIN_CHARS_AFTER_OCR = 50
 MAX_EMPTY_PAGE_RATIO = 0.5
+CID_CORRUPTION_RATIO_THRESHOLD = 0.15
 GARBAGE_LETTER_RATIO_THRESHOLD = 0.40
 GARBAGE_SYMBOL_RATIO_THRESHOLD = 0.25
 TEXT_SAMPLE_LENGTH = 400
+
+CID_PATTERN = re.compile(r"\(cid:\d+\)")
+PCI_WATERMARK_LINE_RE = re.compile(
+    r"(?im)^[^\n]*(?:pcimarkpci\b|(?:https?://)?www\.pciconcursos\.com\.br)[^\n]*$"
+)
 
 _NORMAL_PUNCT = set(".,;:()-/\"'?![]{}\u2013\u2014\u201c\u201d\u2018\u2019\u00ba\u00aa\u00b0%+")
 
@@ -53,6 +60,23 @@ class ExtractionDiagnosticError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.diagnostics = diagnostics or {}
+
+
+def sanitize_exam_text(text: str) -> str:
+    """Remove lixo `(cid:X)`, marcas d'água do PCI Concursos e normaliza espaços/quebras."""
+    if not text:
+        return ""
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = CID_PATTERN.sub("", cleaned)
+    cleaned = PCI_WATERMARK_LINE_RE.sub("", cleaned)
+    # Corrige hifenização de quebra de linha (ex.: "consti-\ntucional")
+    cleaned = re.sub(r"(?<=[A-Za-zÀ-ÿ])-\n(?=[a-zà-ÿ])", "", cleaned)
+    lines: list[str] = []
+    for raw_line in cleaned.split("\n"):
+        norm_line = re.sub(r"[ \t]{2,}", " ", raw_line).strip()
+        if norm_line:
+            lines.append(norm_line)
+    return "\n".join(lines).strip()
 
 
 def _is_garbled_text(text: str) -> bool:
@@ -77,16 +101,19 @@ def inspect_pdf_text_stats(
     pdf_path: str | Path,
     sample_pages: int | None = None,
 ) -> dict[str, Any]:
-    """Lê contagem total de páginas, caracteres extraíveis e amostra de texto via pdfplumber."""
+    """Lê contagem de páginas, caracteres úteis, proporção de `(cid:X)` e amostra de texto."""
     path = Path(pdf_path)
     if not path.exists():
         raise FileNotFoundError(f"PDF não encontrado: {path}")
 
     total_pages = 0
-    total_chars = 0
+    raw_total_chars = 0
+    cid_total_chars = 0
+    clean_total_chars = 0
     empty_pages = 0
     checked_pages = 0
-    collected_texts: list[str] = []
+    raw_texts: list[str] = []
+    clean_texts: list[str] = []
 
     with pdfplumber.open(str(path)) as pdf:
         total_pages = len(pdf.pages)
@@ -94,9 +121,12 @@ def inspect_pdf_text_stats(
             return {
                 "pages_total": 0,
                 "total_chars": 0,
+                "raw_chars": 0,
+                "cid_ratio": 0.0,
                 "avg_chars": 0.0,
                 "empty_ratio": 1.0,
                 "garbled": False,
+                "corrupted_font_detected": False,
                 "text_sample": "",
             }
         pages_to_scan = (
@@ -106,26 +136,43 @@ def inspect_pdf_text_stats(
         )
         for page in pages_to_scan:
             checked_pages += 1
-            text = (page.extract_text() or "").strip()
-            char_count = len(text)
-            total_chars += char_count
-            if char_count < MIN_PAGE_TEXT_CHARS:
+            raw_text = (page.extract_text() or "").strip()
+            raw_total_chars += len(raw_text)
+            cid_total_chars += sum(len(m.group(0)) for m in CID_PATTERN.finditer(raw_text))
+            clean_text = sanitize_exam_text(raw_text)
+            clean_chars = len(clean_text)
+            clean_total_chars += clean_chars
+            if clean_chars < MIN_PAGE_TEXT_CHARS:
                 empty_pages += 1
-            if text:
-                collected_texts.append(text)
+            if raw_text:
+                raw_texts.append(raw_text)
+            if clean_text:
+                clean_texts.append(clean_text)
 
-    combined = "\n".join(collected_texts)
-    avg_chars = total_chars / checked_pages if checked_pages > 0 else 0.0
+    combined_clean = "\n".join(clean_texts)
+    combined_raw = "\n".join(raw_texts)
+    avg_chars = clean_total_chars / checked_pages if checked_pages > 0 else 0.0
     empty_ratio = empty_pages / checked_pages if checked_pages > 0 else 1.0
-    garbled = _is_garbled_text("\n".join(collected_texts[:5]))
+    cid_ratio = cid_total_chars / raw_total_chars if raw_total_chars > 0 else 0.0
+    garbled = _is_garbled_text("\n".join(clean_texts[:5]))
+    corrupted_font_detected = (
+        cid_ratio > CID_CORRUPTION_RATIO_THRESHOLD
+        or (cid_total_chars > 0 and avg_chars < MIN_AVG_CHARS_PER_PAGE)
+        or garbled
+    )
+
+    sample = combined_clean[:TEXT_SAMPLE_LENGTH] if combined_clean else combined_raw[:TEXT_SAMPLE_LENGTH]
 
     return {
         "pages_total": total_pages,
-        "total_chars": total_chars,
+        "total_chars": clean_total_chars,
+        "raw_chars": raw_total_chars,
+        "cid_ratio": round(cid_ratio, 4),
         "avg_chars": avg_chars,
         "empty_ratio": empty_ratio,
         "garbled": garbled,
-        "text_sample": combined[:TEXT_SAMPLE_LENGTH],
+        "corrupted_font_detected": corrupted_font_detected,
+        "text_sample": sample,
     }
 
 
@@ -134,7 +181,9 @@ def needs_ocr(pdf_path: str | Path, sample_pages: int = 10) -> bool:
     stats = inspect_pdf_text_stats(pdf_path, sample_pages=sample_pages)
     if stats["pages_total"] == 0:
         return True
-    if stats["garbled"]:
+    if stats["corrupted_font_detected"] or stats["garbled"]:
+        return True
+    if stats["cid_ratio"] > CID_CORRUPTION_RATIO_THRESHOLD:
         return True
     if stats["avg_chars"] < MIN_AVG_CHARS_PER_PAGE or stats["empty_ratio"] > MAX_EMPTY_PAGE_RATIO:
         return True
@@ -201,8 +250,8 @@ def build_text_fallback_pdf(pages_text: list[str], output_pdf_path: str | Path) 
     line_height = 11
 
     for raw_page_text in pages_text:
-        lines = [ln.rstrip() for ln in (raw_page_text or "").splitlines()]
-        # Quebra em subpaginas se houver muitas linhas para nao sair da pagina
+        clean_page = sanitize_exam_text(raw_page_text or "")
+        lines = [ln.rstrip() for ln in clean_page.splitlines()]
         max_lines = max(1, int((top_y - 36) / line_height))
         slices = [lines[i : i + max_lines] for i in range(0, len(lines), max_lines)] or [[""]]
 
@@ -240,10 +289,7 @@ def split_pdf_chunks(
     max_pages: int = MAX_PAGES_PER_CHUNK,
     max_bytes: int = MAX_CHUNK_BYTES,
 ) -> list[tuple[int, int, bytes]]:
-    """Divide o PDF em chunks de até `max_pages` páginas e até `max_bytes` (~950 KB).
-
-    Retorna lista de `(start, end_exclusive, chunk_pdf_bytes)`.
-    """
+    """Divide o PDF em chunks de até `max_pages` páginas e até `max_bytes` (~950 KB)."""
     reader = PdfReader(str(input_pdf_path))
     total_pages = len(reader.pages)
     if total_pages == 0:
@@ -255,7 +301,6 @@ def split_pdf_chunks(
         span = min(max_pages, total_pages - cursor)
         chunk_bytes = _render_pages_bytes(reader, cursor, cursor + span)
 
-        # Reduz automaticamente de 3 -> 2 -> 1 página se ultrapassar o limite do plano grátis
         while len(chunk_bytes) > max_bytes and span > 1:
             span -= 1
             chunk_bytes = _render_pages_bytes(reader, cursor, cursor + span)
@@ -360,9 +405,10 @@ def ocr_pdf_with_ocr_space(
     max_workers: int = 3,
     chars_before_ocr: int = 0,
     pages_total: int = 0,
+    corrupted_font_detected: bool = False,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
-    """Executa OCR via OCR.space API e remonta um único PDF pesquisável (com fallback ParsedText)."""
+    """Executa OCR via OCR.space API e remonta um único PDF pesquisável (com fallback ParsedText limpo)."""
     resolved_key = (
         api_key if api_key is not None else os.environ.get("OCR_SPACE_API_KEY", "")
     ).strip()
@@ -495,16 +541,19 @@ def ocr_pdf_with_ocr_space(
         )
 
     chunks_summary = f"{total_chunks} enviados, {chunks_ok} OK"
-    all_parsed_texts: list[str] = []
+    clean_parsed_pages: list[str] = []
     for idx in range(total_chunks):
-        all_parsed_texts.extend(texts_by_order.get(idx, []))
+        for page_txt in texts_by_order.get(idx, []):
+            clean_parsed_pages.append(sanitize_exam_text(page_txt))
+    combined_parsed_text = "\f".join(clean_parsed_pages).strip()
 
     has_all_pdfs = all(pdf_by_order.get(idx) for idx in range(total_chunks))
     ocr_fallback_used: str | None = None
     chars_after_ocr = 0
     text_sample = ""
+    has_cid_after_ocr = False
 
-    if has_all_pdfs:
+    if has_all_pdfs and not corrupted_font_detected:
         writer = PdfWriter()
         for idx in range(total_chunks):
             chunk_reader = PdfReader(io.BytesIO(pdf_by_order[idx]))  # type: ignore[arg-type]
@@ -517,14 +566,22 @@ def ocr_pdf_with_ocr_space(
         after_stats = inspect_pdf_text_stats(out_path)
         chars_after_ocr = int(after_stats["total_chars"])
         text_sample = str(after_stats["text_sample"])
+        has_cid_after_ocr = float(after_stats["cid_ratio"]) > 0.0
 
-    combined_parsed_text = "\n".join(t for t in all_parsed_texts if t.strip()).strip()
-    if chars_after_ocr < MIN_CHARS_AFTER_OCR and combined_parsed_text:
-        build_text_fallback_pdf(all_parsed_texts, out_path)
+    # Se o PDF original tinha fonte corrompida (cid:X) OU o SearchablePDF ainda tem (cid:X),
+    # ignora a camada corrompida e usa o ParsedText limpo diretamente.
+    if (corrupted_font_detected or has_cid_after_ocr) and combined_parsed_text:
+        build_text_fallback_pdf(clean_parsed_pages, out_path)
+        ocr_fallback_used = "parsed_text_clean_cid"
+        fallback_stats = inspect_pdf_text_stats(out_path)
+        chars_after_ocr = max(int(fallback_stats["total_chars"]), len(combined_parsed_text))
+        text_sample = combined_parsed_text[:TEXT_SAMPLE_LENGTH]
+    elif chars_after_ocr < MIN_CHARS_AFTER_OCR and combined_parsed_text:
+        build_text_fallback_pdf(clean_parsed_pages, out_path)
         ocr_fallback_used = "parsed_text"
         fallback_stats = inspect_pdf_text_stats(out_path)
-        chars_after_ocr = int(fallback_stats["total_chars"])
-        text_sample = str(fallback_stats["text_sample"]) or combined_parsed_text[:TEXT_SAMPLE_LENGTH]
+        chars_after_ocr = max(int(fallback_stats["total_chars"]), len(combined_parsed_text))
+        text_sample = combined_parsed_text[:TEXT_SAMPLE_LENGTH]
     elif not has_all_pdfs and not combined_parsed_text:
         msg = "OCR.space concluiu sem retornar texto nem PDF pesquisável legível."
         raise ExtractionDiagnosticError(
@@ -544,6 +601,19 @@ def ocr_pdf_with_ocr_space(
                 "reason": msg,
             },
         )
+    elif corrupted_font_detected and not combined_parsed_text and has_all_pdfs:
+        # Caso raro: OCR.space retornou SearchablePDF sem ParsedText; grava o PDF baixado
+        writer = PdfWriter()
+        for idx in range(total_chunks):
+            chunk_reader = PdfReader(io.BytesIO(pdf_by_order[idx]))  # type: ignore[arg-type]
+            for page in chunk_reader.pages:
+                writer.add_page(page)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("wb") as fh:
+            writer.write(fh)
+        after_stats = inspect_pdf_text_stats(out_path)
+        chars_after_ocr = int(after_stats["total_chars"])
+        text_sample = str(after_stats["text_sample"])
 
     duration_ms = int((time.monotonic() - start_ts) * 1000)
     return {
@@ -557,5 +627,6 @@ def ocr_pdf_with_ocr_space(
         "chars_after_ocr": chars_after_ocr,
         "chunks_summary": chunks_summary,
         "text_sample": text_sample,
+        "parsed_text": combined_parsed_text if combined_parsed_text else None,
         "duration_ms": duration_ms,
     }

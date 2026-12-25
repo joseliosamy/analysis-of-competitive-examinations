@@ -14,8 +14,13 @@ from fastapi.responses import JSONResponse
 
 from extractors.cebraspe_exam import extract_cebraspe_exam
 from extractors.cebraspe_key import extract_cebraspe_answer_key
+from extractors.multiple_choice import extract_mc_key_from_text
 from extractors.omr_cebraspe import extract_cebraspe_omr
-from extractors.registry import select_extractor
+from extractors.registry import (
+    EXTRACTORS_BY_ID,
+    select_extractor,
+    select_extractor_from_text,
+)
 from models import CanonicalExamImportV2, OmrItemOutput
 from ocr_space import (
     ExtractionDiagnosticError,
@@ -24,7 +29,7 @@ from ocr_space import (
     ocr_pdf_with_ocr_space,
 )
 
-MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "GENERIC_MC", "SINGLE_CHOICE"}
+MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "CESGRANRIO", "GENERIC_MC", "SINGLE_CHOICE"}
 OCR_REVIEW_WARNING = (
     "Este documento não possuía camada de texto selecionável legível e foi processado via "
     "OCR.space (OCR em nuvem). Recomenda-se revisão rápida de textos e números."
@@ -159,6 +164,7 @@ def _run_exam_extraction(
             chars_before_ocr = int(before_stats["total_chars"])
             chars_after_ocr = chars_before_ocr
             text_sample = str(before_stats["text_sample"])
+            corrupted_font_detected = bool(before_stats.get("corrupted_font_detected", False))
         except Exception as exc:
             msg = f"Falha ao abrir/ler PDF com pdfplumber: {exc}"
             raise ExtractionDiagnosticError(
@@ -173,6 +179,7 @@ def _run_exam_extraction(
             ) from exc
 
         effective_path = tmp_path
+        clean_ocr_text: str | None = None
         if needs_ocr(tmp_path):
             if not allow_ocr:
                 raise ExtractionDiagnosticError(
@@ -197,16 +204,23 @@ def _run_exam_extraction(
                 ocr_path,
                 chars_before_ocr=chars_before_ocr,
                 pages_total=pages_total,
+                corrupted_font_detected=corrupted_font_detected,
                 on_progress=on_ocr_progress,
             )
             ocr_fallback_used = ocr_stats.get("ocr_fallback_used")
             chars_after_ocr = int(ocr_stats.get("chars_after_ocr", 0))
             chunks_summary = str(ocr_stats.get("chunks_summary", "OK"))
             text_sample = str(ocr_stats.get("text_sample", text_sample))
+            if ocr_fallback_used in ("parsed_text", "parsed_text_clean_cid") and ocr_stats.get("parsed_text"):
+                clean_ocr_text = str(ocr_stats["parsed_text"])
             effective_path = ocr_path
 
         try:
-            extractor = select_extractor(effective_path, board_hint=board_hint)
+            extractor = (
+                select_extractor_from_text(clean_ocr_text, board_hint=board_hint)
+                if clean_ocr_text
+                else select_extractor(effective_path, board_hint=board_hint)
+            )
             detected_board = extractor.board_id
         except Exception as exc:
             msg = f"Falha ao detectar banca organizadora: {exc}"
@@ -234,7 +248,30 @@ def _run_exam_extraction(
             else 0
         )
         try:
-            result = extractor.extract_exam(effective_path, expected_questions=effective_expected)
+            if clean_ocr_text and hasattr(extractor, "extract_exam_from_text"):
+                result = extractor.extract_exam_from_text(  # type: ignore[attr-defined]
+                    clean_ocr_text,
+                    expected_questions=effective_expected,
+                )
+            else:
+                result = extractor.extract_exam(effective_path, expected_questions=effective_expected)
+
+            # Fallback automático para GENERIC_MC caso o extrator específico retorne 0 questões
+            if not result.questions and extractor.board_id != "GENERIC_MC":
+                generic = EXTRACTORS_BY_ID["GENERIC_MC"]
+                try:
+                    if clean_ocr_text and hasattr(generic, "extract_exam_from_text"):
+                        generic_res = generic.extract_exam_from_text(  # type: ignore[attr-defined]
+                            clean_ocr_text,
+                            expected_questions=0,
+                        )
+                    else:
+                        generic_res = generic.extract_exam(effective_path, expected_questions=0)
+                    if generic_res.questions:
+                        extractor = generic
+                        result = generic_res
+                except Exception:
+                    pass
         except Exception as exc:
             msg = f"Erro no extrator {detected_board} ao analisar questões: {exc}"
             raise ExtractionDiagnosticError(
@@ -309,7 +346,11 @@ def _run_exam_extraction(
         warnings: list[str] = []
         if ocr_applied:
             warnings.append(OCR_REVIEW_WARNING)
-        if ocr_fallback_used == "parsed_text":
+        if ocr_fallback_used == "parsed_text_clean_cid":
+            warnings.append(
+                "Fonte corrompida (cid:X) detectada no PDF original; aplicado fallback automático usando ParsedText limpo da OCR.space."
+            )
+        elif ocr_fallback_used == "parsed_text":
             warnings.append(
                 "PDF pesquisável veio sem texto legível; aplicado fallback automático usando ParsedText da OCR.space."
             )
@@ -368,8 +409,10 @@ def _run_key_extraction(
         chars_before_ocr = int(before_stats["total_chars"])
         chars_after_ocr = chars_before_ocr
         text_sample = str(before_stats["text_sample"])
+        corrupted_font_detected = bool(before_stats.get("corrupted_font_detected", False))
 
         effective_path = tmp_path
+        clean_ocr_text: str | None = None
         if needs_ocr(tmp_path):
             if not allow_ocr:
                 raise ExtractionDiagnosticError(
@@ -394,25 +437,40 @@ def _run_key_extraction(
                 ocr_path,
                 chars_before_ocr=chars_before_ocr,
                 pages_total=pages_total,
+                corrupted_font_detected=corrupted_font_detected,
                 on_progress=on_ocr_progress,
             )
             ocr_fallback_used = ocr_stats.get("ocr_fallback_used")
             chars_after_ocr = int(ocr_stats.get("chars_after_ocr", 0))
             chunks_summary = str(ocr_stats.get("chunks_summary", "OK"))
             text_sample = str(ocr_stats.get("text_sample", text_sample))
+            if ocr_fallback_used in ("parsed_text", "parsed_text_clean_cid") and ocr_stats.get("parsed_text"):
+                clean_ocr_text = str(ocr_stats["parsed_text"])
             effective_path = ocr_path
 
-        extractor = select_extractor(effective_path, board_hint=board_hint)
+        extractor = (
+            select_extractor_from_text(clean_ocr_text, board_hint=board_hint)
+            if clean_ocr_text
+            else select_extractor(effective_path, board_hint=board_hint)
+        )
         effective_expected = (
             expected_questions
             if extractor.board_id == "CEBRASPE" or expected_questions != 120
             else 0
         )
-        result = extractor.extract_key(
-            effective_path,
-            expected_questions=effective_expected,
-            version_type=normalized_version,
-        )
+        if clean_ocr_text and extractor.evaluation_mode == "SINGLE_CHOICE":
+            result = extract_mc_key_from_text(
+                clean_ocr_text,
+                board_id=extractor.board_id,
+                expected_questions=effective_expected,
+                version_type=normalized_version,
+            )
+        else:
+            result = extractor.extract_key(
+                effective_path,
+                expected_questions=effective_expected,
+                version_type=normalized_version,
+            )
         items = []
         for n in sorted(result.answers.keys()):
             entry = result.answers[n]

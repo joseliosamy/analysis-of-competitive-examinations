@@ -11,11 +11,13 @@ from extractors.base import BoardExtractor
 from extractors.cebraspe_exam import ExamExtractionResult, extract_cebraspe_exam
 from extractors.cebraspe_key import KeyExtractionResult, extract_cebraspe_answer_key
 from extractors.multiple_choice import (
+    CesgranrioExtractor,
     FCCExtractor,
     FGVExtractor,
     GenericMultipleChoiceExtractor,
     VUNESPExtractor,
 )
+from ocr_space import sanitize_exam_text
 
 
 class CebraspeExtractor(BoardExtractor):
@@ -62,6 +64,7 @@ REGISTERED_EXTRACTORS: list[BoardExtractor] = [
     FGVExtractor(),
     FCCExtractor(),
     VUNESPExtractor(),
+    CesgranrioExtractor(),
     GenericMultipleChoiceExtractor(),
 ]
 
@@ -72,7 +75,7 @@ def read_pdf_sample_text(pdf_path: str | Path, max_pages: int = 2) -> str:
     chunks: list[str] = []
     with pdfplumber.open(Path(pdf_path)) as pdf:
         for page in pdf.pages[:max_pages]:
-            chunks.append(page.extract_text() or "")
+            chunks.append(sanitize_exam_text(page.extract_text() or ""))
     return "\n".join(chunks)
 
 
@@ -100,3 +103,39 @@ def select_extractor(pdf_path: str | Path, board_hint: str = "AUTO") -> BoardExt
         return EXTRACTORS_BY_ID[hint]
     sample_text = read_pdf_sample_text(pdf_path)
     return select_extractor_from_text(sample_text, board_hint="AUTO")
+
+
+def extract_exam_with_fallback(
+    pdf_path: str | Path,
+    *,
+    board_hint: str = "AUTO",
+    expected_questions: int = 120,
+    clean_text: str | None = None,
+) -> tuple[BoardExtractor, ExamExtractionResult]:
+    """Seleciona extrator da banca e faz fallback automático para GENERIC_MC se retornar 0 questões."""
+    extractor = (
+        select_extractor_from_text(clean_text, board_hint=board_hint)
+        if clean_text
+        else select_extractor(pdf_path, board_hint=board_hint)
+    )
+    effective_expected = (
+        expected_questions
+        if extractor.board_id == "CEBRASPE" or expected_questions != 120
+        else 0
+    )
+
+    if clean_text and hasattr(extractor, "extract_exam_from_text"):
+        result = extractor.extract_exam_from_text(clean_text, expected_questions=effective_expected)  # type: ignore[attr-defined]
+    else:
+        result = extractor.extract_exam(pdf_path, expected_questions=effective_expected)
+
+    if not result.questions and extractor.board_id != "GENERIC_MC":
+        generic = EXTRACTORS_BY_ID["GENERIC_MC"]
+        if clean_text and hasattr(generic, "extract_exam_from_text"):
+            generic_res = generic.extract_exam_from_text(clean_text, expected_questions=0)  # type: ignore[attr-defined]
+        else:
+            generic_res = generic.extract_exam(pdf_path, expected_questions=0)
+        if generic_res.questions:
+            return generic, generic_res
+
+    return extractor, result
