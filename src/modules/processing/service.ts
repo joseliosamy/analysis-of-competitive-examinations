@@ -634,6 +634,11 @@ export class ProcessingJobService {
             asyncMode: true,
             allowOcr: keyOcrQuota.allowed,
             onProgress: async (progress) => {
+              const detail =
+                progress.status === 'RUNNING_OCR' && progress.totalPages > 0
+                  ? `Aplicando OCR no gabarito (página ${progress.page} de ${progress.totalPages})...`
+                  : progress.message || 'Lendo gabarito...';
+              setStepSubstep('EXTRACT_KEY', detail);
               await this.db
                 .update(processingJobs)
                 .set({
@@ -641,13 +646,11 @@ export class ProcessingJobService {
                   progressJson: {
                     stage: 'EXTRACTING_KEY',
                     completedSteps,
+                    steps: stepsState,
                     ocrApplied: progress.status === 'RUNNING_OCR',
                     ocrPage: progress.page || undefined,
                     ocrTotalPages: progress.totalPages || undefined,
-                    message:
-                      progress.status === 'RUNNING_OCR' && progress.totalPages > 0
-                        ? `Aplicando OCR no gabarito (página ${progress.page} de ${progress.totalPages})...`
-                        : progress.message || 'Lendo gabarito...',
+                    message: detail,
                   },
                   updatedAt: new Date(),
                 })
@@ -720,6 +723,12 @@ export class ProcessingJobService {
       let { expectedTotal, missingNumbers } = computeMissing();
       let recoveredByAiCount = 0;
       const gapRecoveryWarnings: string[] = [];
+      const gapRecoveryWindowDetails: Array<{
+        missing_numbers: number[];
+        text_window_chars: number;
+        recovered_numbers: number[];
+        error?: string;
+      }> = [];
 
       // RESGATE CIRURGICO POR IA (AI Gap Recovery)
       if (
@@ -758,17 +767,23 @@ export class ProcessingJobService {
         const existingNumbers = new Set(extractedQuestions.map((q) => q.n));
 
         for (const batch of batches) {
+          const totalChars = batch.windows.reduce((acc, w) => acc + w.text_window.length, 0);
           const quota = await this.usage.checkGeminiQuota();
           if (!quota.allowed) {
+            const reason = quota.reason ?? 'Resgate por IA pausado pela trava do plano gratuito.';
             await this.usage.recordEvent({
               provider: 'GEMINI',
               operation: 'GAP_RECOVERY',
               status: 'BLOCKED_BY_LIMIT',
-              metadata: { jobId, missingNumbers: batch.missingNumbers, reason: quota.reason },
+              metadata: { jobId, missingNumbers: batch.missingNumbers, reason },
             });
-            gapRecoveryWarnings.push(
-              quota.reason ?? 'Resgate por IA pausado pela trava do plano gratuito.',
-            );
+            gapRecoveryWarnings.push(reason);
+            gapRecoveryWindowDetails.push({
+              missing_numbers: batch.missingNumbers,
+              text_window_chars: totalChars,
+              recovered_numbers: [],
+              error: reason,
+            });
             break;
           }
 
@@ -798,7 +813,18 @@ export class ProcessingJobService {
             });
             gapRecoveryWarnings.push(...recovered.warnings);
 
+            const recoveredNums: number[] = [];
             for (const rq of recovered.questions) {
+              // Se o Gemini devolveu o enunciado limpo da questão anterior (q-1), remove o excesso colado
+              if (rq.cleanedPreviousStem && rq.cleanedPreviousStem.trim().length >= 10) {
+                const prevIdx = extractedQuestions.findIndex((item) => item.n === rq.n - 1);
+                if (prevIdx !== -1) {
+                  extractedQuestions[prevIdx] = {
+                    ...extractedQuestions[prevIdx]!,
+                    statement: rq.cleanedPreviousStem.trim(),
+                  };
+                }
+              }
               if (!existingNumbers.has(rq.n)) {
                 const k = keyMap.get(rq.n);
                 extractedQuestions.push({
@@ -814,8 +840,19 @@ export class ProcessingJobService {
                 });
                 existingNumbers.add(rq.n);
                 recoveredByAiCount += 1;
+                recoveredNums.push(rq.n);
               }
             }
+            gapRecoveryWindowDetails.push({
+              missing_numbers: batch.missingNumbers,
+              text_window_chars: totalChars,
+              recovered_numbers: recoveredNums,
+              ...(recovered.error
+                ? { error: recovered.error }
+                : recovered.warnings.length > 0
+                  ? { error: recovered.warnings.join('; ') }
+                  : {}),
+            });
           } catch (recErr) {
             const msg = recErr instanceof Error ? recErr.message : String(recErr);
             await this.usage.recordEvent({
@@ -826,6 +863,12 @@ export class ProcessingJobService {
               metadata: { jobId, error: msg.slice(0, 200) },
             });
             gapRecoveryWarnings.push(`Erro no resgate IA: ${msg}`);
+            gapRecoveryWindowDetails.push({
+              missing_numbers: batch.missingNumbers,
+              text_window_chars: totalChars,
+              recovered_numbers: [],
+              error: msg,
+            });
           }
         }
 
@@ -876,6 +919,10 @@ export class ProcessingJobService {
           missing_question_numbers: missingNumbers,
           context_snippets: examContextSnippets,
           ...(gapRecoveryWarnings.length > 0 ? { gap_recovery_warnings: gapRecoveryWarnings } : {}),
+          gap_recovery_debug: {
+            windows_sent: gapRecoveryWindowDetails.length,
+            window_details: gapRecoveryWindowDetails,
+          },
         };
         warnings.push(message);
         await this.db
