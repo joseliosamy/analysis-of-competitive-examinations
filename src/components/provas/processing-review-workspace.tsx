@@ -26,6 +26,7 @@ import { Input } from '@/components/ui/input';
 import type { CompactV2ImportPayload } from '@/modules/imports/compact-v2-adapter';
 import { parseAnswersText } from '@/modules/processing/answer-text-parser';
 import {
+  applyBookletKeyToDraft,
   computeDraftSummary,
   findSuspiciousStatementIssues,
   recomputeDraftValidation,
@@ -63,6 +64,14 @@ export function ProcessingReviewWorkspace({
     React.useState<TaxonomySuggestionDto[]>(initialSuggestions);
   const [keyVersionType, setKeyVersionType] = React.useState<'FINAL' | 'PROVISIONAL'>(
     initialJob.storageKeysJson?.answerKeyVersionType ?? 'FINAL',
+  );
+  const detectedBooklets = initialJob.progressJson?.detectedBooklets ?? null;
+  const bookletNames = React.useMemo(
+    () => (detectedBooklets ? Object.keys(detectedBooklets) : []),
+    [detectedBooklets],
+  );
+  const [selectedBooklet, setSelectedBooklet] = React.useState<string>(
+    initialJob.progressJson?.selectedBooklet ?? bookletNames[0] ?? '',
   );
   const [activeTab, setActiveTab] = React.useState<ReviewTab>('answers');
   const [answerSubMode, setAnswerSubMode] = React.useState<AnswerSubMode>(initialAnswerSubMode);
@@ -896,7 +905,7 @@ export function ProcessingReviewWorkspace({
         <Card>
           <CardContent className="space-y-4 pt-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-semibold text-[var(--text-primary)]">
                   Tipo do gabarito:
                 </span>
@@ -904,18 +913,52 @@ export function ProcessingReviewWorkspace({
                   {keyVersionType === 'FINAL' ? 'FINAL (Definitivo)' : 'PROVISIONAL (Preliminar)'}
                 </Badge>
               </div>
-              <select
-                value={keyVersionType}
-                onChange={(e) => {
-                  setKeyVersionType(e.target.value as 'FINAL' | 'PROVISIONAL');
-                  setIsDirty(true);
-                }}
-                aria-label="Tipo do gabarito oficial"
-                className="h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
-              >
-                <option value="FINAL">FINAL (Definitivo)</option>
-                <option value="PROVISIONAL">PROVISIONAL (Preliminar)</option>
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                {bookletNames.length > 1 ? (
+                  <label className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                    <span className="font-medium text-[var(--text-primary)]">
+                      Caderno do gabarito:
+                    </span>
+                    <select
+                      value={selectedBooklet}
+                      onChange={(e) => {
+                        const nextCode = e.target.value;
+                        const items = detectedBooklets?.[nextCode] ?? [];
+                        setSelectedBooklet(nextCode);
+                        if (items.length > 0) {
+                          setDraft((prev) =>
+                            applyBookletKeyToDraft(prev, items, nextCode, keyVersionType),
+                          );
+                          setIsDirty(true);
+                          setStatusMessage(
+                            `Gabarito atualizado para "${nextCode}" (${items.length} itens). Prévia da nota recalculada.`,
+                          );
+                        }
+                      }}
+                      aria-label="Caderno do gabarito"
+                      className="h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+                    >
+                      {bookletNames.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+                <select
+                  value={keyVersionType}
+                  onChange={(e) => {
+                    setKeyVersionType(e.target.value as 'FINAL' | 'PROVISIONAL');
+                    setIsDirty(true);
+                  }}
+                  aria-label="Tipo do gabarito oficial"
+                  className="h-8 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+                >
+                  <option value="FINAL">FINAL (Definitivo)</option>
+                  <option value="PROVISIONAL">PROVISIONAL (Preliminar)</option>
+                </select>
+              </div>
             </div>
 
             {pendingOfficialItems.length === 0 ? (

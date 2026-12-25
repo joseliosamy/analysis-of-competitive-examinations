@@ -251,3 +251,56 @@ export function computeDraftSummary(draft: CompactV2ImportPayload): DraftScoreSu
     accuracyPercent,
   };
 }
+
+/**
+ * Aplica um caderno especifico de gabarito (`detectedBooklets[code]`) ao rascunho v2.0,
+ * atualizando gabarito oficial de cada questao e recalculando validacoes imediatamente.
+ */
+export function applyBookletKeyToDraft(
+  draft: CompactV2ImportPayload,
+  bookletItems: Array<{ n: number; answer: string }>,
+  bookletCode: string,
+  versionType: 'FINAL' | 'PROVISIONAL' = 'FINAL',
+): CompactV2ImportPayload {
+  const keyMap = new Map<number, { status: string; value: string | null }>();
+  for (const item of bookletItems) {
+    if (keyMap.has(item.n)) continue;
+    const raw = (item.answer ?? '').trim().toUpperCase();
+    if (raw.startsWith('ANUL') || raw === 'VOID' || raw === 'X' || raw === '*') {
+      keyMap.set(item.n, { status: 'VOID', value: null });
+    } else if (/^[A-E]$/.test(raw)) {
+      keyMap.set(item.n, {
+        status: versionType === 'FINAL' ? 'VALID' : 'PROVISIONAL',
+        value: raw,
+      });
+    } else if (raw === 'C' || raw === 'TRUE') {
+      keyMap.set(item.n, { status: versionType, value: 'TRUE' });
+    } else if (raw === 'E' || raw === 'FALSE') {
+      keyMap.set(item.n, { status: versionType, value: 'FALSE' });
+    }
+  }
+
+  const nextQuestions = draft.questions.map((q) => {
+    const mapped = keyMap.get(q.n);
+    if (!mapped) return q;
+    return {
+      ...q,
+      g: {
+        ...q.g,
+        status: mapped.status,
+        value: mapped.value,
+      },
+    };
+  });
+
+  const nextBooklets =
+    draft.booklets.length > 0
+      ? draft.booklets.map((b, idx) => (idx === 0 ? { ...b, code: bookletCode } : b))
+      : draft.booklets;
+
+  return recomputeDraftValidation({
+    ...draft,
+    booklets: nextBooklets,
+    questions: nextQuestions,
+  });
+}

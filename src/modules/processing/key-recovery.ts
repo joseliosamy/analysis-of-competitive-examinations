@@ -25,6 +25,7 @@ export interface KeyRecoveryProvider {
     evaluationMode: 'TRUE_FALSE' | 'SINGLE_CHOICE';
     versionType: 'FINAL' | 'PROVISIONAL';
     bookletHint?: string | null;
+    availableBooklets?: string[];
   }): Promise<KeyRecoveryResult>;
 }
 
@@ -105,6 +106,7 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
     evaluationMode: 'TRUE_FALSE' | 'SINGLE_CHOICE';
     versionType: 'FINAL' | 'PROVISIONAL';
     bookletHint?: string | null;
+    availableBooklets?: string[];
   }): Promise<KeyRecoveryResult> {
     const allowedSet = new Set(input.missingNumbers);
     const validAnswersDesc =
@@ -112,12 +114,20 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
         ? '"A", "B", "C", "D", "E" ou "ANULADA"'
         : '"C", "E" ou "ANULADA"';
 
+    const others = (input.availableBooklets ?? []).filter(
+      (b) => b.trim().toUpperCase() !== (input.bookletHint ?? '').trim().toUpperCase(),
+    );
+    const multiBookletDirective =
+      input.bookletHint && others.length > 0
+        ? `O arquivo contém múltiplos gabaritos. Extraia APENAS as respostas da coluna '${input.bookletHint}' (ignorando ${others.join(', ')}).`
+        : input.bookletHint
+          ? `Atencao: esta prova corresponde ao caderno/gabarito: "${input.bookletHint}". Caso o PDF possua varias colunas/cadernos, leia somente a coluna correspondente.`
+          : '';
+
     const prompt = [
       'Voce e um leitor preciso de tabelas de gabarito oficial de concursos publicos brasileiros.',
       `Extraia APENAS as respostas oficiais dos seguintes numeros faltantes: ${input.missingNumbers.join(', ')}.`,
-      input.bookletHint
-        ? `Atencao: esta prova corresponde ao caderno/gabarito: "${input.bookletHint}". Caso o PDF possua varias colunas/cadernos, leia somente a coluna correspondente.`
-        : '',
+      multiBookletDirective,
       `Valores permitidos para answer: ${validAnswersDesc}.`,
       'Regras estritas:',
       '- Nao invente respostas. Se o numero nao aparecer claramente no texto do gabarito, omita-o.',
