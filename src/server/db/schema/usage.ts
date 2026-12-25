@@ -16,6 +16,7 @@ import { users } from './auth';
 export const USAGE_PROVIDERS = [
   'GEMINI',
   'GOOGLE_VISION',
+  'OCR_SPACE',
   'R2',
   'RENDER',
   'VERCEL',
@@ -48,7 +49,7 @@ export const integrationUsageEvents = pgTable(
   (table) => [
     check(
       'integration_usage_events_provider_check',
-      sql`${table.provider} IN ('GEMINI', 'GOOGLE_VISION', 'R2', 'RENDER', 'VERCEL')`,
+      sql`${table.provider} IN ('GEMINI', 'GOOGLE_VISION', 'OCR_SPACE', 'R2', 'RENDER', 'VERCEL')`,
     ),
     check(
       'integration_usage_events_status_check',
@@ -72,6 +73,9 @@ export const integrationLimitsConfig = pgTable('integration_limits_config', {
   renderMonthlyHoursLimit: integer('render_monthly_hours_limit').notNull().default(750),
   visionMonthlyPagesLimit: integer('vision_monthly_pages_limit').notNull().default(1000),
   visionCircuitBreakerPct: integer('vision_circuit_breaker_pct').notNull().default(90),
+  ocrSpaceDailyRequestLimit: integer('ocr_space_daily_request_limit').notNull().default(500),
+  ocrSpaceMonthlyRequestLimit: integer('ocr_space_monthly_request_limit').notNull().default(25000),
+  ocrSpaceCircuitBreakerPct: integer('ocr_space_circuit_breaker_pct').notNull().default(90),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
 });

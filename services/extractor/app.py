@@ -17,15 +17,15 @@ from extractors.cebraspe_key import extract_cebraspe_answer_key
 from extractors.omr_cebraspe import extract_cebraspe_omr
 from extractors.registry import select_extractor
 from models import CanonicalExamImportV2, OmrItemOutput
-from vision_ocr import needs_ocr, ocr_pdf_with_google_vision
+from ocr_space import needs_ocr, ocr_pdf_with_ocr_space
 
 MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "GENERIC_MC", "SINGLE_CHOICE"}
 OCR_REVIEW_WARNING = (
     "Este documento não possuía camada de texto selecionável legível e foi processado via "
-    "Google Cloud Vision (OCR). Recomenda-se revisão rápida de textos e números."
+    "OCR.space (OCR em nuvem). Recomenda-se revisão rápida de textos e números."
 )
 OCR_BLOCKED_DETAIL = (
-    "Limite mensal de OCR em nuvem (Google Cloud Vision) atingido pela trava de segurança. "
+    "Limite de requisições de OCR (OCR.space) atingido pela trava de segurança do plano gratuito. "
     "Envie um PDF com texto selecionável ou use a aba 'Importar JSON manualmente'."
 )
 _TASK_TTL_SECONDS = 3600
@@ -117,7 +117,7 @@ def _run_exam_extraction(
                 raise HTTPException(status_code=429, detail=OCR_BLOCKED_DETAIL)
             ocr_applied = True
             ocr_path = _write_temp_file(b"", suffix="-ocr.pdf")
-            ocr_stats = ocr_pdf_with_google_vision(
+            ocr_stats = ocr_pdf_with_ocr_space(
                 tmp_path,
                 ocr_path,
                 on_progress=on_ocr_progress,
@@ -147,7 +147,7 @@ def _run_exam_extraction(
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    "Não foi possível extrair questões legíveis deste PDF mesmo após OCR (Google Cloud Vision). "
+                    "Não foi possível extrair questões legíveis deste PDF mesmo após OCR (OCR.space). "
                     "Verifique a qualidade da digitalização ou use a aba 'Importar JSON manualmente'."
                 ),
             )
@@ -176,8 +176,9 @@ def _run_exam_extraction(
             "board": result.board,
             "evaluation_mode": result.evaluation_mode,
             "ocr_applied": ocr_applied,
-            "ocr_provider": "google_vision" if ocr_applied else None,
+            "ocr_provider": "ocr_space" if ocr_applied else None,
             "ocr_pages_used": int(ocr_stats["pages_processed"]) if ocr_stats else 0,
+            "ocr_requests_used": int(ocr_stats["requests_used"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
             "questions": questions,
             "materials": materials,
@@ -212,7 +213,7 @@ def _run_key_extraction(
                 raise HTTPException(status_code=429, detail=OCR_BLOCKED_DETAIL)
             ocr_applied = True
             ocr_path = _write_temp_file(b"", suffix="-ocr.pdf")
-            ocr_stats = ocr_pdf_with_google_vision(
+            ocr_stats = ocr_pdf_with_ocr_space(
                 tmp_path,
                 ocr_path,
                 on_progress=on_ocr_progress,
@@ -252,8 +253,9 @@ def _run_key_extraction(
             "evaluation_mode": result.evaluation_mode,
             "version_type": normalized_version,
             "ocr_applied": ocr_applied,
-            "ocr_provider": "google_vision" if ocr_applied else None,
+            "ocr_provider": "ocr_space" if ocr_applied else None,
             "ocr_pages_used": int(ocr_stats["pages_processed"]) if ocr_stats else 0,
+            "ocr_requests_used": int(ocr_stats["requests_used"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
             "items": items,
             "void_numbers": result.void_numbers,
@@ -289,7 +291,7 @@ def get_task_status(task_id: str) -> dict[str, Any]:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "service": "concurso-analytics-extractor", "version": "1.2.0"}
+    return {"ok": True, "service": "concurso-analytics-extractor", "version": "1.3.0"}
 
 
 @app.post("/extract/exam", dependencies=[Depends(verify_worker_secret)])

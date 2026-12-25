@@ -17,6 +17,8 @@ import {
   type GeminiQuotaCheckResult,
   type IntegrationLimitsConfigDto,
   type RecordUsageEventInput,
+  OCR_SPACE_CIRCUIT_BREAKER_MESSAGE,
+  type OcrSpaceQuotaCheckResult,
   updateLimitsConfigSchema,
   type UpdateLimitsConfigInput,
   type UsageDailyPoint,
@@ -94,6 +96,9 @@ export class UsageTelemetryService {
         renderMonthlyHoursLimit: row.renderMonthlyHoursLimit,
         visionMonthlyPagesLimit: row.visionMonthlyPagesLimit,
         visionCircuitBreakerPct: row.visionCircuitBreakerPct,
+        ocrSpaceDailyRequestLimit: row.ocrSpaceDailyRequestLimit,
+        ocrSpaceMonthlyRequestLimit: row.ocrSpaceMonthlyRequestLimit,
+        ocrSpaceCircuitBreakerPct: row.ocrSpaceCircuitBreakerPct,
         updatedAt: row.updatedAt.toISOString(),
       };
     } catch {
@@ -127,6 +132,12 @@ export class UsageTelemetryService {
         patch.visionMonthlyPagesLimit ?? before.visionMonthlyPagesLimit,
       visionCircuitBreakerPct:
         patch.visionCircuitBreakerPct ?? before.visionCircuitBreakerPct,
+      ocrSpaceDailyRequestLimit:
+        patch.ocrSpaceDailyRequestLimit ?? before.ocrSpaceDailyRequestLimit,
+      ocrSpaceMonthlyRequestLimit:
+        patch.ocrSpaceMonthlyRequestLimit ?? before.ocrSpaceMonthlyRequestLimit,
+      ocrSpaceCircuitBreakerPct:
+        patch.ocrSpaceCircuitBreakerPct ?? before.ocrSpaceCircuitBreakerPct,
     };
 
     const existingRows = await this.db
@@ -263,6 +274,62 @@ export class UsageTelemetryService {
     };
   }
 
+  /**
+   * Circuit breaker diario e mensal do OCR.space (plano gratis: 500 req/dia, 25.000 req/mes).
+   */
+  async checkOcrSpaceQuota(now: Date = new Date()): Promise<OcrSpaceQuotaCheckResult> {
+    const limits = await this.getLimitsConfig();
+    const todayStart = startOfUtcDay(now);
+    const monthStart = startOfUtcMonth(now);
+
+    const rows = await this.db
+      .select({
+        requestsToday: sql<number>`coalesce(sum(${integrationUsageEvents.requestsCount}) filter (where ${integrationUsageEvents.operation} = 'OCR_REQUESTS' and ${integrationUsageEvents.status} = 'SUCCESS' and ${integrationUsageEvents.createdAt} >= ${todayStart}), 0)::int`,
+        requestsThisMonth: sql<number>`coalesce(sum(${integrationUsageEvents.requestsCount}) filter (where ${integrationUsageEvents.operation} = 'OCR_REQUESTS' and ${integrationUsageEvents.status} = 'SUCCESS'), 0)::int`,
+      })
+      .from(integrationUsageEvents)
+      .where(
+        and(
+          eq(integrationUsageEvents.provider, 'OCR_SPACE'),
+          gte(integrationUsageEvents.createdAt, monthStart),
+        ),
+      );
+
+    const requestsToday = Number(rows[0]?.requestsToday ?? 0);
+    const requestsThisMonth = Number(rows[0]?.requestsThisMonth ?? 0);
+    const dailyPct = calcPct(requestsToday, limits.ocrSpaceDailyRequestLimit);
+    const monthlyPct = calcPct(requestsThisMonth, limits.ocrSpaceMonthlyRequestLimit);
+
+    if (
+      dailyPct >= limits.ocrSpaceCircuitBreakerPct ||
+      monthlyPct >= limits.ocrSpaceCircuitBreakerPct
+    ) {
+      return {
+        allowed: false,
+        reason: OCR_SPACE_CIRCUIT_BREAKER_MESSAGE,
+        requestsToday,
+        requestsThisMonth,
+        dailyLimit: limits.ocrSpaceDailyRequestLimit,
+        monthlyLimit: limits.ocrSpaceMonthlyRequestLimit,
+        dailyPct,
+        monthlyPct,
+        circuitBreakerPct: limits.ocrSpaceCircuitBreakerPct,
+      };
+    }
+
+    return {
+      allowed: true,
+      reason: null,
+      requestsToday,
+      requestsThisMonth,
+      dailyLimit: limits.ocrSpaceDailyRequestLimit,
+      monthlyLimit: limits.ocrSpaceMonthlyRequestLimit,
+      dailyPct,
+      monthlyPct,
+      circuitBreakerPct: limits.ocrSpaceCircuitBreakerPct,
+    };
+  }
+
   private async queryNeonSizeMb(): Promise<number | null> {
     try {
       const res = await this.db.execute(
@@ -333,6 +400,11 @@ export class UsageTelemetryService {
     let visionPagesThisMonth = 0;
     let visionPagesInPeriod = 0;
     let visionBlockedCount = 0;
+
+    let ocrSpaceRequestsToday = 0;
+    let ocrSpaceRequestsThisMonth = 0;
+    let ocrSpaceRequestsInPeriod = 0;
+    let ocrSpaceBlockedCount = 0;
 
     let eventsRecordedInPeriod = 0;
 
@@ -405,6 +477,15 @@ export class UsageTelemetryService {
         } else if (ev.operation === 'OCR_PAGES' && ev.status === 'SUCCESS') {
           if (inMonth) visionPagesThisMonth += pages;
           if (inPeriod) visionPagesInPeriod += pages;
+        }
+      } else if (ev.provider === 'OCR_SPACE') {
+        const reqs = ev.requestsCount || 1;
+        if (ev.status === 'BLOCKED_BY_LIMIT') {
+          if (inPeriod) ocrSpaceBlockedCount += 1;
+        } else if (ev.operation === 'OCR_REQUESTS' && ev.status === 'SUCCESS') {
+          if (isToday) ocrSpaceRequestsToday += reqs;
+          if (inMonth) ocrSpaceRequestsThisMonth += reqs;
+          if (inPeriod) ocrSpaceRequestsInPeriod += reqs;
         }
       } else if (ev.provider === 'RENDER') {
         if (inMonth) {
@@ -484,6 +565,17 @@ export class UsageTelemetryService {
         pagesPct: calcPct(visionPagesThisMonth, limits.visionMonthlyPagesLimit),
         circuitBreakerPct: limits.visionCircuitBreakerPct,
         blockedByLimitCount: visionBlockedCount,
+      },
+      ocrSpace: {
+        requestsToday: ocrSpaceRequestsToday,
+        requestsThisMonth: ocrSpaceRequestsThisMonth,
+        requestsInPeriod: ocrSpaceRequestsInPeriod,
+        dailyLimit: limits.ocrSpaceDailyRequestLimit,
+        monthlyLimit: limits.ocrSpaceMonthlyRequestLimit,
+        dailyPct: calcPct(ocrSpaceRequestsToday, limits.ocrSpaceDailyRequestLimit),
+        monthlyPct: calcPct(ocrSpaceRequestsThisMonth, limits.ocrSpaceMonthlyRequestLimit),
+        circuitBreakerPct: limits.ocrSpaceCircuitBreakerPct,
+        blockedByLimitCount: ocrSpaceBlockedCount,
       },
       dailySeries: Array.from(seriesMap.values()),
     };

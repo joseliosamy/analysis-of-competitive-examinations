@@ -17,6 +17,7 @@ export interface WorkerExamResponse {
   ocr_applied?: boolean;
   ocr_provider?: string | null;
   ocr_pages_used?: number;
+  ocr_requests_used?: number;
   questions: Array<{
     n: number;
     t?: string;
@@ -45,6 +46,7 @@ export interface WorkerKeyResponse {
   ocr_applied?: boolean;
   ocr_provider?: string | null;
   ocr_pages_used?: number;
+  ocr_requests_used?: number;
   version_type: 'PROVISIONAL' | 'FINAL';
   items: Array<{ n: number; status: string; value: string | null }>;
   void_numbers: number[];
