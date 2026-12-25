@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   Clock,
   FileSpreadsheet,
-  Loader2,
   MoreVertical,
   Pencil,
   Plus,
@@ -598,8 +597,7 @@ export function MinhasProvasWorkspace({
             <Button type="button" variant="secondary" onClick={() => setEditingExam(null)}>
               Cancelar
             </Button>
-            <Button type="submit" disabled={isSavingEdit}>
-              {isSavingEdit ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
+            <Button type="submit" loading={isSavingEdit} loadingText="Salvando...">
               Salvar alterações
             </Button>
           </div>
@@ -626,9 +624,9 @@ export function MinhasProvasWorkspace({
               type="button"
               variant="danger"
               onClick={handleConfirmDelete}
-              disabled={isDeleting}
+              loading={isDeleting}
+              loadingText="Excluindo..."
             >
-              {isDeleting ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
               Excluir prova
             </Button>
           </div>

@@ -2,8 +2,9 @@
 
 import * as React from 'react';
 import dynamic from 'next/dynamic';
-import { Activity, Tags, Wrench } from 'lucide-react';
+import { Activity, BarChart3, Loader2, Tags, Wrench } from 'lucide-react';
 import { CardBlockSkeleton } from '@/components/ui/skeleton';
+import type { AdminAccessSummaryDto } from '@/modules/analytics/access-types';
 import type { SystemMaintenanceConfig } from '@/modules/maintenance/types';
 import type { AdminSuggestionsListResultDto } from '@/modules/taxonomy/admin-suggestions.service';
 import type { UsageDashboardSummaryDto } from '@/modules/usage/types';
@@ -19,21 +20,39 @@ const AdminUsagePanel = dynamic(
   { loading: () => <CardBlockSkeleton /> },
 );
 
+const AdminAccessPanel = dynamic(
+  () => import('./admin-access-panel').then((m) => m.AdminAccessPanel),
+  { loading: () => <CardBlockSkeleton /> },
+);
+
 interface AdminPanelTabsProps {
   initialConfig: SystemMaintenanceConfig;
   initialSuggestions: AdminSuggestionsListResultDto;
   initialUsage: UsageDashboardSummaryDto;
+  initialAccess?: AdminAccessSummaryDto;
 }
+
+type AdminTabKey = 'maintenance' | 'taxonomy' | 'usage' | 'access';
 
 export function AdminPanelTabs({
   initialConfig,
   initialSuggestions,
   initialUsage,
+  initialAccess,
 }: AdminPanelTabsProps) {
-  const [activeTab, setActiveTab] = React.useState<'maintenance' | 'taxonomy' | 'usage'>(
-    'maintenance',
-  );
+  const [activeTab, setActiveTab] = React.useState<AdminTabKey>('maintenance');
+  const [isTabPending, startTabTransition] = React.useTransition();
+  const [pendingTab, setPendingTab] = React.useState<AdminTabKey | null>(null);
   const [pendingCount, setPendingCount] = React.useState(initialSuggestions.pendingCount);
+
+  function selectTab(next: AdminTabKey) {
+    if (next === activeTab) return;
+    setPendingTab(next);
+    startTabTransition(() => {
+      setActiveTab(next);
+      setPendingTab(null);
+    });
+  }
 
   return (
     <div className="space-y-6">
@@ -46,28 +65,36 @@ export function AdminPanelTabs({
           type="button"
           role="tab"
           aria-selected={activeTab === 'maintenance'}
-          onClick={() => setActiveTab('maintenance')}
+          onClick={() => selectTab('maintenance')}
           className={`inline-flex items-center gap-2 rounded-[var(--radius-md)] px-4 py-2 text-sm font-medium transition-colors ${
             activeTab === 'maintenance'
               ? 'bg-[var(--brand-primary)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
           }`}
         >
-          <Wrench className="h-4 w-4" aria-hidden="true" />
+          {isTabPending && pendingTab === 'maintenance' ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Wrench className="h-4 w-4" aria-hidden="true" />
+          )}
           Manutenção
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'taxonomy'}
-          onClick={() => setActiveTab('taxonomy')}
+          onClick={() => selectTab('taxonomy')}
           className={`inline-flex items-center gap-2 rounded-[var(--radius-md)] px-4 py-2 text-sm font-medium transition-colors ${
             activeTab === 'taxonomy'
               ? 'bg-[var(--brand-primary)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
           }`}
         >
-          <Tags className="h-4 w-4" aria-hidden="true" />
+          {isTabPending && pendingTab === 'taxonomy' ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Tags className="h-4 w-4" aria-hidden="true" />
+          )}
           Taxonomia (IA)
           <span
             className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
@@ -83,15 +110,37 @@ export function AdminPanelTabs({
           type="button"
           role="tab"
           aria-selected={activeTab === 'usage'}
-          onClick={() => setActiveTab('usage')}
+          onClick={() => selectTab('usage')}
           className={`inline-flex items-center gap-2 rounded-[var(--radius-md)] px-4 py-2 text-sm font-medium transition-colors ${
             activeTab === 'usage'
               ? 'bg-[var(--brand-primary)] text-white shadow-sm'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
           }`}
         >
-          <Activity className="h-4 w-4" aria-hidden="true" />
+          {isTabPending && pendingTab === 'usage' ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Activity className="h-4 w-4" aria-hidden="true" />
+          )}
           Consumo e Limites
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'access'}
+          onClick={() => selectTab('access')}
+          className={`inline-flex items-center gap-2 rounded-[var(--radius-md)] px-4 py-2 text-sm font-medium transition-colors ${
+            activeTab === 'access'
+              ? 'bg-[var(--brand-primary)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          {isTabPending && pendingTab === 'access' ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <BarChart3 className="h-4 w-4" aria-hidden="true" />
+          )}
+          Acessos
         </button>
       </div>
 
@@ -102,8 +151,10 @@ export function AdminPanelTabs({
           initialData={initialSuggestions}
           onPendingCountChange={setPendingCount}
         />
-      ) : (
+      ) : activeTab === 'usage' ? (
         <AdminUsagePanel initialSummary={initialUsage} />
+      ) : (
+        <AdminAccessPanel initialSummary={initialAccess} />
       )}
     </div>
   );

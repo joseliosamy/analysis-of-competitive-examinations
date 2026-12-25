@@ -184,21 +184,36 @@ export function AdminUsagePanel({ initialSummary }: AdminUsagePanelProps) {
     <div className="space-y-6">
       {/* Cabecalho com seletor de periodo e links externos */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-          {([1, 7, 30] as const).map((days) => (
-            <button
-              key={days}
-              type="button"
-              onClick={() => void loadPeriod(days)}
-              className={`rounded-[var(--radius-pill)] px-3 py-1 text-xs font-medium transition-colors ${
-                periodDays === days
-                  ? 'bg-[var(--brand-primary)] text-white'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+            {([1, 7, 30] as const).map((days) => (
+              <button
+                key={days}
+                type="button"
+                disabled={isLoading}
+                onClick={() => void loadPeriod(days)}
+                className={`inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] px-3 py-1 text-xs font-medium transition-colors disabled:opacity-70 ${
+                  periodDays === days
+                    ? 'bg-[var(--brand-primary)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {isLoading && periodDays === days ? (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : null}
+                {days === 1 ? 'Hoje' : `${days} dias`}
+              </button>
+            ))}
+          </div>
+          {isLoading ? (
+            <span
+              role="status"
+              aria-live="polite"
+              className="text-xs text-[var(--text-secondary)]"
             >
-              {days === 1 ? 'Hoje' : `${days} dias`}
-            </button>
-          ))}
+              Atualizando...
+            </span>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -729,12 +744,8 @@ export function AdminUsagePanel({ initialSummary }: AdminUsagePanelProps) {
             </div>
 
             <div className="flex justify-end pt-2">
-              <Button type="submit" disabled={isSaving}>
-                {isSaving ? (
-                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Save className="mr-1.5 h-4 w-4" aria-hidden="true" />
-                )}
+              <Button type="submit" loading={isSaving} loadingText="Salvando limites...">
+                <Save className="h-4 w-4" aria-hidden="true" />
                 Salvar limites
               </Button>
             </div>

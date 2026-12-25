@@ -21,6 +21,10 @@ import {
   MaintenanceScreen,
 } from '@/components/maintenance/maintenance-screen';
 import { useTheme } from '@/components/theme/theme-provider';
+import {
+  NAVIGATION_DONE_EVENT,
+  TopNavigationLoader,
+} from '@/components/ui/top-navigation-loader';
 import { authClient } from '@/lib/auth-client';
 import { cn } from '@/lib/utils';
 import {
@@ -133,6 +137,39 @@ export function AppShell({
   const { theme, toggleTheme } = useTheme();
   const [userMenuOpen, setUserMenuOpen] = React.useState(false);
   const [isLoggingOut, setIsLoggingOut] = React.useState(false);
+  const [pendingNavHref, setPendingNavHref] = React.useState<string | null>(null);
+  const pendingTimerRef = React.useRef<number | null>(null);
+
+  const startNavFeedback = React.useCallback(
+    (href: string) => {
+      if (pathname === href) return;
+      setPendingNavHref(href);
+      if (pendingTimerRef.current !== null) {
+        window.clearTimeout(pendingTimerRef.current);
+      }
+      pendingTimerRef.current = window.setTimeout(() => {
+        setPendingNavHref(null);
+      }, 8000);
+    },
+    [pathname],
+  );
+
+  React.useEffect(() => {
+    function handleDone() {
+      setPendingNavHref(null);
+      if (pendingTimerRef.current !== null) {
+        window.clearTimeout(pendingTimerRef.current);
+        pendingTimerRef.current = null;
+      }
+    }
+    window.addEventListener(NAVIGATION_DONE_EVENT, handleDone);
+    return () => {
+      window.removeEventListener(NAVIGATION_DONE_EVENT, handleDone);
+      if (pendingTimerRef.current !== null) {
+        window.clearTimeout(pendingTimerRef.current);
+      }
+    };
+  }, []);
 
   const menuContainerRef = React.useRef<HTMLDivElement | null>(null);
   const mobileMenuContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -144,6 +181,7 @@ export function AppShell({
   if (prevPath !== pathname) {
     setPrevPath(pathname);
     setUserMenuOpen(false);
+    setPendingNavHref(null);
   }
 
   const activeNavHref = React.useMemo(() => {
@@ -262,18 +300,28 @@ export function AppShell({
           <Link
             href="/admin"
             role="menuitem"
+            onClick={() => startNavFeedback('/admin')}
             className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-sm font-medium text-[var(--brand-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)] dark:text-sky-400"
           >
-            <Shield className="h-4 w-4" aria-hidden="true" />
+            {pendingNavHref === '/admin' ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Shield className="h-4 w-4" aria-hidden="true" />
+            )}
             Painel Admin
           </Link>
         ) : null}
         <Link
           href="/conta"
           role="menuitem"
+          onClick={() => startNavFeedback('/conta')}
           className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-sm text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-subtle)]"
         >
-          <User className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+          {pendingNavHref === '/conta' ? (
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--brand-primary)]" aria-hidden="true" />
+          ) : (
+            <User className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+          )}
           Minha Conta
         </Link>
         <button
@@ -296,6 +344,7 @@ export function AppShell({
 
   return (
     <div className="flex min-h-dvh flex-col">
+      <TopNavigationLoader />
       {/* NAVBAR SUPERIOR FLUTUANTE — TABLET & DESKTOP (>= 768px) */}
       <header className="pointer-events-none fixed inset-x-0 top-3 z-50 hidden px-3 md:block lg:top-4 lg:px-6">
         <div className="pointer-events-auto mx-auto flex max-w-7xl items-center justify-between gap-2 lg:gap-4">
@@ -346,6 +395,7 @@ export function AppShell({
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const active = activeNavHref === item.href;
+                const isPending = pendingNavHref === item.href && !active;
                 const inMaint = effectiveMaintenance.sections[item.sectionKey]?.enabled;
                 return (
                   <Link
@@ -355,22 +405,33 @@ export function AppShell({
                     }}
                     href={item.href}
                     prefetch={true}
+                    onClick={() => startNavFeedback(item.href)}
                     title={inMaint ? `${item.label} — Em manutenção` : item.label}
                     aria-current={active ? 'page' : undefined}
+                    aria-busy={isPending || undefined}
                     className={cn(
                       'relative z-10 inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none motion-reduce:transition-none lg:h-10 lg:gap-2 lg:px-4 lg:text-sm',
                       active
                         ? 'text-slate-950 dark:text-white'
-                        : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white',
+                        : isPending
+                          ? 'bg-slate-900/5 text-[var(--brand-primary)] dark:bg-white/10 dark:text-sky-400'
+                          : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white',
                     )}
                   >
-                    <Icon
-                      className={cn(
-                        'h-3.5 w-3.5 shrink-0 lg:h-4 lg:w-4',
-                        active ? 'text-[var(--brand-primary)] dark:text-sky-400' : 'opacity-80',
-                      )}
-                      aria-hidden="true"
-                    />
+                    {isPending ? (
+                      <Loader2
+                        className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--brand-primary)] dark:text-sky-400 lg:h-4 lg:w-4"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Icon
+                        className={cn(
+                          'h-3.5 w-3.5 shrink-0 lg:h-4 lg:w-4',
+                          active ? 'text-[var(--brand-primary)] dark:text-sky-400' : 'opacity-80',
+                        )}
+                        aria-hidden="true"
+                      />
+                    )}
                     <span>{item.label}</span>
                     {inMaint ? (
                       <span
@@ -386,13 +447,20 @@ export function AppShell({
             <Link
               href="/provas/nova"
               prefetch={true}
+              onClick={() => startNavFeedback('/provas/nova')}
               aria-current={isAddActive ? 'page' : undefined}
+              aria-busy={pendingNavHref === '/provas/nova' || undefined}
               className={cn(
                 'inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-[var(--brand-primary)] px-3 text-xs font-semibold whitespace-nowrap text-white shadow-[0_6px_22px_-4px_var(--accent-prism-glow)] transition-all hover:bg-[var(--brand-primary-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none motion-reduce:transition-none lg:h-12 lg:gap-2 lg:px-4 lg:text-sm',
                 isAddActive && 'ring-2 ring-blue-400/60 ring-offset-2 ring-offset-transparent',
+                pendingNavHref === '/provas/nova' && 'opacity-90',
               )}
             >
-              <Plus className="h-3.5 w-3.5 shrink-0 lg:h-4 lg:w-4" aria-hidden="true" />
+              {pendingNavHref === '/provas/nova' ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin lg:h-4 lg:w-4" aria-hidden="true" />
+              ) : (
+                <Plus className="h-3.5 w-3.5 shrink-0 lg:h-4 lg:w-4" aria-hidden="true" />
+              )}
               <span>Adicionar Prova</span>
             </Link>
           </div>
@@ -510,26 +578,38 @@ export function AppShell({
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeNavHref === item.href;
+            const isPending = pendingNavHref === item.href && !active;
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 prefetch={true}
+                onClick={() => startNavFeedback(item.href)}
                 aria-current={active ? 'page' : undefined}
+                aria-busy={isPending || undefined}
                 className={cn(
                   'flex flex-col items-center justify-center gap-0.5 rounded-full px-1 py-1.5 text-[10px] font-medium whitespace-nowrap transition-colors motion-reduce:transition-none',
                   active
                     ? 'bg-slate-900/10 text-slate-950 dark:bg-white/14 dark:text-white'
-                    : 'text-slate-600 dark:text-slate-300',
+                    : isPending
+                      ? 'bg-slate-900/5 text-[var(--brand-primary)] dark:bg-white/10 dark:text-sky-400'
+                      : 'text-slate-600 dark:text-slate-300',
                 )}
               >
-                <Icon
-                  className={cn(
-                    'h-4 w-4 shrink-0',
-                    active && 'text-[var(--brand-primary)] dark:text-sky-400',
-                  )}
-                  aria-hidden="true"
-                />
+                {isPending ? (
+                  <Loader2
+                    className="h-4 w-4 shrink-0 animate-spin text-[var(--brand-primary)] dark:text-sky-400"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Icon
+                    className={cn(
+                      'h-4 w-4 shrink-0',
+                      active && 'text-[var(--brand-primary)] dark:text-sky-400',
+                    )}
+                    aria-hidden="true"
+                  />
+                )}
                 <span>{item.shortLabel}</span>
               </Link>
             );
@@ -538,10 +618,16 @@ export function AppShell({
           <Link
             href="/provas/nova"
             prefetch={true}
+            onClick={() => startNavFeedback('/provas/nova')}
             aria-current={isAddActive ? 'page' : undefined}
+            aria-busy={pendingNavHref === '/provas/nova' || undefined}
             className="flex flex-col items-center justify-center gap-0.5 rounded-full bg-[var(--brand-primary)] px-1 py-1.5 text-[10px] font-semibold whitespace-nowrap text-white shadow-[0_4px_14px_-2px_var(--accent-prism-glow)]"
           >
-            <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {pendingNavHref === '/provas/nova' ? (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+            ) : (
+              <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
             <span>Adicionar</span>
           </Link>
         </div>

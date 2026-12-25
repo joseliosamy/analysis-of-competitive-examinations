@@ -312,12 +312,20 @@ export function DesempenhoWorkspace({ initialData }: DesempenhoWorkspaceProps) {
       {errorMessage ? <Alert variant="error">{errorMessage}</Alert> : null}
 
       {isLoading ? (
-        <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-          <Loader2 className="h-4 w-4 animate-spin" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--brand-primary)]" aria-hidden="true" />
           Atualizando indicadores...
         </div>
       ) : null}
 
+      <div
+        aria-busy={isLoading || undefined}
+        className={isLoading ? 'space-y-6 opacity-60 transition-opacity duration-150' : 'space-y-6 transition-opacity duration-150'}
+      >
       {overview.totalExamsCount === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-14 text-center">
@@ -423,6 +431,7 @@ export function DesempenhoWorkspace({ initialData }: DesempenhoWorkspaceProps) {
           </section>
         </>
       )}
+      </div>
     </div>
   );
 }

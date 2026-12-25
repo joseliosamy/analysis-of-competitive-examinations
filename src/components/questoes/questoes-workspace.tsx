@@ -736,16 +736,29 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
 
         {/* Rodape dos filtros: contagem real + limpar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
-          <span className="tabular-nums">
-            <strong className="text-[var(--text-primary)]">{data.totalCount}</strong>{' '}
-            {data.totalCount === 1 ? 'questão encontrada' : 'questões encontradas'}
-            {data.totalPages > 1 ? ` · Página ${data.page} de ${data.totalPages}` : ''}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="tabular-nums">
+              <strong className="text-[var(--text-primary)]">{data.totalCount}</strong>{' '}
+              {data.totalCount === 1 ? 'questão encontrada' : 'questões encontradas'}
+              {data.totalPages > 1 ? ` · Página ${data.page} de ${data.totalPages}` : ''}
+            </span>
+            {isLoading ? (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1.5 font-medium text-[var(--brand-primary)]"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                Atualizando...
+              </span>
+            ) : null}
+          </div>
           {hasActiveFilters ? (
             <button
               type="button"
+              disabled={isLoading}
               onClick={handleClearFilters}
-              className="inline-flex items-center gap-1 font-medium text-[var(--brand-primary)] hover:underline"
+              className="inline-flex items-center gap-1 font-medium text-[var(--brand-primary)] hover:underline disabled:opacity-50"
             >
               <RotateCcw className="h-3 w-3" aria-hidden="true" />
               Limpar filtros
@@ -763,12 +776,16 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
 
       {/* ESTADO DE CARREGAMENTO (SKELETON) */}
       {isLoading ? (
-        <div className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-6">
-          <div className="h-5 w-1/3 animate-pulse rounded bg-[var(--bg-surface-subtle)]" />
-          <div className="h-4 w-2/3 animate-pulse rounded bg-[var(--bg-surface-subtle)]" />
-          <div className="h-24 w-full animate-pulse rounded bg-[var(--bg-surface-subtle)]" />
-          <div className="h-10 w-full animate-pulse rounded bg-[var(--bg-surface-subtle)]" />
-          <div className="h-10 w-full animate-pulse rounded bg-[var(--bg-surface-subtle)]" />
+        <div
+          role="status"
+          aria-label="Carregando questões"
+          className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-6"
+        >
+          <div className="h-5 w-1/3 animate-pulse rounded bg-[var(--bg-surface-subtle)] motion-reduce:animate-none" />
+          <div className="h-4 w-2/3 animate-pulse rounded bg-[var(--bg-surface-subtle)] motion-reduce:animate-none" />
+          <div className="h-24 w-full animate-pulse rounded bg-[var(--bg-surface-subtle)] motion-reduce:animate-none" />
+          <div className="h-10 w-full animate-pulse rounded bg-[var(--bg-surface-subtle)] motion-reduce:animate-none" />
+          <div className="h-10 w-full animate-pulse rounded bg-[var(--bg-surface-subtle)] motion-reduce:animate-none" />
         </div>
       ) : data.items.length === 0 ? (
         <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-10 text-center">

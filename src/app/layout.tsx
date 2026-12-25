@@ -2,6 +2,7 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
+import { AccessTracker } from '@/components/analytics/access-tracker';
 import { ThemeProvider } from '@/components/theme/theme-provider';
 import { THEME_COOKIE_NAME, THEME_STORAGE_KEY, type ThemeMode } from '@/lib/theme';
 import './globals.css';
@@ -66,6 +67,7 @@ export default async function RootLayout({
       </head>
       <body className="min-h-dvh antialiased">
         <ThemeProvider initialTheme={initialTheme}>
+          <AccessTracker />
           <a href="#main-content" className="skip-link">
             Pular para o conteúdo principal
           </a>

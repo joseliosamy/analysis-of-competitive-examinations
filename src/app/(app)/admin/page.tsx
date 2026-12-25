@@ -4,6 +4,7 @@ import { AdminPanelTabs } from '@/components/admin/admin-panel-tabs';
 import { CardBlockSkeleton, KpiRowSkeleton, Skeleton } from '@/components/ui/skeleton';
 import { buildGlobalCacheKey, CACHE_TAGS, cachedQuery } from '@/lib/cache/tags';
 import { measureServerOp } from '@/lib/perf/measure';
+import { PageAccessService } from '@/modules/analytics/access-service';
 import { getMaintenanceConfig } from '@/modules/maintenance/service';
 import { AdminTaxonomySuggestionsService } from '@/modules/taxonomy/admin-suggestions.service';
 import { UsageTelemetryService } from '@/modules/usage/service';
@@ -31,12 +32,13 @@ function AdminPanelStreamFallback() {
 }
 
 async function AdminPanelStreamContent() {
-  const [initialConfig, initialSuggestions, initialUsage] = await measureServerOp(
+  const [initialConfig, initialSuggestions, initialUsage, initialAccess] = await measureServerOp(
     'route:/admin',
     async () => {
       const db = await getDb();
       const suggestionsService = new AdminTaxonomySuggestionsService(db);
       const usageService = new UsageTelemetryService(db);
+      const accessService = new PageAccessService(db);
       return Promise.all([
         getMaintenanceConfig(),
         suggestionsService.list({ status: 'PENDING', page: 1, pageSize: 20 }),
@@ -48,6 +50,7 @@ async function AdminPanelStreamContent() {
             revalidate: 60,
           },
         ),
+        accessService.getAdminAccessSummary('1d'),
       ]);
     },
   );
@@ -57,6 +60,7 @@ async function AdminPanelStreamContent() {
       initialConfig={initialConfig}
       initialSuggestions={initialSuggestions}
       initialUsage={initialUsage}
+      initialAccess={initialAccess}
     />
   );
 }
@@ -71,7 +75,7 @@ export default async function AdminPage() {
           Painel Administrativo
         </h1>
         <p className="mt-1 text-sm text-[var(--text-secondary)]">
-          Gerencie manutenção do sistema, sugestões de taxonomia e consumo das integrações.
+          Gerencie manutenção do sistema, sugestões de taxonomia, consumo das integrações e acessos.
         </p>
       </div>
       <Suspense fallback={<AdminPanelStreamFallback />}>

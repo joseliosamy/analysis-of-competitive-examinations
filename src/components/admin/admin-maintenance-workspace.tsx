@@ -291,8 +291,12 @@ export function AdminMaintenanceWorkspace({ initialConfig }: AdminMaintenanceWor
       </Card>
 
       <div className="flex justify-end">
-        <Button type="button" onClick={() => void persistConfig(config)} disabled={isSaving}>
-          {isSaving ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+        <Button
+          type="button"
+          onClick={() => void persistConfig(config)}
+          loading={isSaving}
+          loadingText="Salvando..."
+        >
           Salvar configurações
         </Button>
       </div>
