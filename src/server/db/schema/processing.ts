@@ -55,7 +55,20 @@ export interface ExtractionContextSnippet {
 
 export interface GapWindowJson {
   missing_numbers: number[];
+  pages?: number[];
   text_window: string;
+}
+
+export interface GapRecoveryWindowDebugJson {
+  missing_numbers: number[];
+  text_window_chars: number;
+  recovered_numbers: number[];
+  error?: string;
+}
+
+export interface GapRecoveryDebugJson {
+  windows_sent: number;
+  window_details: GapRecoveryWindowDebugJson[];
 }
 
 export type StepKey = 'EXTRACT_EXAM' | 'EXTRACT_KEY' | 'EXTRACT_ANSWERS' | 'CLASSIFY';
@@ -97,6 +110,7 @@ export interface ExtractionDiagnosticsJson {
   missing_question_numbers?: number[];
   context_snippets?: ExtractionContextSnippet[];
   gap_recovery_warnings?: string[];
+  gap_recovery_debug?: GapRecoveryDebugJson;
 }
 
 export interface ProcessingProgressJson {

@@ -178,19 +178,142 @@ def build_gap_windows(
     questions: list[dict[str, Any]],
     missing_numbers: list[int],
     *,
-    max_window_chars: int = 3500,
-    margin_chars: int = 180,
+    pages_clean_text: list[str] | None = None,
+    max_window_chars: int = 24000,
 ) -> list[dict[str, Any]]:
-    """Agrupa lacunas contíguas e recorta o texto limpo entre a questão anterior e a próxima."""
-    if not missing_numbers or not (full_clean_text or "").strip():
+    """Constrói janelas de resgate por página inteira + margem (ideal para 2 colunas e questões engolidas).
+
+    Agrupa todas as questões faltantes que caem na mesma página ou em intervalos sobrepostos
+    em uma única `gap_window` para economizar tokens.
+    """
+    if not missing_numbers:
         return []
 
     sorted_missing = sorted(set(int(n) for n in missing_numbers if int(n) > 0))
     if not sorted_missing:
         return []
 
-    # Agrupa lacunas contiguas ou proximas sem questao extraida entre elas
     by_n = {int(q["n"]): q for q in questions}
+    max_q = max(by_n.keys(), default=max(sorted_missing))
+
+    def _q_page(q_data: dict[str, Any] | None) -> int | None:
+        if not q_data:
+            return None
+        pn = q_data.get("page_number")
+        if isinstance(pn, int) and pn >= 1:
+            return pn
+        pages = q_data.get("p") or []
+        if pages and isinstance(pages[0], int) and pages[0] >= 1:
+            return pages[0]
+        return None
+
+    # 1. Caminho preferencial: recorte por página inteira usando `pages_clean_text` (1..N)
+    clean_pages = [p.strip() for p in (pages_clean_text or [])]
+    has_page_numbers = any(_q_page(q) is not None for q in questions)
+    if clean_pages and any(clean_pages) and has_page_numbers:
+        total_pages = len(clean_pages)
+        item_ranges: list[tuple[int, int, int]] = []  # (missing_n, start_page, end_page)
+
+        for missing in sorted_missing:
+            prev_n = missing - 1
+            while prev_n >= 1 and prev_n not in by_n:
+                prev_n -= 1
+            next_n = missing + 1
+            while next_n <= max_q and next_n not in by_n:
+                next_n += 1
+
+            p_prev = _q_page(by_n.get(prev_n))
+            p_next = _q_page(by_n.get(next_n))
+
+            if p_prev is not None and p_next is not None:
+                start_p = max(1, min(p_prev, p_next))
+                end_p = min(total_pages, max(p_prev, p_next))
+            elif p_prev is not None:
+                start_p = max(1, p_prev)
+                end_p = min(total_pages, p_prev + 1)
+            elif p_next is not None:
+                start_p = max(1, p_next - 1)
+                end_p = min(total_pages, p_next)
+            else:
+                start_p = 1
+                end_p = min(total_pages, 2)
+
+            item_ranges.append((missing, start_p, end_p))
+
+        # Agrupa todas as lacunas cujos intervalos de página se sobrepõem ou compartilham página
+        merged_groups: list[tuple[set[int], int, int]] = []
+        for missing, sp, ep in sorted(item_ranges, key=lambda t: (t[1], t[2], t[0])):
+            placed = False
+            for idx, (m_set, g_sp, g_ep) in enumerate(merged_groups):
+                if sp <= g_ep and ep >= g_sp:
+                    m_set.add(missing)
+                    merged_groups[idx] = (m_set, min(g_sp, sp), max(g_ep, ep))
+                    placed = True
+                    break
+            if not placed:
+                merged_groups.append(({missing}, sp, ep))
+
+        windows: list[dict[str, Any]] = []
+        for m_set, sp, ep in merged_groups:
+            page_nums = list(range(sp, ep + 1))
+            parts: list[str] = []
+            for pnum in page_nums:
+                page_txt = clean_pages[pnum - 1]
+                if page_txt:
+                    parts.append(f"--- PÁGINA {pnum} ---\n{page_txt}")
+            combined = "\n\n".join(parts).strip()
+            if not combined and full_clean_text.strip():
+                combined = full_clean_text[:max_window_chars].strip()
+            if len(combined) > max_window_chars:
+                combined = combined[:max_window_chars]
+            if combined:
+                windows.append(
+                    {
+                        "missing_numbers": sorted(m_set),
+                        "pages": page_nums,
+                        "text_window": combined,
+                    }
+                )
+        if windows:
+            return windows
+
+    # 2. Fallback sem page_number: inclui o texto INTEIRO de q-1 até o final de q+1 (nunca vazio)
+    base_text = (full_clean_text or "").strip()
+    if not base_text and clean_pages:
+        base_text = "\n\n".join(p for p in clean_pages if p).strip()
+    if not base_text:
+        return []
+
+    def _find_anchor(q_data: dict[str, Any] | None, *, prefer_end: bool) -> int | None:
+        if not q_data:
+            return None
+        alts = q_data.get("a") or []
+        stem = str(q_data.get("s") or "").strip()
+        candidates: list[str] = []
+        if not prefer_end:
+            if len(stem) >= 10:
+                candidates.append(stem[:40])
+            if alts:
+                first_alt = str(alts[0][1] or "").strip()
+                if len(first_alt) >= 10:
+                    candidates.append(first_alt[:40])
+        else:
+            if alts:
+                last_alt = str(alts[-1][1] or "").strip()
+                if len(last_alt) >= 10:
+                    candidates.append(last_alt[-40:])
+            if len(stem) >= 10:
+                candidates.append(stem[-40:])
+        for cand in candidates:
+            probe = cand.strip()
+            if len(probe) < 6:
+                continue
+            idx = base_text.find(probe)
+            if idx != -1:
+                return idx + len(probe) if prefer_end else idx
+        return None
+
+    # Agrupa lacunas contíguas sem questão extraída entre elas
     groups: list[list[int]] = []
     cur_group: list[int] = [sorted_missing[0]]
     for num in sorted_missing[1:]:
@@ -203,72 +326,40 @@ def build_gap_windows(
             cur_group = [num]
     groups.append(cur_group)
 
-    def _find_anchor(q_data: dict[str, Any] | None, *, prefer_end: bool) -> int | None:
-        if not q_data:
-            return None
-        alts = q_data.get("a") or []
-        candidates: list[str] = []
-        if prefer_end and alts:
-            last_alt = str(alts[-1][1] or "").strip()
-            if len(last_alt) >= 12:
-                candidates.append(last_alt[-40:])
-        stem = str(q_data.get("s") or "").strip()
-        if len(stem) >= 12:
-            candidates.append(stem[-40:] if prefer_end else stem[:40])
-        if not prefer_end and alts:
-            first_alt = str(alts[0][1] or "").strip()
-            if len(first_alt) >= 12:
-                candidates.append(first_alt[:40])
-
-        for cand in candidates:
-            probe = cand.strip()
-            if len(probe) < 8:
-                continue
-            idx = full_clean_text.find(probe)
-            if idx != -1:
-                return idx + len(probe) if prefer_end else idx
-        return None
-
-    text_len = len(full_clean_text)
-    windows: list[dict[str, Any]] = []
+    text_len = len(base_text)
+    fallback_windows: list[dict[str, Any]] = []
     for group in groups:
-        first_missing = group[0]
-        last_missing = group[-1]
-
-        prev_n = first_missing - 1
+        prev_n = group[0] - 1
         while prev_n >= 1 and prev_n not in by_n:
             prev_n -= 1
-        next_n = last_missing + 1
-        max_q = max(by_n.keys(), default=last_missing)
+        next_n = group[-1] + 1
         while next_n <= max_q and next_n not in by_n:
             next_n += 1
 
-        start_pos = _find_anchor(by_n.get(prev_n), prefer_end=True)
-        end_pos = _find_anchor(by_n.get(next_n), prefer_end=False)
+        # Começa no INÍCIO de q-1 (para capturar questões engolidas por q-1!) e vai até o FIM de q+1
+        start_pos = _find_anchor(by_n.get(prev_n), prefer_end=False)
+        end_pos = _find_anchor(by_n.get(next_n), prefer_end=True)
 
         if start_pos is None:
             start_pos = 0
-        else:
-            start_pos = max(0, start_pos - margin_chars)
-
         if end_pos is None or end_pos <= start_pos:
             end_pos = min(text_len, start_pos + max_window_chars)
-        else:
-            end_pos = min(text_len, end_pos + margin_chars)
 
-        snippet = full_clean_text[start_pos:end_pos].strip()
+        snippet = base_text[start_pos:end_pos].strip()
+        if not snippet:
+            snippet = base_text[:max_window_chars].strip()
         if len(snippet) > max_window_chars:
             snippet = snippet[:max_window_chars]
 
-        if snippet:
-            windows.append(
-                {
-                    "missing_numbers": group,
-                    "text_window": snippet,
-                }
-            )
+        fallback_windows.append(
+            {
+                "missing_numbers": group,
+                "pages": [],
+                "text_window": snippet,
+            }
+        )
 
-    return windows
+    return fallback_windows
 
 
 def _run_exam_extraction(
@@ -432,6 +523,7 @@ def _run_exam_extraction(
                 "s": q.statement,
                 "a": [[lbl, txt] for lbl, txt in q.alternatives] if q.alternatives else None,
                 "p": q.pages,
+                "page_number": q.pages[0] if q.pages else None,
                 "m": q.material_refs,
                 "artifacts": q.artifacts,
             }
@@ -516,23 +608,32 @@ def _run_exam_extraction(
         )
         context_snippets = _build_context_snippets(questions, missing_for_snippets)
 
-        # Extrai texto limpo completo para gerar gap_windows caso faltem questoes
-        full_clean_text = clean_ocr_text or ""
-        if not full_clean_text and missing_for_snippets:
+        # Separa o texto limpo por página (1..N) para montar janelas inteiras nas lacunas
+        from ocr_space import sanitize_exam_text as _sanitize_text
+
+        pages_clean_text: list[str] = []
+        if clean_ocr_text:
+            raw_split = clean_ocr_text.split("\f") if "\f" in clean_ocr_text else [clean_ocr_text]
+            pages_clean_text = [_sanitize_text(p) for p in raw_split]
+        elif missing_for_snippets:
             try:
-                page_chunks: list[str] = []
                 import pdfplumber as _pdfp
-                from ocr_space import sanitize_exam_text as _sanitize_text
 
                 with _pdfp.open(effective_path) as _pdf:
                     for _p in _pdf.pages:
-                        page_chunks.append(_sanitize_text(_p.extract_text() or ""))
-                full_clean_text = "\n".join(c for c in page_chunks if c)
+                        pages_clean_text.append(_sanitize_text(_p.extract_text() or ""))
             except Exception:
-                full_clean_text = ""
+                pages_clean_text = []
+
+        full_clean_text = "\n\n".join(c for c in pages_clean_text if c) or (clean_ocr_text or "")
 
         gap_windows = (
-            build_gap_windows(full_clean_text, questions, missing_for_snippets)
+            build_gap_windows(
+                full_clean_text,
+                questions,
+                missing_for_snippets,
+                pages_clean_text=pages_clean_text,
+            )
             if missing_for_snippets
             else []
         )

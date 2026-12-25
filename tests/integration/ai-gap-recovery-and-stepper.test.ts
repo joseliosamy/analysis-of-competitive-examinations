@@ -316,9 +316,121 @@ describe('AI Gap Recovery + Stepper em Cascata (Vitest + PGlite)', () => {
     expect(diag?.extracted_count).toBe(49);
     expect(diag?.recovered_by_ai_count).toBe(1);
     expect(diag?.missing_question_numbers).toEqual([20]);
+    expect(diag?.gap_recovery_debug?.windows_sent).toBe(1);
+    expect(diag?.gap_recovery_debug?.window_details[0]).toMatchObject({
+      missing_numbers: [19, 20],
+      recovered_numbers: [19],
+    });
+    expect(diag?.gap_recovery_debug?.window_details[0]?.text_window_chars).toBeGreaterThan(10);
     expect(classifySpy).not.toHaveBeenCalled();
 
     const saved = await svc.getJobForUser(userId, created.job.id);
     expect(saved?.progressJson?.steps?.EXTRACT_EXAM?.status).toBe('FAILED');
+  });
+
+  it('preserva histórico de substeps durante o polling de OCR no caderno e no gabarito', async () => {
+    const storage = createMemoryStorage();
+    let midKeySubstepsCount = 0;
+
+    const worker: ExtractorWorkerClient = {
+      extractExam: vi.fn(async (_bytes, _name, options) => {
+        if (options?.onProgress) {
+          await options.onProgress({
+            status: 'RUNNING_OCR',
+            page: 1,
+            totalPages: 2,
+            message: 'Aplicando OCR (página 1 de 2)...',
+          });
+          await options.onProgress({
+            status: 'RUNNING_OCR',
+            page: 2,
+            totalPages: 2,
+            message: 'Aplicando OCR (página 2 de 2)...',
+          });
+        }
+        return {
+          ok: true,
+          board: 'CEBRASPE',
+          evaluation_mode: 'TRUE_FALSE',
+          ocr_applied: true,
+          questions: [{ n: 1, t: 'TRUE_FALSE', s: 'Item 1 OCR', p: [1], m: [] }],
+          materials: [],
+          missing_numbers: [],
+          duplicated_numbers: [],
+          warnings: [],
+        };
+      }),
+      extractKey: vi.fn(async (_bytes, _name, options) => {
+        if (options?.onProgress) {
+          await options.onProgress({
+            status: 'RUNNING_OCR',
+            page: 1,
+            totalPages: 1,
+            message: 'Aplicando OCR no gabarito (página 1 de 1)...',
+          });
+          const snap = await svc.getJobForUser(userId, created.job.id);
+          // Verifica que EXTRACT_EXAM nao foi apagado ao atualizar EXTRACT_KEY!
+          expect(snap?.progressJson?.steps?.EXTRACT_EXAM?.status).toBe('COMPLETED');
+          midKeySubstepsCount = snap?.progressJson?.steps?.EXTRACT_KEY?.substeps?.length ?? 0;
+        }
+        return {
+          ok: true,
+          version_type: 'FINAL' as const,
+          items: [{ n: 1, status: 'FINAL', value: 'TRUE' }],
+          void_numbers: [],
+          warnings: [],
+        };
+      }),
+      extractOmr: vi.fn(),
+    };
+
+    const svc = new ProcessingJobService(dbCtx.db, {
+      storage,
+      worker,
+      classifier: {
+        providerName: 'mock-cls-sub',
+        modelName: 'test-model',
+        classifyBatch: async () => ({
+          provider: 'mock-cls-sub',
+          model: 'test-model',
+          items: [
+            {
+              n: 1,
+              matched_node_id: null,
+              suggested_subject: 'Língua Portuguesa',
+              suggested_path: ['Interpretação'],
+              confidence: 'HIGH',
+            },
+          ],
+        }),
+      },
+      gapRecoveryProvider: null,
+    });
+
+    const created = await svc.createJob(userId, {
+      answerInputMode: 'MANUAL',
+      examFile: { fileName: 'ocr_substeps.pdf', mimeType: 'application/pdf', sizeBytes: 100 },
+      answerKeyFile: { fileName: 'gab_substeps.pdf', mimeType: 'application/pdf', sizeBytes: 50 },
+      answerKeyVersionType: 'FINAL',
+    });
+    await storage.putObject({
+      key: created.job.storageKeysJson.examPdfKey!,
+      body: Buffer.from('%PDF-1.4 ocr-sub-exam'),
+      contentType: 'application/pdf',
+    });
+    await storage.putObject({
+      key: created.job.storageKeysJson.answerKeyPdfKey!,
+      body: Buffer.from('%PDF-1.4 ocr-sub-key'),
+      contentType: 'application/pdf',
+    });
+
+    const done = await svc.startJob(userId, created.job.id);
+    expect(done.status).toBe('READY_FOR_REVIEW');
+    expect(midKeySubstepsCount).toBeGreaterThanOrEqual(2);
+    const examSubs = done.progressJson?.steps?.EXTRACT_EXAM?.substeps ?? [];
+    expect(examSubs.some((s) => s.label.includes('1 de 2'))).toBe(true);
+    expect(examSubs.some((s) => s.label.includes('2 de 2'))).toBe(true);
+    const keySubs = done.progressJson?.steps?.EXTRACT_KEY?.substeps ?? [];
+    expect(keySubs.some((s) => s.label.includes('Aplicando OCR no gabarito'))).toBe(true);
   });
 });

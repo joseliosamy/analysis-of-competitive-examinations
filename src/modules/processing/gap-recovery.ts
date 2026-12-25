@@ -10,6 +10,7 @@ export interface RecoveredQuestion {
   statement: string;
   alternatives: Array<[string, string | null]> | null;
   sharedMaterialHint: string | null;
+  cleanedPreviousStem?: string | null;
   recoveredByAi: true;
 }
 
@@ -19,6 +20,7 @@ export interface GapRecoveryBatchResult {
   outputTokens: number | null;
   model: string;
   warnings: string[];
+  error?: string;
 }
 
 export interface GapRecoveryProvider {
@@ -44,6 +46,7 @@ const gapRecoveryResponseSchema = z.object({
           )
           .default([]),
         shared_material_hint: z.string().nullable().optional(),
+        cleaned_previous_stem: z.string().nullable().optional(),
       }),
     )
     .default([]),
@@ -71,6 +74,7 @@ const GAP_RECOVERY_RESPONSE_SCHEMA = {
             },
           },
           shared_material_hint: { type: 'STRING', nullable: true },
+          cleaned_previous_stem: { type: 'STRING', nullable: true },
         },
         required: ['n', 'stem', 'options'],
       },
@@ -92,16 +96,23 @@ export function groupGapWindowsIntoBatches(
   const batches: Array<{ missingNumbers: number[]; windows: GapWindowJson[] }> = [];
   let curMissing: number[] = [];
   let curWindows: GapWindowJson[] = [];
+  let curChars = 0;
 
   for (const w of windows) {
     if (w.missing_numbers.length === 0 || !w.text_window.trim()) continue;
-    if (curWindows.length > 0 && curMissing.length + w.missing_numbers.length > maxMissingPerBatch) {
+    const len = w.text_window.length;
+    if (
+      curWindows.length > 0 &&
+      (curMissing.length + w.missing_numbers.length > maxMissingPerBatch || curChars + len > 12_000)
+    ) {
       batches.push({ missingNumbers: curMissing, windows: curWindows });
       curMissing = [];
       curWindows = [];
+      curChars = 0;
     }
     curWindows.push(w);
     curMissing.push(...w.missing_numbers);
+    curChars += len;
   }
 
   if (curWindows.length > 0) {
@@ -126,19 +137,23 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
   }): Promise<GapRecoveryBatchResult> {
     const allowedSet = new Set(input.missingNumbers);
     const prompt = [
-      'Voce e um extrator cirurgico de questoes de concursos publicos brasileiros.',
+      'Voce e um extrator cirurgico de questoes de concursos publicos brasileiros a partir de texto OCR de pagina(s) inteira(s).',
       `Extraia APENAS as questoes dos seguintes numeros faltantes: ${input.missingNumbers.join(', ')}.`,
-      `Modo esperado da prova: ${input.evaluationMode === 'SINGLE_CHOICE' ? 'multipla escolha (options com key A..E)' : 'Certo/Errado (options vazio [])'}.`,
+      `Modo esperado da prova: ${input.evaluationMode === 'SINGLE_CHOICE' ? 'multipla escolha (options com key A..E em ordem A, B, C, D, E)' : 'Certo/Errado (options vazio [])'}.`,
       'Regras estritas:',
-      '- Extraia SOMENTE os numeros listados acima usando os trechos de texto fornecidos.',
-      '- NUNCA invente ou resuma enunciados; se o texto da questao nao estiver presente no trecho, NAO inclua esse numero.',
+      '- Extraia SOMENTE os numeros listados acima a partir do texto completo da(s) pagina(s) fornecida(s).',
+      '- O texto pode vir de layout de 2 colunas embaralhadas pelo OCR: separe corretamente cada questao mesmo quando:',
+      '  1) O OCR omitiu o ponto/parentese apos o numero (ex.: "30 Com relacao a expectativa...").',
+      '  2) As alternativas vieram na mesma linha ou fora de ordem (ex.: "(A) ... (C) ... (B) ... (D) ...").',
+      '  3) A questao faltante ficou colada no final da questao anterior (q-1). Nesse caso, se identificar o enunciado limpo da questao anterior (q-1) sem o excesso colado, preencha cleaned_previous_stem.',
+      '- NUNCA invente ou resuma enunciados; se o texto da questao nao estiver presente na pagina, NAO inclua esse numero.',
       '- Preserve o texto fiel em stem e options.',
       '- Se houver referencia a texto base compartilhado, preencha shared_material_hint.',
       '',
-      'TRECHOS DE TEXTO:',
+      'TEXTO DA(S) PAGINA(S):',
       ...input.windows.map(
         (w, i) =>
-          `--- Trecho ${i + 1} (faltando: ${w.missing_numbers.join(', ')}) ---\n${w.text_window}`,
+          `--- Janela ${i + 1} (faltando: ${w.missing_numbers.join(', ')}) ---\n${w.text_window}`,
       ),
     ].join('\n');
 
@@ -161,12 +176,14 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
+      const msg = `Gemini Gap Recovery HTTP ${response.status}: ${errText.slice(0, 200)}`;
       return {
         questions: [],
         inputTokens: null,
         outputTokens: null,
         model: this.model,
-        warnings: [`Gemini Gap Recovery HTTP ${response.status}: ${errText.slice(0, 200)}`],
+        warnings: [msg],
+        error: msg,
       };
     }
 
@@ -194,14 +211,14 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
     const finishReason = body.candidates?.[0]?.finishReason;
     const blockReason = body.promptFeedback?.blockReason;
     if (finishReason === 'RECITATION' || blockReason === 'RECITATION') {
+      const msg = `Lote [${input.missingNumbers.join(', ')}] bloqueado pelo filtro RECITATION da API Gemini.`;
       return {
         questions: [],
         inputTokens,
         outputTokens,
         model: this.model,
-        warnings: [
-          `Lote [${input.missingNumbers.join(', ')}] bloqueado pelo filtro RECITATION da API Gemini.`,
-        ],
+        warnings: [msg],
+        error: msg,
       };
     }
 
@@ -213,14 +230,14 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
       .trim();
 
     if (!rawText) {
+      const msg = `Gemini Gap Recovery retornou resposta vazia para [${input.missingNumbers.join(', ')}] (finishReason=${finishReason ?? 'UNKNOWN'}).`;
       return {
         questions: [],
         inputTokens,
         outputTokens,
         model: this.model,
-        warnings: [
-          `Gemini Gap Recovery retornou resposta vazia para [${input.missingNumbers.join(', ')}] (finishReason=${finishReason ?? 'UNKNOWN'}).`,
-        ],
+        warnings: [msg],
+        error: msg,
       };
     }
 
@@ -228,23 +245,27 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
     try {
       parsedJson = JSON.parse(stripJsonFence(rawText));
     } catch {
+      const msg = `Gemini Gap Recovery retornou JSON inválido para [${input.missingNumbers.join(', ')}].`;
       return {
         questions: [],
         inputTokens,
         outputTokens,
         model: this.model,
-        warnings: [`Gemini Gap Recovery retornou JSON inválido para [${input.missingNumbers.join(', ')}].`],
+        warnings: [msg],
+        error: msg,
       };
     }
 
     const validated = gapRecoveryResponseSchema.safeParse(parsedJson);
     if (!validated.success) {
+      const msg = `Gemini Gap Recovery fora do schema esperado para [${input.missingNumbers.join(', ')}].`;
       return {
         questions: [],
         inputTokens,
         outputTokens,
         model: this.model,
-        warnings: [`Gemini Gap Recovery fora do schema esperado para [${input.missingNumbers.join(', ')}].`],
+        warnings: [msg],
+        error: msg,
       };
     }
 
@@ -261,6 +282,7 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
               >)
             : null,
         sharedMaterialHint: q.shared_material_hint ?? null,
+        cleanedPreviousStem: q.cleaned_previous_stem ?? null,
         recoveredByAi: true as const,
       }));
 

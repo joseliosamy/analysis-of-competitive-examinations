@@ -247,6 +247,25 @@ export function AutoProcessingFlow() {
         return;
       }
 
+      // Abre imediatamente o stepper em cascata na etapa 1 ("Extraindo caderno")
+      setJob({
+        ...created.data.job,
+        status: 'EXTRACTING_PDF',
+        progressJson: {
+          stage: 'EXTRACTING_PDF',
+          completedSteps: [],
+          steps: {
+            EXTRACT_EXAM: {
+              status: 'RUNNING',
+              current_detail: 'Enviando arquivo para análise...',
+              substeps: [{ label: 'Enviando arquivo para análise...', status: 'RUNNING' }],
+            },
+          },
+          message: 'Enviando arquivo para análise...',
+        },
+      });
+      setStage('progress');
+
       // Uploads diretos via presigned URL (ou endpoint local em dev)
       await uploadFileToTarget(examFile, created.data.uploadUrls.exam);
       if (answerKeyFile && created.data.uploadUrls.answerKey) {
@@ -255,9 +274,6 @@ export function AutoProcessingFlow() {
       if (answerMode === 'OMR' && answerSheetFile && created.data.uploadUrls.answerSheet) {
         await uploadFileToTarget(answerSheetFile, created.data.uploadUrls.answerSheet);
       }
-
-      setJob(created.data.job);
-      setStage('progress');
 
       const startRes = await fetch(`/api/processing-jobs/${created.data.job.id}/start`, {
         method: 'POST',
@@ -491,6 +507,31 @@ export function AutoProcessingFlow() {
                           >
                             <strong>Q{snip.missing}</strong> (após Q{snip.after_question}):{' '}
                             <span className="opacity-85">“{snip.excerpt}”</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {activeDiagnostics.gap_recovery_debug ? (
+                    <div className="space-y-1">
+                      <span className="block opacity-70">
+                        Debug do Resgate IA ({activeDiagnostics.gap_recovery_debug.windows_sent}{' '}
+                        janela(s) enviada(s)):
+                      </span>
+                      <ul className="space-y-1 font-mono text-[11px]">
+                        {activeDiagnostics.gap_recovery_debug.window_details.map((wd, idx) => (
+                          <li
+                            key={`gr-win-${idx}`}
+                            className="rounded border border-current/15 bg-black/5 px-2 py-1 dark:bg-black/40"
+                          >
+                            <strong>Janela {idx + 1}</strong> · faltando: [{wd.missing_numbers.join(', ')}] ·{' '}
+                            {wd.text_window_chars.toLocaleString('pt-BR')} chars · recuperadas: [
+                            {wd.recovered_numbers.join(', ') || 'nenhuma'}]
+                            {wd.error ? (
+                              <span className="ml-1 text-[var(--status-incorrect-fg)]">
+                                · erro: {wd.error}
+                              </span>
+                            ) : null}
                           </li>
                         ))}
                       </ul>
@@ -790,9 +831,7 @@ export function AutoProcessingFlow() {
                   {
                     stepKey: 'CLASSIFY' as StepKey,
                     legacyKey: 'CLASSIFYING',
-                    title: job.progressJson?.batchesTotal
-                      ? `Classificando assuntos (Lote ${job.progressJson.batchesDone ?? 0} de ${job.progressJson.batchesTotal})`
-                      : 'Classificando assuntos',
+                    title: 'Classificando assuntos',
                   },
                 ] as const
               ).map((item) => {
