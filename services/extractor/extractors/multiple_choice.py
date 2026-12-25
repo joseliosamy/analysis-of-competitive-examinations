@@ -45,6 +45,65 @@ DATE_OR_RANGE_RE = re.compile(
 ALT_START_RE = re.compile(
     r"^(?:[\(\[]\s*([A-Ea-e])\s*[\)\]]|([A-Ea-e])(?:\s*[).:]|\s*-\s+))\s*(.+)$",
 )
+# Marcador de alternativa isolado na linha (ex.: "(D)" ou "D)" com o texto na linha seguinte)
+ALT_MARKER_ONLY_RE = re.compile(
+    r"^(?:[\(\[]\s*([A-Ea-e])\s*[\)\]]|([A-Ea-e])\s*[).:])\s*$",
+)
+# Marcadores maiusculos inline (ex.: "(A) 10   (B) 20   (C) 30   (D) 40   (E) 50" ou "(C) texto. (D) texto.")
+_INLINE_ALT_MARKER_RE = re.compile(
+    r"(?:(?<=^)|(?<=\s))(?:\(\s*([A-E])\s*\)|\[\s*([A-E])\s*\]|([A-E])\))\s+",
+)
+_CANONICAL_MC_LETTERS = ("A", "B", "C", "D", "E")
+
+
+def _split_inline_alternatives(line: str, in_active_question: bool = False) -> list[str]:
+    """Divide uma linha contendo multiplos marcadores maiusculos (A)-(E) / A)-E) inline."""
+    matches = list(_INLINE_ALT_MARKER_RE.finditer(line))
+    if len(matches) < 2:
+        if in_active_question and len(matches) == 1 and matches[0].start() > 0:
+            # Permite capturar ex.: "texto final da C. (D) texto da D" quando o marcador
+            # esta apos pontuacao ou multiplos espacos dentro de uma questao ativa.
+            prefix = line[: matches[0].start()]
+            if re.search(r"[.;:?!]\s+$|\s{2,}$", prefix):
+                return [prefix.strip(), line[matches[0].start() :].strip()]
+        return [line]
+
+    # Confirma ordem crescente das letras para evitar falsos positivos em prosa
+    letters = [(m.group(1) or m.group(2) or m.group(3)) for m in matches]
+    is_strictly_increasing = all(
+        _CANONICAL_MC_LETTERS.index(letters[i]) < _CANONICAL_MC_LETTERS.index(letters[i + 1])
+        for i in range(len(letters) - 1)
+    )
+    if not is_strictly_increasing:
+        return [line]
+
+    parts: list[str] = []
+    if matches[0].start() > 0:
+        head = line[: matches[0].start()].strip()
+        if head:
+            parts.append(head)
+    for idx, m in enumerate(matches):
+        start = m.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(line)
+        seg = line[start:end].strip()
+        if seg:
+            parts.append(seg)
+    return parts if parts else [line]
+
+
+def _find_missing_alternative_letters(
+    alternatives: list[tuple[str, str]] | None,
+    expected_count: int = 4,
+) -> list[str]:
+    """Detecta lacunas nao-contiguas (ex.: A,B,C,E -> ['D']) ou menos alternativas que o padrao da prova."""
+    if not alternatives:
+        return list(_CANONICAL_MC_LETTERS[:expected_count])
+    present = {lbl.strip().upper() for lbl, _ in alternatives if lbl and lbl.strip()}
+    # Determina o limite superior: se 'E' esta presente ou expected_count == 5, espera A..E
+    target_len = 5 if ("E" in present or expected_count >= 5) else 4
+    expected = _CANONICAL_MC_LETTERS[:target_len]
+    missing = [ch for ch in expected if ch not in present]
+    return missing
 
 # Padroes de texto de apoio compartilhado
 MATERIAL_HEADER_RE = re.compile(
@@ -263,128 +322,186 @@ def extract_mc_exam_from_pages(
 
     for page_num, lines in content_pages:
         for line_idx, raw_line in enumerate(lines):
-            line = raw_line.strip()
-            if _is_noise_line(line):
+            stripped_raw = raw_line.strip()
+            if _is_noise_line(stripped_raw):
                 continue
 
-            # Detecta inicio de texto compartilhado / instrucoes
-            if MATERIAL_HEADER_RE.match(line):
-                # Somente abre material se nao estiver no meio de uma questao sem alternativas
-                if current_q_num is None or len(current_alts) >= 3 or current_alt_letter is not None:
-                    flush_question()
-                    if in_material:
-                        flush_material()
-                    in_material = True
-                    material_type = (
-                        "INSTRUCTION" if line.upper().startswith("INSTRU") else "TEXT"
-                    )
-                    material_parts = [line]
-                    material_pages = [page_num]
+            sub_lines = _split_inline_alternatives(
+                stripped_raw,
+                in_active_question=(current_q_num is not None and not in_material),
+            )
+            for line in sub_lines:
+                line = line.strip()
+                if not line or _is_noise_line(line):
                     continue
 
-            # Caso A: Numero isolado na linha (ex.: "1", "2", ..., "65") — padrao oficial FGV
-            bm = BARE_QUESTION_NUM_RE.match(line)
-            if bm:
-                q_num = int(bm.group(1))
-                # Aceita se for o primeiro item (1) ou sequencial (last_confirmed_q + 1 .. +3)
-                is_expected_next = (
-                    (last_confirmed_q == 0 and q_num == 1)
-                    or (last_confirmed_q > 0 and last_confirmed_q < q_num <= last_confirmed_q + 3)
-                )
-                # Nunca corta uma questao no meio antes de ler pelo menos a alternativa A/B (a menos que seja Q+1 exato apos D/E)
-                current_has_alts = current_q_num is None or len(current_alts) >= 3 or current_alt_letter in ("D", "E")
-                if 1 <= q_num <= 300 and is_expected_next and current_has_alts:
-                    if in_material:
-                        flush_material()
-                    flush_question()
-                    current_q_num = q_num
-                    last_confirmed_q = q_num
-                    current_q_pages = [page_num]
-                    current_stem_parts = []
-                    current_material_refs = (
-                        [active_material_id] if active_material_id and material_type == "TEXT" else []
-                    )
-                    continue
-
-            # Caso B: "QUESTAO N", "N. texto", "N) texto", "N - texto" ou "30 Com relação..." (sem ponto)
-            qm = QUESTION_START_RE.match(line)
-            if qm:
-                num_str = qm.group(1) or qm.group(2) or qm.group(3)
-                rest = (qm.group(4) or "").strip()
-                q_num = int(num_str)
-                has_explicit_prefix = bool(qm.group(1))
-                is_bare_inline = bool(qm.group(3))
-                starts_capital = bool(NO_DOT_CAPITAL_START_RE.match(rest))
-                is_date_or_range = bool(DATE_OR_RANGE_RE.match(rest))
-                has_nearby_alts = (
-                    last_confirmed_q == 0
-                    and sum(
-                        1
-                        for probe in lines[line_idx + 1 : line_idx + 12]
-                        if ALT_START_RE.match(probe.strip())
-                    )
-                    >= 2
-                )
-                is_expected_next = (
-                    has_explicit_prefix
-                    or (last_confirmed_q == 0 and (1 <= q_num <= 5 or has_nearby_alts))
-                    or (last_confirmed_q > 0 and last_confirmed_q < q_num <= last_confirmed_q + 5)
-                )
-                current_ready = (
-                    current_q_num is None
-                    or has_explicit_prefix
-                    or len(current_alts) >= 3
-                    or current_alt_letter in ("D", "E")
-                    or (is_bare_inline and starts_capital and last_confirmed_q > 0 and q_num == last_confirmed_q + 1)
-                )
-                min_rest_len = 8 if is_bare_inline else 4
-                if (
-                    1 <= q_num <= 300
-                    and not is_date_or_range
-                    and (not is_bare_inline or starts_capital)
-                    and (has_explicit_prefix or len(rest) >= min_rest_len)
-                    and is_expected_next
-                    and current_ready
-                ):
-                    if in_material:
-                        flush_material()
-                    flush_question()
-                    current_q_num = q_num
-                    last_confirmed_q = q_num
-                    current_q_pages = [page_num]
-                    current_stem_parts = [rest] if rest else []
-                    current_material_refs = (
-                        [active_material_id] if active_material_id and material_type == "TEXT" else []
-                    )
-                    continue
-
-            if in_material:
-                material_parts.append(line)
-                material_pages.append(page_num)
-                continue
-
-            if current_q_num is not None:
-                am = ALT_START_RE.match(line)
-                if am:
-                    letter = (am.group(1) or am.group(2)).upper()
-                    alt_text = am.group(3).strip()
-                    existing_letters = {lbl for lbl, _ in current_alts}
-                    if letter not in existing_letters and letter != current_alt_letter:
-                        flush_alt()
-                        current_alt_letter = letter
-                        current_alt_parts = [alt_text]
-                        current_q_pages.append(page_num)
+                # Detecta inicio de texto compartilhado / instrucoes
+                if MATERIAL_HEADER_RE.match(line):
+                    # Somente abre material se nao estiver no meio de uma questao sem alternativas
+                    if current_q_num is None or len(current_alts) >= 3 or current_alt_letter is not None:
+                        flush_question()
+                        if in_material:
+                            flush_material()
+                        in_material = True
+                        material_type = (
+                            "INSTRUCTION" if line.upper().startswith("INSTRU") else "TEXT"
+                        )
+                        material_parts = [line]
+                        material_pages = [page_num]
                         continue
 
-                if current_alt_letter is not None:
-                    current_alt_parts.append(line)
-                else:
-                    current_stem_parts.append(line)
-                current_q_pages.append(page_num)
+                # Caso A: Numero isolado na linha (ex.: "1", "2", ..., "65") — padrao oficial FGV
+                bm = BARE_QUESTION_NUM_RE.match(line)
+                if bm:
+                    q_num = int(bm.group(1))
+                    # Aceita se for o primeiro item (1) ou sequencial (last_confirmed_q + 1 .. +3)
+                    is_expected_next = (
+                        (last_confirmed_q == 0 and q_num == 1)
+                        or (last_confirmed_q > 0 and last_confirmed_q < q_num <= last_confirmed_q + 3)
+                    )
+                    # Nunca corta uma questao no meio antes de ler pelo menos a alternativa A/B (a menos que seja Q+1 exato apos D/E)
+                    current_has_alts = current_q_num is None or len(current_alts) >= 3 or current_alt_letter in ("D", "E")
+                    if 1 <= q_num <= 300 and is_expected_next and current_has_alts:
+                        if in_material:
+                            flush_material()
+                        flush_question()
+                        current_q_num = q_num
+                        last_confirmed_q = q_num
+                        current_q_pages = [page_num]
+                        current_stem_parts = []
+                        current_material_refs = (
+                            [active_material_id] if active_material_id and material_type == "TEXT" else []
+                        )
+                        continue
+
+                # Caso B: "QUESTAO N", "N. texto", "N) texto", "N - texto" ou "30 Com relação..." (sem ponto)
+                qm = QUESTION_START_RE.match(line)
+                if qm:
+                    num_str = qm.group(1) or qm.group(2) or qm.group(3)
+                    rest = (qm.group(4) or "").strip()
+                    q_num = int(num_str)
+                    has_explicit_prefix = bool(qm.group(1))
+                    is_bare_inline = bool(qm.group(3))
+                    starts_capital = bool(NO_DOT_CAPITAL_START_RE.match(rest))
+                    is_date_or_range = bool(DATE_OR_RANGE_RE.match(rest))
+                    has_nearby_alts = (
+                        last_confirmed_q == 0
+                        and sum(
+                            1
+                            for probe in lines[line_idx + 1 : line_idx + 12]
+                            if ALT_START_RE.match(probe.strip())
+                        )
+                        >= 2
+                    )
+                    is_expected_next = (
+                        has_explicit_prefix
+                        or (last_confirmed_q == 0 and (1 <= q_num <= 5 or has_nearby_alts))
+                        or (last_confirmed_q > 0 and last_confirmed_q < q_num <= last_confirmed_q + 5)
+                    )
+                    current_ready = (
+                        current_q_num is None
+                        or has_explicit_prefix
+                        or len(current_alts) >= 3
+                        or current_alt_letter in ("D", "E")
+                        or (is_bare_inline and starts_capital and last_confirmed_q > 0 and q_num == last_confirmed_q + 1)
+                    )
+                    min_rest_len = 8 if is_bare_inline else 4
+                    if (
+                        1 <= q_num <= 300
+                        and not is_date_or_range
+                        and (not is_bare_inline or starts_capital)
+                        and (has_explicit_prefix or len(rest) >= min_rest_len)
+                        and is_expected_next
+                        and current_ready
+                    ):
+                        if in_material:
+                            flush_material()
+                        flush_question()
+                        current_q_num = q_num
+                        last_confirmed_q = q_num
+                        current_q_pages = [page_num]
+                        current_stem_parts = [rest] if rest else []
+                        current_material_refs = (
+                            [active_material_id] if active_material_id and material_type == "TEXT" else []
+                        )
+                        continue
+
+                if in_material:
+                    material_parts.append(line)
+                    material_pages.append(page_num)
+                    continue
+
+                if current_q_num is not None:
+                    am = ALT_START_RE.match(line)
+                    if am:
+                        letter = (am.group(1) or am.group(2)).upper()
+                        alt_text = am.group(3).strip()
+                        existing_letters = {lbl for lbl, _ in current_alts}
+                        if letter not in existing_letters and letter != current_alt_letter:
+                            flush_alt()
+                            current_alt_letter = letter
+                            current_alt_parts = [alt_text]
+                            current_q_pages.append(page_num)
+                            continue
+
+                    amo = ALT_MARKER_ONLY_RE.match(line)
+                    if amo:
+                        letter = (amo.group(1) or amo.group(2)).upper()
+                        existing_letters = {lbl for lbl, _ in current_alts}
+                        if letter not in existing_letters and letter != current_alt_letter:
+                            flush_alt()
+                            current_alt_letter = letter
+                            current_alt_parts = []
+                            current_q_pages.append(page_num)
+                            continue
+
+                    if current_alt_letter is not None:
+                        current_alt_parts.append(line)
+                    else:
+                        current_stem_parts.append(line)
+                    current_q_pages.append(page_num)
 
     if in_material:
         flush_material()
     flush_question()
+
+    # Detecta padrao modal da prova (4 vs 5 alternativas) e sinaliza lacunas como [A, B, C, E]
+    five_alt_count = sum(
+        1
+        for q in result.questions.values()
+        if q.alternatives and any(lbl.strip().upper() == "E" for lbl, _ in q.alternatives)
+    )
+    expected_alt_count = 5 if five_alt_count >= max(1, len(result.questions) // 3) else 4
+    missing_alt_details: list[dict[str, Any]] = []
+
+    for q_num, q in sorted(result.questions.items()):
+        if q.alternatives:
+            q.alternatives.sort(
+                key=lambda pair: (
+                    _CANONICAL_MC_LETTERS.index(pair[0].strip().upper())
+                    if pair[0].strip().upper() in _CANONICAL_MC_LETTERS
+                    else 99
+                )
+            )
+        missing_letters = _find_missing_alternative_letters(
+            q.alternatives, expected_count=expected_alt_count
+        )
+        present_letters = [lbl.strip().upper() for lbl, _ in (q.alternatives or [])]
+        has_gap = len(missing_letters) > 0 and (
+            len(present_letters) < expected_alt_count
+            or ("E" in present_letters and len(present_letters) < 5)
+        )
+        if has_gap:
+            if "MISSING_ALTERNATIVES" not in q.artifacts:
+                q.artifacts.append("MISSING_ALTERNATIVES")
+            review_required.add(q_num)
+            missing_alt_details.append(
+                {
+                    "n": q_num,
+                    "present": present_letters,
+                    "missing": missing_letters,
+                }
+            )
 
     target_expected = expected_questions if expected_questions > 0 else len(result.questions)
     if target_expected > 0:
@@ -400,6 +517,8 @@ def extract_mc_exam_from_pages(
         "extracted_count": len(result.questions),
         "materials_count": len(result.materials),
         "review_required_count": len(result.review_required),
+        "expected_alternatives_count": expected_alt_count,
+        "missing_alternative_questions": missing_alt_details,
     }
     return result
 

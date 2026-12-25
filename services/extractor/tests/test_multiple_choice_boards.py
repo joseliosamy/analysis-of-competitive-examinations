@@ -243,3 +243,44 @@ def test_fgv_bare_numbers_nested_list_and_multi_table_key() -> None:
     assert key.answers[48] == {"status": "VOID", "value": None}
     assert key.void_numbers == [48]
 
+
+def test_fgv_inline_and_standalone_alternatives_and_gap_detection() -> None:
+    pages = [
+        (
+            1,
+            [
+                "FUNDAÇÃO GETULIO VARGAS",
+                "1",
+                "Assinale a sequência numérica correta:",
+                "(A) 10   (B) 20   (C) 30   (D) 40   (E) 50",
+                "2",
+                "Sobre a coleta censitária, analise:",
+                "(A) Correta apenas a I.",
+                "(B) Correta apenas a II.",
+                "(C) Correta apenas a III.",
+                "(D)",
+                "Corretas I e II.",
+                "(E) Todas estão corretas.",
+                "3",
+                "Questão propositalmente sem a alternativa D:",
+                "(A) Primeira.",
+                "(B) Segunda.",
+                "(C) Terceira.",
+                "(E) Quinta.",
+            ],
+        )
+    ]
+    res = extract_mc_exam_from_pages(pages, board_id="FGV", expected_questions=0)
+    assert [k for k, _ in (res.questions[1].alternatives or [])] == ["A", "B", "C", "D", "E"]
+    assert res.questions[1].alternatives[3] == ("D", "40")
+
+    assert [k for k, _ in (res.questions[2].alternatives or [])] == ["A", "B", "C", "D", "E"]
+    assert res.questions[2].alternatives[3] == ("D", "Corretas I e II.")
+
+    assert [k for k, _ in (res.questions[3].alternatives or [])] == ["A", "B", "C", "E"]
+    assert "MISSING_ALTERNATIVES" in res.questions[3].artifacts
+    assert 3 in res.review_required
+    missing_info = res.diagnostics.get("missing_alternative_questions") or []
+    assert any(item["n"] == 3 and item["missing"] == ["D"] for item in missing_info)
+
+

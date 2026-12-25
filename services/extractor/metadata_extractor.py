@@ -57,8 +57,8 @@ COMMON_POSITION_RE = re.compile(
 
 BOOKLET_PATTERNS = [
     re.compile(r"\b(PROVA\s+(?:BRANCA|AMARELA|AZUL|ROSA|VERDE|CINZA|LARANJA|ALGA))\b", re.IGNORECASE),
+    re.compile(r"\b(TIPO\s+(?:BRANCA|AMARELA|AZUL|ROSA|VERDE|CINZA|LARANJA|ALGA|\d+))\b", re.IGNORECASE),
     re.compile(r"\b(CADERNO\s+(?:BRANCO|AMARELO|AZUL|ROSA|VERDE|CINZA|LARANJA|ALGA|[A-Z0-9]{1,8}))\b", re.IGNORECASE),
-    re.compile(r"\b(TIPO\s+\d+)\b", re.IGNORECASE),
     re.compile(r"\b(GABARITO\s+\d+)\b", re.IGNORECASE),
 ]
 
@@ -128,11 +128,13 @@ def _title_case_pt(raw: str) -> str:
 
 def _clean_position_candidate(raw: str) -> str | None:
     cleaned = re.sub(r"\s+", " ", raw.strip(" -–:.,;|()"))
-    # Corta ruídos comuns ao final da linha de cargo
+    # Corta ruídos comuns ao final da linha de cargo (ex.: FGV "RECENSEADOR (REC) TIPO BRANCA – Página 2")
     cleaned = re.split(
-        r"(?i)\s*(?:[-–]\s*PROVA\s+|GABARITO\s+\d|TIPO\s+\d|EDITAL\s+N|CADERNO\s+|LEIA\s+ATENTAMENTE)",
+        r"(?i)\s*(?:[-–—]\s*PROVA\s+|[-–—|•]?\s*P[ÁA]GINA\s+\d+|GABARITO\s+\d|TIPO\s+(?:\d+|BRANCA|AMARELA|AZUL|ROSA|VERDE|CINZA|LARANJA|ALGA|[ÚU]NICO)\b|EDITAL\s+N|CADERNO\s+|LEIA\s+ATENTAMENTE)",
         cleaned,
-    )[0].strip(" -–:.,;|")
+    )[0].strip(" -–—:.,;|")
+    # Remove sigla curta entre parênteses no final (ex.: "Recenseador (rec)" -> "Recenseador")
+    cleaned = re.sub(r"\s*\([a-zA-ZÀ-ÿ0-9]{2,6}\)\s*$", "", cleaned).strip(" -–—:.,;|")
     if len(cleaned) < 3 or len(cleaned) > 80:
         return None
     if re.search(r"(?i)^(?:objetiva|instru[çc][õo]es|aten[çc][ãa]o|quest[õo]es)$", cleaned):

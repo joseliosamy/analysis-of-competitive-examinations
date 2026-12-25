@@ -8,6 +8,7 @@ export interface QuickGridQuestion {
   n: number;
   questionType?: string;
   alternativesCount?: number;
+  alternativeKeys?: string[];
   status: string;
   value: unknown;
 }
@@ -48,22 +49,39 @@ interface QuickGridRowProps {
   n: number;
   questionType?: string;
   alternativesCount?: number;
+  alternativeKeys?: string[];
   status: string;
   value: unknown;
   isFocused: boolean;
   onSelectAnswer: (n: number, status: 'ANSWERED' | 'BLANK', value: AnswerValue) => void;
   onFocusRow: (n: number) => void;
-  onKeyDownRow: (e: React.KeyboardEvent<HTMLDivElement>, n: number, questionType?: string, alternativesCount?: number) => void;
+  onKeyDownRow: (
+    e: React.KeyboardEvent<HTMLDivElement>,
+    n: number,
+    questionType?: string,
+    allowedLetters?: readonly string[],
+  ) => void;
   registerRowRef: (n: number, el: HTMLDivElement | null) => void;
 }
 
 const LETTERS_4 = ['A', 'B', 'C', 'D'] as const;
 const LETTERS_5 = ['A', 'B', 'C', 'D', 'E'] as const;
 
+function resolveRowLetters(
+  alternativesCount?: number,
+  alternativeKeys?: string[],
+): readonly string[] {
+  if (alternativeKeys && alternativeKeys.length > 0) {
+    return alternativeKeys;
+  }
+  return alternativesCount === 4 ? LETTERS_4 : LETTERS_5;
+}
+
 const QuickGridRow = React.memo(function QuickGridRow({
   n,
   questionType,
   alternativesCount,
+  alternativeKeys,
   status,
   value,
   isFocused,
@@ -74,7 +92,13 @@ const QuickGridRow = React.memo(function QuickGridRow({
 }: QuickGridRowProps) {
   const mc = isSingleChoiceType(questionType);
   const isB = status.toUpperCase() === 'BLANK';
-  const letters = alternativesCount === 4 ? LETTERS_4 : LETTERS_5;
+  const letters = resolveRowLetters(alternativesCount, alternativeKeys);
+  const normalizedSelected = String(value ?? '').trim().toUpperCase();
+  const hasOutOfOptionsAnswer =
+    mc &&
+    status.toUpperCase() === 'ANSWERED' &&
+    normalizedSelected.length > 0 &&
+    !letters.includes(normalizedSelected);
   const isTrue = !mc && isTrueChoice(status, value);
   const isFalse = !mc && isFalseChoice(status, value);
 
@@ -85,11 +109,13 @@ const QuickGridRow = React.memo(function QuickGridRow({
       role="group"
       aria-label={`Questão ${n}`}
       onFocus={() => onFocusRow(n)}
-      onKeyDown={(e) => onKeyDownRow(e, n, questionType, alternativesCount)}
+      onKeyDown={(e) => onKeyDownRow(e, n, questionType, letters)}
       className={`flex items-center justify-between gap-1 px-2.5 py-1.5 text-xs outline-none transition-colors ${
-        isFocused
-          ? 'bg-[var(--brand-primary)]/10 ring-1 ring-inset ring-[var(--brand-primary)]/40'
-          : 'hover:bg-[var(--bg-surface-subtle)]'
+        hasOutOfOptionsAnswer
+          ? 'bg-[var(--status-incorrect-bg)] ring-1 ring-inset ring-[var(--status-incorrect-border)]'
+          : isFocused
+            ? 'bg-[var(--brand-primary)]/10 ring-1 ring-inset ring-[var(--brand-primary)]/40'
+            : 'hover:bg-[var(--bg-surface-subtle)]'
       }`}
     >
       <span className="w-8 shrink-0 font-semibold text-[var(--text-primary)] tabular-nums">
@@ -98,6 +124,14 @@ const QuickGridRow = React.memo(function QuickGridRow({
 
       {mc ? (
         <div className="flex flex-wrap items-center justify-end gap-1">
+          {hasOutOfOptionsAnswer ? (
+            <span
+              title={`Resposta "${normalizedSelected}" não está entre as alternativas extraídas (${letters.join(', ')})`}
+              className="rounded border border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-incorrect-fg)]"
+            >
+              {normalizedSelected}!
+            </span>
+          ) : null}
           {letters.map((letter) => {
             const selected = isLetterChoice(status, value, letter);
             return (
@@ -106,7 +140,7 @@ const QuickGridRow = React.memo(function QuickGridRow({
                 type="button"
                 aria-label={`Questão ${n}: ${letter}`}
                 aria-pressed={selected}
-                onClick={() => onSelectAnswer(n, 'ANSWERED', letter)}
+                onClick={() => onSelectAnswer(n, 'ANSWERED', letter as AnswerValue)}
                 className={`inline-flex h-6 min-w-7 items-center justify-center rounded border px-1.5 font-semibold transition-colors ${
                   selected
                     ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
@@ -247,12 +281,12 @@ export function QuickAnswerGrid({
       e: React.KeyboardEvent<HTMLDivElement>,
       n: number,
       questionType?: string,
-      alternativesCount?: number,
+      allowedLetters?: readonly string[],
     ) => {
       const key = e.key.toLowerCase();
       if (isSingleChoiceType(questionType)) {
         const upper = key.toUpperCase();
-        const allowed = alternativesCount === 4 ? ['A', 'B', 'C', 'D'] : ['A', 'B', 'C', 'D', 'E'];
+        const allowed = allowedLetters && allowedLetters.length > 0 ? allowedLetters : LETTERS_5;
         if (allowed.includes(upper)) {
           e.preventDefault();
           onChangeAnswer(n, 'ANSWERED', upper as 'A' | 'B' | 'C' | 'D' | 'E');
@@ -376,6 +410,7 @@ export function QuickAnswerGrid({
                   n={q.n}
                   questionType={q.questionType}
                   alternativesCount={q.alternativesCount}
+                  alternativeKeys={q.alternativeKeys}
                   status={q.status}
                   value={q.value}
                   isFocused={focusedNumber === q.n}

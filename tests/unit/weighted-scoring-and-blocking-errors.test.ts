@@ -13,6 +13,8 @@ import {
   collectBlockingDraftErrors,
   computeDraftSummary,
   computePerQuestionBreakdown,
+  sortOptionKeys,
+  sortQuestionOptions,
 } from '@/modules/processing/draft-utils';
 
 const IBGE_2010_WEIGHT_RULES: WeightRuleRange[] = [
@@ -271,5 +273,48 @@ describe('Pesos por faixa (IBGE 2010: 80,00 / 100,00 pts) e erros impeditivos de
     expect((adapted.payload!.questions[0]!.complementary_content ?? '').length).toBeLessThanOrEqual(
       10_000,
     );
+  });
+
+  it('detecta alternativa D ausente em [A,B,C,E], direciona para aba text e ordena opcoes A..E', () => {
+    const gapDraft: CompactV2ImportPayload = {
+      schema_version: '2.0',
+      exam: { title: 'IBGE 2021', evaluation_mode: 'SINGLE_CHOICE' },
+      booklets: [{ id: 'B1', code: 'Tipo Branca', expected_questions: 1 }],
+      documents: [],
+      materials: [],
+      taxonomies: [],
+      questions: [
+        {
+          n: 16,
+          t: 'SINGLE_CHOICE',
+          s: 'Enunciado da questão 16.',
+          a: [['A', 'Op A'], ['B', 'Op B'], ['C', 'Op C'], ['E', 'Op E']],
+          m: [],
+          c: [],
+          g: { status: 'VALID', value: 'A' },
+          u: { status: 'ANSWERED', value: 'D' },
+        },
+      ],
+    };
+
+    const errs = collectBlockingDraftErrors(gapDraft);
+    const err16 = errs.find(
+      (e) => e.questionNumber === 16 && e.code === 'USER_ANSWER_OUT_OF_OPTIONS',
+    );
+    expect(err16).toBeDefined();
+    expect(err16?.targetTab).toBe('text');
+    expect(err16?.message).toContain('ausente na extração');
+    expect(err16?.message).toContain('A, B, C, E');
+
+    expect(sortOptionKeys(['E', 'C', 'A', 'B'])).toEqual(['A', 'B', 'C', 'E']);
+    expect(
+      sortQuestionOptions([
+        ['A', 'a'],
+        ['E', 'e'],
+        ['C', 'c'],
+        ['D', 'd'],
+        ['B', 'b'],
+      ]).map(([k]) => k),
+    ).toEqual(['A', 'B', 'C', 'D', 'E']);
   });
 });

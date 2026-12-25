@@ -197,3 +197,20 @@ def test_metadata_extractor_detects_real_ibge_2010_vertical_ocr_10_ranges_100pts
     assert total_pts == 100.0
     assert rules[0] == {"from": 1, "to": 5, "weight": 1.0}
     assert rules[9] == {"from": 46, "to": 50, "weight": 4.0}
+
+
+def test_metadata_extractor_cleans_fgv_ibge_2021_header() -> None:
+    cover = (
+        "FUNDAÇÃO GETULIO VARGAS\n"
+        "IBGE — Instituto Brasileiro de Geografia e Estatística\n"
+        "RECENSEADOR (REC) TIPO BRANCA – Página 2\n"
+        "Processo Seletivo Simplificado 2021\n"
+    )
+    meta = extract_exam_metadata(cover)
+    assert meta["orgao"] == "IBGE"
+    assert meta["banca_id"] == "FGV"
+    assert meta["ano"] == 2021
+    assert meta["cargo"] == "Recenseador"
+    assert meta["caderno"] == "Tipo Branca"
+    assert meta["titulo"] == "IBGE — Recenseador (2021)"
+

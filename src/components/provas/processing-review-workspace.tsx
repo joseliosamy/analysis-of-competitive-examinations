@@ -36,6 +36,8 @@ import {
   findSuspiciousStatementIssues,
   recomputeDraftValidation,
   resolveDraftQuestionWeight,
+  sortOptionKeys,
+  sortQuestionOptions,
   type WeightRuleRange,
 } from '@/modules/processing/draft-utils';
 import type {
@@ -63,6 +65,7 @@ interface OfficialKeyRowProps {
   n: number;
   questionType: string;
   alternativesCount: number;
+  alternativeKeys?: string[];
   officialStatus: string;
   officialValue: unknown;
   keyVersionType: 'FINAL' | 'PROVISIONAL';
@@ -82,6 +85,7 @@ const OfficialKeyRow = React.memo(function OfficialKeyRow({
   n,
   questionType,
   alternativesCount,
+  alternativeKeys,
   officialStatus,
   officialValue,
   keyVersionType,
@@ -103,7 +107,12 @@ const OfficialKeyRow = React.memo(function OfficialKeyRow({
             ? 'neutral'
             : 'pending';
   const isSingleChoice = questionType.toUpperCase() === 'SINGLE_CHOICE';
-  const letters = alternativesCount === 4 ? OFFICIAL_LETTERS_4 : OFFICIAL_LETTERS_5;
+  const letters =
+    alternativeKeys && alternativeKeys.length > 0
+      ? alternativeKeys
+      : alternativesCount === 4
+        ? OFFICIAL_LETTERS_4
+        : OFFICIAL_LETTERS_5;
   const normalizedVal = String(officialValue ?? '').trim().toUpperCase();
 
   return (
@@ -140,15 +149,21 @@ const OfficialKeyRow = React.memo(function OfficialKeyRow({
           letters.map((letter) => {
             const selected = officialStatus !== 'VOID' && normalizedVal === letter;
             return (
-              <Button
-                key={letter}
-                type="button"
-                size="sm"
-                variant={selected ? 'primary' : 'secondary'}
-                onClick={() => onUpdateOfficialKey(n, keyVersionType, letter)}
-              >
-                {letter}
-              </Button>
+                <Button
+                  key={letter}
+                  type="button"
+                  size="sm"
+                  variant={selected ? 'primary' : 'secondary'}
+                  onClick={() =>
+                    onUpdateOfficialKey(
+                      n,
+                      keyVersionType,
+                      letter as 'A' | 'B' | 'C' | 'D' | 'E',
+                    )
+                  }
+                >
+                  {letter}
+                </Button>
             );
           })
         ) : (
@@ -428,7 +443,7 @@ export function ProcessingReviewWorkspace({
           const nextKey = (['A', 'B', 'C', 'D', 'E'] as const).find((k) => !used.has(k));
           if (!nextKey) return q;
           cur.push([nextKey, '']);
-          return { ...q, a: cur };
+          return { ...q, a: sortQuestionOptions(cur) };
         }),
       }),
     );
@@ -560,6 +575,7 @@ export function ProcessingReviewWorkspace({
         n: q.n,
         questionType: q.t,
         alternativesCount: q.a?.length,
+        alternativeKeys: q.a ? sortOptionKeys(q.a.map(([k]) => k)) : undefined,
         status: q.u.status,
         value: q.u.value,
       })),
@@ -1454,6 +1470,7 @@ export function ProcessingReviewWorkspace({
                         n={q.n}
                         questionType={q.t || ''}
                         alternativesCount={q.a?.length ?? 5}
+                        alternativeKeys={q.a ? sortOptionKeys(q.a.map(([k]) => k)) : undefined}
                         officialStatus={q.g.status}
                         officialValue={q.g.value}
                         keyVersionType={keyVersionType}

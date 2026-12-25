@@ -26,6 +26,41 @@ export interface PerQuestionScoreRow {
   qtdAlternativas: number;
 }
 
+export const CANONICAL_MC_KEYS = ['A', 'B', 'C', 'D', 'E'] as const;
+
+export function sortOptionKeys(keys: Iterable<string>): string[] {
+  const unique = Array.from(
+    new Set(
+      Array.from(keys)
+        .map((k) => k.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  );
+  return unique.sort((a, b) => {
+    const ia = (CANONICAL_MC_KEYS as readonly string[]).indexOf(a);
+    const ib = (CANONICAL_MC_KEYS as readonly string[]).indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+export function sortQuestionOptions(
+  options: Array<[string, string | null]>,
+): Array<[string, string | null]> {
+  return [...options].sort(([a], [b]) => {
+    const ka = a.trim().toUpperCase();
+    const kb = b.trim().toUpperCase();
+    const ia = (CANONICAL_MC_KEYS as readonly string[]).indexOf(ka);
+    const ib = (CANONICAL_MC_KEYS as readonly string[]).indexOf(kb);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return ka.localeCompare(kb);
+  });
+}
+
 export function resolveDraftQuestionWeight(
   questionNumber: number,
   explicitWeight?: number | null,
@@ -141,12 +176,17 @@ export function collectBlockingDraftErrors(draft: CompactV2ImportPayload): Block
           targetTab: 'official',
         });
       } else if (validKeys.size > 0 && !validKeys.has(gVal)) {
+        const sortedPresent = sortOptionKeys(validKeys);
+        const isMissingExtractedLetter =
+          isMC && (CANONICAL_MC_KEYS as readonly string[]).includes(gVal);
         errors.push({
           questionNumber: q.n,
           field: `questions[${q.n}].g`,
           code: 'OFFICIAL_ANSWER_OUT_OF_OPTIONS',
-          message: `Questão #${q.n}: gabarito "${gVal}" não corresponde às alternativas (${Array.from(validKeys).join(', ')}).`,
-          targetTab: 'official',
+          message: isMissingExtractedLetter
+            ? `Questão #${q.n}: alternativa "${gVal}" ausente na extração (encontradas: ${sortedPresent.join(', ')}). Adicione a alternativa ${gVal} ou ajuste o gabarito oficial.`
+            : `Questão #${q.n}: gabarito "${gVal}" não corresponde às alternativas (${sortedPresent.join(', ')}).`,
+          targetTab: isMissingExtractedLetter ? 'text' : 'official',
         });
       }
     }
@@ -155,12 +195,17 @@ export function collectBlockingDraftErrors(draft: CompactV2ImportPayload): Block
     if (uStatus === 'ANSWERED') {
       const uVal = normalizeChoice(q.u.value, q.t);
       if (uVal && validKeys.size > 0 && !validKeys.has(uVal)) {
+        const sortedPresent = sortOptionKeys(validKeys);
+        const isMissingExtractedLetter =
+          isMC && (CANONICAL_MC_KEYS as readonly string[]).includes(uVal);
         errors.push({
           questionNumber: q.n,
           field: `questions[${q.n}].u`,
           code: 'USER_ANSWER_OUT_OF_OPTIONS',
-          message: `Questão #${q.n}: resposta "${uVal}" não corresponde às alternativas (${Array.from(validKeys).join(', ')}).`,
-          targetTab: 'answers',
+          message: isMissingExtractedLetter
+            ? `Questão #${q.n}: alternativa "${uVal}" ausente na extração (encontradas: ${sortedPresent.join(', ')}). Adicione a alternativa ${uVal} ou altere sua resposta.`
+            : `Questão #${q.n}: resposta "${uVal}" não corresponde às alternativas (${sortedPresent.join(', ')}).`,
+          targetTab: isMissingExtractedLetter ? 'text' : 'answers',
         });
       }
     }
