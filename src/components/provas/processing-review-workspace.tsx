@@ -120,53 +120,6 @@ export function ProcessingReviewWorkspace({
     return merged;
   }, [localBlockingErrors, serverBlockingErrors, isDirty]);
 
-  const emitReviewDebugLog = React.useCallback(
-    (reason: string) => {
-      if (typeof window === 'undefined') return;
-      const snapshot = {
-        reason,
-        blockingErrors,
-        bookletAndMetadata: {
-          preferredBooklet: initialJob.storageKeysJson?.boardHint ?? null,
-          selectedBooklet: selectedBooklet || draft.booklets[0]?.code || null,
-          detectedBookletsKeys: bookletNames,
-          weightRules: draft.exam.scoring?.weight_rules ?? [],
-          scoringConfig: draft.exam.scoring ?? null,
-        },
-        scoreSummary: {
-          correct: summary.correctCount,
-          wrong: summary.incorrectCount,
-          blank: summary.blankCount,
-          annulled: summary.voidCount,
-          netScore: summary.netScore,
-          maxPoints: summary.maxPossibleScore,
-        },
-        perQuestionBreakdown,
-      };
-      (window as unknown as { __CONCURSO_DEBUG__?: unknown }).__CONCURSO_DEBUG__ = snapshot;
-      console.groupCollapsed('[ConcursoAnalytics][ReviewDebug]');
-      console.warn('Blocking Errors:', snapshot.blockingErrors);
-      console.log('Booklet & Metadata:', snapshot.bookletAndMetadata);
-      console.log('Score Summary:', snapshot.scoreSummary);
-      console.table(snapshot.perQuestionBreakdown);
-      console.groupEnd();
-    },
-    [
-      blockingErrors,
-      initialJob.storageKeysJson?.boardHint,
-      selectedBooklet,
-      draft.booklets,
-      draft.exam.scoring,
-      bookletNames,
-      summary,
-      perQuestionBreakdown,
-    ],
-  );
-
-  React.useEffect(() => {
-    emitReviewDebugLog('draft-updated');
-  }, [emitReviewDebugLog]);
-
   function handleJumpToError(err: BlockingDraftError) {
     setActiveTab(err.targetTab);
     if (err.targetTab === 'text') {
@@ -515,7 +468,10 @@ export function ProcessingReviewWorkspace({
             year: draft.exam.year ?? null,
             exam_date: draft.exam.exam_date ?? null,
             positions: draft.exam.positions ?? [],
-            scoring: draft.exam.scoring,
+            scoring: {
+              ...draft.exam.scoring,
+              weight_rules: useWeightRules ? (draft.exam.scoring?.weight_rules ?? []) : [],
+            },
           },
           bookletCode: draft.booklets[0]?.code ?? null,
           answerKeyVersionType: keyVersionType,
@@ -524,7 +480,7 @@ export function ProcessingReviewWorkspace({
             n: q.n,
             s: q.s,
             ...(q.a !== undefined ? { a: q.a } : {}),
-            ...(q.w !== undefined && q.w !== null ? { w: q.w } : {}),
+            w: q.w ?? null,
             u: q.u,
             g: q.g,
             c: q.c,
@@ -560,7 +516,6 @@ export function ProcessingReviewWorkspace({
 
   async function handleCommit() {
     setErrorMessage(null);
-    emitReviewDebugLog('commit-attempt');
     if (localBlockingErrors.length > 0) {
       setErrorMessage(
         `Não é possível confirmar: existem ${localBlockingErrors.length} erro(s) impeditivo(s). Corrija os itens destacados abaixo.`,
