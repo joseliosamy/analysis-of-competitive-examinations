@@ -1,3 +1,4 @@
+import { invalidateTenantExamCache } from '@/lib/cache/tags';
 import { AssessmentError } from '@/modules/assessment/errors';
 import type { UpdateQuestionOfficialKeyInput } from '@/modules/assessment/schemas';
 import { AssessmentService } from '@/modules/assessment/service';
@@ -41,6 +42,7 @@ export async function PATCH(
       questionId,
       parsedBody.body as UpdateQuestionOfficialKeyInput,
     );
+    invalidateTenantExamCache(auth.context.user.id, examId);
     return assessmentOk({ detail });
   } catch (err) {
     return handleAssessmentApiError(err);

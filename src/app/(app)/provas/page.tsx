@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { MinhasProvasWorkspace } from '@/components/provas/minhas-provas-workspace';
+import { buildTenantCacheKey, CACHE_TAGS, cachedQuery } from '@/lib/cache/tags';
 import { measureServerOp } from '@/lib/perf/measure';
 import { HistoryService } from '@/modules/history/service';
 import { requireUser } from '@/server/auth/session';
@@ -23,7 +24,14 @@ export default async function MinhasProvasPage({
       getDb(),
     ]);
     const historyService = new HistoryService(db);
-    const { exams, evolution } = await historyService.getProvasListAndEvolution(user.id);
+    const { exams, evolution } = await cachedQuery(
+      () => historyService.getProvasListAndEvolution(user.id),
+      buildTenantCacheKey(user.id, 'provas-list-evolution'),
+      {
+        tags: [CACHE_TAGS.tenantExams(user.id)],
+        revalidate: 120,
+      },
+    );
 
     return (
       <MinhasProvasWorkspace

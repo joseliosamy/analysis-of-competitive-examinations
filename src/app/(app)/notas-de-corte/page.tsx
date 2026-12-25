@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { NotasDeCorteWorkspace } from '@/components/notas-de-corte/notas-de-corte-workspace';
+import { buildTenantCacheKey, CACHE_TAGS, cachedQuery } from '@/lib/cache/tags';
 import { measureServerOp } from '@/lib/perf/measure';
 import { CutoffSimulatorService } from '@/modules/cutoff-simulator/service';
 import { requireUser } from '@/server/auth/session';
@@ -23,10 +24,18 @@ export default async function NotasDeCortePage({
       getDb(),
     ]);
     const service = new CutoffSimulatorService(db);
-    const [contests, userExams] = await Promise.all([
-      service.listContestsCatalog(user.id),
-      service.listUserExamsForSimulator(user.id),
-    ]);
+    const [contests, userExams] = await cachedQuery(
+      () =>
+        Promise.all([
+          service.listContestsCatalog(user.id),
+          service.listUserExamsForSimulator(user.id),
+        ]),
+      buildTenantCacheKey(user.id, 'cutoff-page-data'),
+      {
+        tags: [CACHE_TAGS.tenantCutoffCatalog(user.id), CACHE_TAGS.tenantExams(user.id)],
+        revalidate: 180,
+      },
+    );
 
     return (
       <NotasDeCorteWorkspace

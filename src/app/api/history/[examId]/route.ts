@@ -1,3 +1,4 @@
+import { invalidateTenantExamCache } from '@/lib/cache/tags';
 import { HistoryError } from '@/modules/history/errors';
 import type { UpdateHistoryExamInput } from '@/modules/history/schemas';
 import { HistoryService } from '@/modules/history/service';
@@ -51,6 +52,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ examI
       examId,
       parsed.body as UpdateHistoryExamInput,
     );
+    invalidateTenantExamCache(auth.context.user.id, examId);
     return historyOk({ updated });
   } catch (err) {
     return handleHistoryApiError(err);
@@ -86,6 +88,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ exam
       examId,
       parsed.body,
     );
+    invalidateTenantExamCache(auth.context.user.id, examId);
     return historyOk({ deleted });
   } catch (err) {
     return handleHistoryApiError(err);

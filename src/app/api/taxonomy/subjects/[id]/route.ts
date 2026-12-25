@@ -1,3 +1,4 @@
+import { invalidateTenantTaxonomyCache } from '@/lib/cache/tags';
 import { TaxonomyService } from '@/modules/taxonomy/service';
 import { requireApiUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
@@ -17,6 +18,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
     const db = await getDb();
     const service = new TaxonomyService(db);
     const subject = await service.updateSubject(auth.context.user.id, id, parsed.body);
+    invalidateTenantTaxonomyCache(auth.context.user.id);
     return jsonOk({ subject });
   } catch (error) {
     return handleTaxonomyRouteError(error);
@@ -32,6 +34,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     const db = await getDb();
     const service = new TaxonomyService(db);
     const result = await service.deleteSubject(auth.context.user.id, id);
+    invalidateTenantTaxonomyCache(auth.context.user.id);
     return jsonOk(result);
   } catch (error) {
     return handleTaxonomyRouteError(error);

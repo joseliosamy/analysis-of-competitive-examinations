@@ -1,3 +1,4 @@
+import { invalidateTenantTaxonomyCache } from '@/lib/cache/tags';
 import { TaxonomyService } from '@/modules/taxonomy/service';
 import { requireApiUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
@@ -17,6 +18,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const db = await getDb();
     const service = new TaxonomyService(db);
     const node = await service.moveTopicNode(auth.context.user.id, id, parsed.body);
+    invalidateTenantTaxonomyCache(auth.context.user.id);
     return jsonOk({ node });
   } catch (error) {
     return handleTaxonomyRouteError(error);

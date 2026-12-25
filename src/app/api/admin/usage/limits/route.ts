@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
+import { invalidateAdminUsageCache } from '@/lib/cache/tags';
 import { UsageTelemetryService } from '@/modules/usage/service';
 import { updateLimitsConfigSchema } from '@/modules/usage/types';
 import { requireApiAdmin } from '@/server/auth/session';
@@ -19,6 +20,7 @@ export async function PATCH(request: Request) {
     const db = await getDb();
     const service = new UsageTelemetryService(db);
     const limits = await service.updateLimitsConfig(auth.context.user.id, body);
+    invalidateAdminUsageCache();
 
     return NextResponse.json(
       { ok: true, data: { limits } },

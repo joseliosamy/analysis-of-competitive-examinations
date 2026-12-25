@@ -1,5 +1,8 @@
+import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { AdminPanelTabs } from '@/components/admin/admin-panel-tabs';
+import { CardBlockSkeleton, KpiRowSkeleton, Skeleton } from '@/components/ui/skeleton';
+import { buildGlobalCacheKey, CACHE_TAGS, cachedQuery } from '@/lib/cache/tags';
 import { measureServerOp } from '@/lib/perf/measure';
 import { getMaintenanceConfig } from '@/modules/maintenance/service';
 import { AdminTaxonomySuggestionsService } from '@/modules/taxonomy/admin-suggestions.service';
@@ -13,23 +16,67 @@ export const metadata: Metadata = {
   title: 'Painel Administrativo — Concurso Analytics',
 };
 
-export default async function AdminPage() {
-  return measureServerOp('route:/admin', async () => {
-    const [, db] = await Promise.all([requireAdmin('/admin'), getDb()]);
-    const suggestionsService = new AdminTaxonomySuggestionsService(db);
-    const usageService = new UsageTelemetryService(db);
-    const [initialConfig, initialSuggestions, initialUsage] = await Promise.all([
-      getMaintenanceConfig(),
-      suggestionsService.list({ status: 'PENDING', page: 1, pageSize: 20 }),
-      usageService.getDashboardSummary(30),
-    ]);
+function AdminPanelStreamFallback() {
+  return (
+    <div className="space-y-6" role="status" aria-label="Carregando dados administrativos">
+      <div className="inline-flex flex-wrap gap-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+        <Skeleton className="h-9 w-28 rounded-[var(--radius-md)]" />
+        <Skeleton className="h-9 w-36 rounded-[var(--radius-md)]" />
+        <Skeleton className="h-9 w-36 rounded-[var(--radius-md)]" />
+      </div>
+      <KpiRowSkeleton count={3} />
+      <CardBlockSkeleton />
+    </div>
+  );
+}
 
-    return (
-      <AdminPanelTabs
-        initialConfig={initialConfig}
-        initialSuggestions={initialSuggestions}
-        initialUsage={initialUsage}
-      />
-    );
-  });
+async function AdminPanelStreamContent() {
+  const [initialConfig, initialSuggestions, initialUsage] = await measureServerOp(
+    'route:/admin',
+    async () => {
+      const db = await getDb();
+      const suggestionsService = new AdminTaxonomySuggestionsService(db);
+      const usageService = new UsageTelemetryService(db);
+      return Promise.all([
+        getMaintenanceConfig(),
+        suggestionsService.list({ status: 'PENDING', page: 1, pageSize: 20 }),
+        cachedQuery(
+          () => usageService.getDashboardSummary(30),
+          buildGlobalCacheKey('admin-usage-summary', '30'),
+          {
+            tags: [CACHE_TAGS.adminUsageSummary()],
+            revalidate: 60,
+          },
+        ),
+      ]);
+    },
+  );
+
+  return (
+    <AdminPanelTabs
+      initialConfig={initialConfig}
+      initialSuggestions={initialSuggestions}
+      initialUsage={initialUsage}
+    />
+  );
+}
+
+export default async function AdminPage() {
+  await requireAdmin('/admin');
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+          Painel Administrativo
+        </h1>
+        <p className="mt-1 text-sm text-[var(--text-secondary)]">
+          Gerencie manutenção do sistema, sugestões de taxonomia e consumo das integrações.
+        </p>
+      </div>
+      <Suspense fallback={<AdminPanelStreamFallback />}>
+        <AdminPanelStreamContent />
+      </Suspense>
+    </div>
+  );
 }

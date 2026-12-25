@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
+import { invalidateMaintenanceCache } from '@/lib/cache/tags';
 import { getMaintenanceConfig, updateMaintenanceConfig } from '@/modules/maintenance/service';
 import type { UpdateMaintenanceInput } from '@/modules/maintenance/types';
 import { requireApiAdmin } from '@/server/auth/session';
@@ -27,6 +28,7 @@ export async function PATCH(request: Request) {
     const body = (await request.json()) as UpdateMaintenanceInput;
     const db = await getDb();
     const config = await updateMaintenanceConfig(db, auth.context.user.id, body);
+    invalidateMaintenanceCache();
     return NextResponse.json(
       { ok: true, data: { config } },
       { status: 200, headers: NO_INDEX_HEADERS },

@@ -1,3 +1,4 @@
+import { invalidateTenantExamCache } from '@/lib/cache/tags';
 import { HistoryError } from '@/modules/history/errors';
 import { HistoryService } from '@/modules/history/service';
 import { requireApiUser } from '@/server/auth/session';
@@ -30,6 +31,7 @@ export async function POST(request: Request, context: { params: Promise<{ examId
       auth.context.user.id,
       examId,
     );
+    invalidateTenantExamCache(auth.context.user.id, examId);
     return historyOk({ result });
   } catch (err) {
     return handleHistoryApiError(err);

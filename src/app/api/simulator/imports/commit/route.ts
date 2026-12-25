@@ -1,3 +1,4 @@
+import { invalidateTenantCutoffCache } from '@/lib/cache/tags';
 import { CutoffSimulatorService } from '@/modules/cutoff-simulator/service';
 import { requireApiUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
@@ -16,6 +17,7 @@ export async function POST(request: Request) {
       auth.context.user.id,
       parsed.body,
     );
+    invalidateTenantCutoffCache(auth.context.user.id);
     return simulatorOk({ result });
   } catch (err) {
     return handleSimulatorApiError(err);

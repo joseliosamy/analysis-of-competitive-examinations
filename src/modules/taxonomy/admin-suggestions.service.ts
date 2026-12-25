@@ -1,9 +1,16 @@
 import 'server-only';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import {
+  buildGlobalCacheKey,
+  CACHE_TAGS,
+  cachedQuery,
+  invalidateTaxonomyCache,
+} from '@/lib/cache/tags';
 import { normalizeTaxonomyLabel } from '@/modules/taxonomy/normalize';
 import { AuditRepository } from '@/server/audit/repository';
 import type { AppDatabase } from '@/server/db';
+import { runAfterResponse } from '@/server/runtime/after';
 import {
   canonicalSubjects,
   canonicalTopicNodes,
@@ -106,7 +113,14 @@ export class AdminTaxonomySuggestionsService {
         .orderBy(desc(taxonomySuggestions.createdAt))
         .limit(query.pageSize)
         .offset((query.page - 1) * query.pageSize),
-      loadCanonicalTaxonomyCatalog(this.db),
+      cachedQuery(
+        () => loadCanonicalTaxonomyCatalog(this.db),
+        buildGlobalCacheKey('canonical-taxonomy'),
+        {
+          tags: [CACHE_TAGS.canonicalTaxonomy()],
+          revalidate: 3600,
+        },
+      ),
     ]);
 
     const totalCount = Number(countRows[0]?.total ?? 0);
@@ -232,17 +246,21 @@ export class AdminTaxonomySuggestionsService {
       .where(eq(taxonomySuggestions.id, suggestionId))
       .returning();
 
-    await this.auditRepo.record(adminUserId, {
-      entityType: 'TOPIC_NODE',
-      entityId: lastNodeId ?? subjectRow?.id ?? suggestionId,
-      action: 'TAXONOMY_SUGGESTION_APPROVED',
-      beforeJson: { status: existing.status, suggestedSubject: existing.suggestedSubject },
-      afterJson: {
-        status: 'APPROVED',
-        suggestionId,
-        canonicalSubjectId: subjectRow?.id ?? null,
-        canonicalNodeId: lastNodeId,
-      },
+    invalidateTaxonomyCache();
+
+    await runAfterResponse(async () => {
+      await this.auditRepo.record(adminUserId, {
+        entityType: 'TOPIC_NODE',
+        entityId: lastNodeId ?? subjectRow?.id ?? suggestionId,
+        action: 'TAXONOMY_SUGGESTION_APPROVED',
+        beforeJson: { status: existing.status, suggestedSubject: existing.suggestedSubject },
+        afterJson: {
+          status: 'APPROVED',
+          suggestionId,
+          canonicalSubjectId: subjectRow?.id ?? null,
+          canonicalNodeId: lastNodeId,
+        },
+      });
     });
 
     return { suggestion: updated!, canonicalNodeId: lastNodeId };
@@ -279,16 +297,20 @@ export class AdminTaxonomySuggestionsService {
       .where(eq(taxonomySuggestions.id, suggestionId))
       .returning();
 
-    await this.auditRepo.record(adminUserId, {
-      entityType: 'TOPIC_NODE',
-      entityId: targetCanonicalNodeId,
-      action: 'TAXONOMY_SUGGESTION_MERGED',
-      beforeJson: { status: existing.status, suggestedPath: existing.suggestedPathJson },
-      afterJson: {
-        status: 'MERGED',
-        suggestionId,
-        targetCanonicalNodeId,
-      },
+    invalidateTaxonomyCache();
+
+    await runAfterResponse(async () => {
+      await this.auditRepo.record(adminUserId, {
+        entityType: 'TOPIC_NODE',
+        entityId: targetCanonicalNodeId,
+        action: 'TAXONOMY_SUGGESTION_MERGED',
+        beforeJson: { status: existing.status, suggestedPath: existing.suggestedPathJson },
+        afterJson: {
+          status: 'MERGED',
+          suggestionId,
+          targetCanonicalNodeId,
+        },
+      });
     });
 
     return { suggestion: updated! };
@@ -315,13 +337,17 @@ export class AdminTaxonomySuggestionsService {
       .where(eq(taxonomySuggestions.id, suggestionId))
       .returning();
 
-    await this.auditRepo.record(adminUserId, {
-      entityType: 'TOPIC_NODE',
-      entityId: suggestionId,
-      action: 'TAXONOMY_SUGGESTION_REJECTED',
-      beforeJson: { status: existing.status },
-      afterJson: { status: 'REJECTED', suggestionId, reason: reason?.trim() || null },
-      reason: reason?.trim() || null,
+    invalidateTaxonomyCache();
+
+    await runAfterResponse(async () => {
+      await this.auditRepo.record(adminUserId, {
+        entityType: 'TOPIC_NODE',
+        entityId: suggestionId,
+        action: 'TAXONOMY_SUGGESTION_REJECTED',
+        beforeJson: { status: existing.status },
+        afterJson: { status: 'REJECTED', suggestionId, reason: reason?.trim() || null },
+        reason: reason?.trim() || null,
+      });
     });
 
     return { suggestion: updated! };
