@@ -57,16 +57,6 @@ export interface AdminSuggestionsListResultDto {
   canonicalCatalog: CanonicalCatalogNode[];
 }
 
-function extractSampleStatementFromDraft(draftJson: unknown, questionNumber: number): string | null {
-  if (!draftJson || typeof draftJson !== 'object') return null;
-  const questions = (draftJson as { questions?: unknown }).questions;
-  if (!Array.isArray(questions)) return null;
-  const found = questions.find(
-    (q) => q && typeof q === 'object' && (q as { n?: unknown }).n === questionNumber,
-  ) as { s?: unknown } | undefined;
-  return typeof found?.s === 'string' ? found.s.slice(0, 260) : null;
-}
-
 export class AdminTaxonomySuggestionsService {
   private readonly auditRepo: AuditRepository;
 
@@ -103,7 +93,12 @@ export class AdminTaxonomySuggestionsService {
           targetCanonicalNodeId: taxonomySuggestions.targetCanonicalNodeId,
           rejectionReason: taxonomySuggestions.rejectionReason,
           createdAt: taxonomySuggestions.createdAt,
-          draftPayloadJson: processingJobs.draftPayloadJson,
+          sampleStatement: sql<string | null>`(
+            SELECT left(elem->>'s', 260)
+            FROM jsonb_array_elements(coalesce(${processingJobs.draftPayloadJson}->'questions', '[]'::jsonb)) AS elem
+            WHERE (elem->>'n') ~ '^[0-9]+$' AND (elem->>'n')::int = ${taxonomySuggestions.questionNumber}
+            LIMIT 1
+          )`,
         })
         .from(taxonomySuggestions)
         .leftJoin(processingJobs, eq(processingJobs.id, taxonomySuggestions.jobId))
@@ -129,7 +124,7 @@ export class AdminTaxonomySuggestionsService {
       targetCanonicalNodeId: r.targetCanonicalNodeId ?? null,
       rejectionReason: r.rejectionReason ?? null,
       affectedQuestionsCount: 1,
-      sampleStatement: extractSampleStatementFromDraft(r.draftPayloadJson, r.questionNumber),
+      sampleStatement: r.sampleStatement ?? null,
       createdAt: r.createdAt.toISOString(),
     }));
 

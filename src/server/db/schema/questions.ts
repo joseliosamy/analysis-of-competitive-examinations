@@ -75,6 +75,11 @@ export const examQuestions = pgTable(
       sql`${table.dataSource} IN ('JSON_IMPORT', 'MANUAL_ENTRY', 'MANUAL_EDIT')`,
     ),
     index('exam_questions_user_exam_idx').on(table.userId, table.examId),
+    index('exam_questions_user_exam_number_idx').on(
+      table.userId,
+      table.examId,
+      table.questionNumber,
+    ),
   ],
 );
 
@@ -108,6 +113,11 @@ export const questionClassifications = pgTable(
       table.userId,
       table.subjectId,
       table.topicNodeId,
+      table.examQuestionId,
+    ),
+    index('question_classifications_user_primary_q_idx').on(
+      table.userId,
+      table.isPrimary,
       table.examQuestionId,
     ),
   ],

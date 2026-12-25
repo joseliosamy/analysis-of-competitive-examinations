@@ -220,7 +220,23 @@ export class AssessmentService {
     const validUserId = assertValidUuid(userId, 'userId');
 
     const examRows = await this.db
-      .select()
+      .select({
+        id: exams.id,
+        name: exams.name,
+        contestName: exams.contestName,
+        board: exams.board,
+        takenAt: exams.takenAt,
+        originType: exams.originType,
+        evaluationMode: exams.evaluationMode,
+        status: exams.status,
+        expectedQuestionCount: exams.expectedQuestionCount,
+        version: exams.version,
+        pointsPerCorrect: exams.pointsPerCorrect,
+        pointsPerWrong: exams.pointsPerWrong,
+        pointsPerBlank: exams.pointsPerBlank,
+        voidPolicy: exams.voidPolicy,
+        allowNegativeScore: exams.allowNegativeScore,
+      })
       .from(exams)
       .where(and(eq(exams.userId, validUserId), isNull(exams.archivedAt)))
       .orderBy(desc(exams.takenAt), desc(exams.createdAt));
@@ -233,11 +249,30 @@ export class AssessmentService {
 
     const [allQuestions, allWeights, allPrimaryClassifs] = await Promise.all([
       this.db
-        .select()
+        .select({
+          id: examQuestions.id,
+          examId: examQuestions.examId,
+          questionNumber: examQuestions.questionNumber,
+          questionType: examQuestions.questionType,
+          optionsJson: examQuestions.optionsJson,
+          answerState: examQuestions.answerState,
+          selectedAnswer: examQuestions.selectedAnswer,
+          officialAnswer: examQuestions.officialAnswer,
+          isVoid: examQuestions.isVoid,
+          voidCustomPoints: examQuestions.voidCustomPoints,
+          weight: examQuestions.weight,
+        })
         .from(examQuestions)
         .where(and(eq(examQuestions.userId, validUserId), inArray(examQuestions.examId, examIds)))
         .orderBy(asc(examQuestions.questionNumber)),
-      this.db.select().from(examSubjectWeights).where(inArray(examSubjectWeights.examId, examIds)),
+      this.db
+        .select({
+          examId: examSubjectWeights.examId,
+          subjectId: examSubjectWeights.subjectId,
+          weight: examSubjectWeights.weight,
+        })
+        .from(examSubjectWeights)
+        .where(inArray(examSubjectWeights.examId, examIds)),
       this.db
         .select({
           examQuestionId: questionClassifications.examQuestionId,
@@ -327,31 +362,197 @@ export class AssessmentService {
     });
   }
 
+  async getExamSummaryOnly(
+    userId: string,
+    examId: string,
+  ): Promise<{
+    exam: {
+      id: string;
+      name: string;
+      contestName: string | null;
+      board: string | null;
+      originType: string;
+    };
+    summary: AssessmentSummary;
+  }> {
+    const validUserId = assertValidUuid(userId, 'userId');
+    const validExamId = assertValidUuid(examId, 'examId');
+
+    const [examRows, qRows, weightRows, classifRows] = await Promise.all([
+      this.db
+        .select({
+          id: exams.id,
+          name: exams.name,
+          contestName: exams.contestName,
+          board: exams.board,
+          originType: exams.originType,
+          pointsPerCorrect: exams.pointsPerCorrect,
+          pointsPerWrong: exams.pointsPerWrong,
+          pointsPerBlank: exams.pointsPerBlank,
+          voidPolicy: exams.voidPolicy,
+          allowNegativeScore: exams.allowNegativeScore,
+        })
+        .from(exams)
+        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
+        .limit(1),
+      this.db
+        .select({
+          id: examQuestions.id,
+          questionNumber: examQuestions.questionNumber,
+          questionType: examQuestions.questionType,
+          optionsJson: examQuestions.optionsJson,
+          answerState: examQuestions.answerState,
+          selectedAnswer: examQuestions.selectedAnswer,
+          officialAnswer: examQuestions.officialAnswer,
+          isVoid: examQuestions.isVoid,
+          voidCustomPoints: examQuestions.voidCustomPoints,
+          weight: examQuestions.weight,
+        })
+        .from(examQuestions)
+        .where(
+          and(eq(examQuestions.examId, validExamId), eq(examQuestions.userId, validUserId)),
+        )
+        .orderBy(asc(examQuestions.questionNumber)),
+      this.db
+        .select({
+          subjectId: examSubjectWeights.subjectId,
+          weight: examSubjectWeights.weight,
+        })
+        .from(examSubjectWeights)
+        .where(eq(examSubjectWeights.examId, validExamId)),
+      this.db
+        .select({
+          examQuestionId: questionClassifications.examQuestionId,
+          subjectId: questionClassifications.subjectId,
+        })
+        .from(questionClassifications)
+        .innerJoin(examQuestions, eq(examQuestions.id, questionClassifications.examQuestionId))
+        .where(
+          and(
+            eq(examQuestions.examId, validExamId),
+            eq(examQuestions.userId, validUserId),
+            eq(questionClassifications.userId, validUserId),
+            eq(questionClassifications.isPrimary, true),
+          ),
+        ),
+    ]);
+
+    const examRow = examRows[0];
+    if (!examRow) {
+      throw new AssessmentError('NOT_FOUND', 404, 'Prova não encontrada.');
+    }
+
+    const subjectByQuestionId = new Map<string, string>();
+    for (const c of classifRows) {
+      subjectByQuestionId.set(c.examQuestionId, c.subjectId);
+    }
+
+    const subjectWeightsMap = new Map<string, string>();
+    for (const w of weightRows) {
+      subjectWeightsMap.set(w.subjectId, w.weight);
+    }
+
+    const rule: ScoringRuleConfig = {
+      pointsPerCorrect: examRow.pointsPerCorrect,
+      pointsPerWrong: examRow.pointsPerWrong,
+      pointsPerBlank: examRow.pointsPerBlank,
+      voidPolicy: examRow.voidPolicy as VoidPolicy,
+      allowNegativeScore: examRow.allowNegativeScore,
+    };
+
+    const evalInputs: QuestionEvaluationInput[] = qRows.map((q) => {
+      const opts = extractOptionsForQuestion(q.questionType, q.optionsJson);
+      return {
+        id: q.id,
+        questionNumber: q.questionNumber,
+        questionType: q.questionType as QuestionType,
+        validOptionKeys: opts.map((o) => o.key),
+        answerState: q.answerState as UserAnswerState,
+        selectedAnswer: q.selectedAnswer,
+        officialAnswer: q.officialAnswer,
+        isVoid: q.isVoid,
+        voidCustomPoints: q.voidCustomPoints,
+        weight: q.weight,
+        subjectId: subjectByQuestionId.get(q.id) ?? null,
+      };
+    });
+
+    const evaluated = evaluateExamQuestions(evalInputs, rule, subjectWeightsMap);
+
+    return {
+      exam: {
+        id: examRow.id,
+        name: examRow.name,
+        contestName: examRow.contestName,
+        board: examRow.board,
+        originType: examRow.originType,
+      },
+      summary: evaluated.summary,
+    };
+  }
+
   private async assembleDetailFromConn(
     conn: AppDatabase,
     validUserId: string,
     validExamId: string,
+    prefetchedExamRow?: typeof exams.$inferSelect,
   ): Promise<ExamAssessmentDetailDto> {
-    const [examRow] = await conn
-      .select()
-      .from(exams)
-      .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
-      .limit(1);
+    const examRow =
+      prefetchedExamRow ??
+      (
+        await conn
+          .select()
+          .from(exams)
+          .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
+          .limit(1)
+      )[0];
 
     if (!examRow) {
       throw new AssessmentError('NOT_FOUND', 404, 'Prova não encontrada.');
     }
 
-    const [qRows, weightRows, taxonomyTree, snapshotRows] = await Promise.all([
+    const [qRows, weightRows, classifRows, taxonomyTree, snapshotRows] = await Promise.all([
       conn
         .select()
         .from(examQuestions)
         .where(and(eq(examQuestions.examId, validExamId), eq(examQuestions.userId, validUserId)))
         .orderBy(asc(examQuestions.questionNumber)),
-      conn.select().from(examSubjectWeights).where(eq(examSubjectWeights.examId, validExamId)),
-      new TaxonomyService(conn).getTaxonomyTree(validUserId, { includeInactive: true }),
       conn
-        .select()
+        .select({
+          subjectId: examSubjectWeights.subjectId,
+          weight: examSubjectWeights.weight,
+        })
+        .from(examSubjectWeights)
+        .where(eq(examSubjectWeights.examId, validExamId)),
+      conn
+        .select({
+          examQuestionId: questionClassifications.examQuestionId,
+          subjectId: questionClassifications.subjectId,
+          topicNodeId: questionClassifications.topicNodeId,
+        })
+        .from(questionClassifications)
+        .innerJoin(examQuestions, eq(examQuestions.id, questionClassifications.examQuestionId))
+        .where(
+          and(
+            eq(examQuestions.examId, validExamId),
+            eq(examQuestions.userId, validUserId),
+            eq(questionClassifications.userId, validUserId),
+            eq(questionClassifications.isPrimary, true),
+          ),
+        ),
+      new TaxonomyService(conn).getTaxonomyTree(validUserId, {
+        includeInactive: true,
+        includeCounts: false,
+      }),
+      conn
+        .select({
+          id: examEvaluations.id,
+          engineVersion: examEvaluations.engineVersion,
+          examVersion: examEvaluations.examVersion,
+          triggerReason: examEvaluations.triggerReason,
+          officialAnswersHash: examEvaluations.officialAnswersHash,
+          evaluatedAt: examEvaluations.evaluatedAt,
+        })
         .from(examEvaluations)
         .where(
           and(eq(examEvaluations.examId, validExamId), eq(examEvaluations.userId, validUserId)),
@@ -359,25 +560,6 @@ export class AssessmentService {
         .orderBy(desc(examEvaluations.evaluatedAt))
         .limit(1),
     ]);
-
-    const questionIds = qRows.map((q) => q.id);
-    const classifRows =
-      questionIds.length > 0
-        ? await conn
-            .select({
-              examQuestionId: questionClassifications.examQuestionId,
-              subjectId: questionClassifications.subjectId,
-              topicNodeId: questionClassifications.topicNodeId,
-            })
-            .from(questionClassifications)
-            .where(
-              and(
-                eq(questionClassifications.userId, validUserId),
-                eq(questionClassifications.isPrimary, true),
-                inArray(questionClassifications.examQuestionId, questionIds),
-              ),
-            )
-        : [];
 
     const classifByQuestionId = new Map<
       string,
@@ -628,27 +810,35 @@ export class AssessmentService {
     return withTransaction(this.db, async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${validUserId}))`);
 
-      const [examRow] = await tx
-        .select()
-        .from(exams)
-        .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
-        .limit(1);
+      const [[examRow], [qRow]] = await Promise.all([
+        tx
+          .select()
+          .from(exams)
+          .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)))
+          .limit(1),
+        tx
+          .select({
+            id: examQuestions.id,
+            questionType: examQuestions.questionType,
+            optionsJson: examQuestions.optionsJson,
+            answerState: examQuestions.answerState,
+            selectedAnswer: examQuestions.selectedAnswer,
+            version: examQuestions.version,
+          })
+          .from(examQuestions)
+          .where(
+            and(
+              eq(examQuestions.id, validQuestionId),
+              eq(examQuestions.examId, validExamId),
+              eq(examQuestions.userId, validUserId),
+            ),
+          )
+          .limit(1),
+      ]);
 
       if (!examRow) {
         throw new AssessmentError('NOT_FOUND', 404, 'Prova não encontrada.');
       }
-
-      const [qRow] = await tx
-        .select()
-        .from(examQuestions)
-        .where(
-          and(
-            eq(examQuestions.id, validQuestionId),
-            eq(examQuestions.examId, validExamId),
-            eq(examQuestions.userId, validUserId),
-          ),
-        )
-        .limit(1);
 
       if (!qRow) {
         throw new AssessmentError('NOT_FOUND', 404, 'Questão não encontrada nesta prova.');
@@ -681,51 +871,72 @@ export class AssessmentService {
         }
       }
 
-      // Atualiza exclusivamente os campos de resposta do usuario (gabarito oficial permanece intocado!)
-      await tx
-        .update(examQuestions)
-        .set({
-          answerState: input.answerState,
-          selectedAnswer: normalizedSelected,
-          version: qRow.version + 1,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(examQuestions.id, validQuestionId), eq(examQuestions.userId, validUserId)));
-
+      const now = new Date();
       // Se a prova ja havia sido analisada, marca como CORRECTED (BR-020)
       const wasEvaluated = examRow.status === 'ANALYZED' || examRow.status === 'CORRECTED';
-      if (examRow.status === 'ANALYZED') {
-        await tx
-          .update(exams)
-          .set({
-            status: 'CORRECTED',
-            version: examRow.version + 1,
-            updatedAt: new Date(),
-          })
-          .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId)));
-      }
+      const nextExamRow: typeof exams.$inferSelect =
+        examRow.status === 'ANALYZED'
+          ? {
+              ...examRow,
+              status: 'CORRECTED',
+              version: examRow.version + 1,
+              updatedAt: now,
+            }
+          : examRow;
 
-      await this.auditRepo.record(
-        validUserId,
-        {
-          entityType: 'QUESTION',
-          entityId: validQuestionId,
-          action: 'QUESTION_ANSWER_UPDATED',
-          beforeJson: {
-            answerState: qRow.answerState,
-            selectedAnswer: qRow.selectedAnswer,
-            version: qRow.version,
-          },
-          afterJson: {
+      // Atualiza resposta, eventual status da prova e trilha de auditoria em paralelo
+      const writeOps: Array<Promise<unknown>> = [
+        tx
+          .update(examQuestions)
+          .set({
             answerState: input.answerState,
             selectedAnswer: normalizedSelected,
             version: qRow.version + 1,
+            updatedAt: now,
+          })
+          .where(and(eq(examQuestions.id, validQuestionId), eq(examQuestions.userId, validUserId))),
+        this.auditRepo.record(
+          validUserId,
+          {
+            entityType: 'QUESTION',
+            entityId: validQuestionId,
+            action: 'QUESTION_ANSWER_UPDATED',
+            beforeJson: {
+              answerState: qRow.answerState,
+              selectedAnswer: qRow.selectedAnswer,
+              version: qRow.version,
+            },
+            afterJson: {
+              answerState: input.answerState,
+              selectedAnswer: normalizedSelected,
+              version: qRow.version + 1,
+            },
           },
-        },
-        tx,
-      );
+          tx,
+        ),
+      ];
 
-      const refreshedDetail = await this.assembleDetailFromConn(tx, validUserId, validExamId);
+      if (examRow.status === 'ANALYZED') {
+        writeOps.push(
+          tx
+            .update(exams)
+            .set({
+              status: 'CORRECTED',
+              version: examRow.version + 1,
+              updatedAt: now,
+            })
+            .where(and(eq(exams.id, validExamId), eq(exams.userId, validUserId))),
+        );
+      }
+
+      await Promise.all(writeOps);
+
+      const refreshedDetail = await this.assembleDetailFromConn(
+        tx,
+        validUserId,
+        validExamId,
+        nextExamRow,
+      );
 
       let latestSnap = refreshedDetail.lastSnapshot;
       if (wasEvaluated) {

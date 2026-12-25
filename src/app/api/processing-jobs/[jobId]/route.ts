@@ -32,7 +32,7 @@ export async function GET(
     return NextResponse.json({ ok: true, data: bundle }, { status: 200, headers: NO_INDEX_HEADERS });
   }
 
-  const job = await service.getJobForUser(auth.context.user.id, jobId);
+  const job = await service.getJobStatusForUser(auth.context.user.id, jobId);
 
   if (!job) {
     return NextResponse.json(

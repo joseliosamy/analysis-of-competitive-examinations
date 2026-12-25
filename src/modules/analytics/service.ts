@@ -162,14 +162,29 @@ export class AnalyticsService {
       statusScope: rawFilters.statusScope ?? 'ALL',
     });
 
-    // 1. Carrega provas do usuario e arvore taxonomica real em paralelo (sem N+1)
+    // 1. Carrega provas do usuario (projecao leve) e arvore taxonomica sem contagens em paralelo
     const [allUserExams, taxonomyTree] = await Promise.all([
       this.db
-        .select()
+        .select({
+          id: exams.id,
+          name: exams.name,
+          contestName: exams.contestName,
+          board: exams.board,
+          takenAt: exams.takenAt,
+          status: exams.status,
+          pointsPerCorrect: exams.pointsPerCorrect,
+          pointsPerWrong: exams.pointsPerWrong,
+          pointsPerBlank: exams.pointsPerBlank,
+          voidPolicy: exams.voidPolicy,
+          allowNegativeScore: exams.allowNegativeScore,
+        })
         .from(exams)
         .where(and(eq(exams.userId, validUserId), isNull(exams.archivedAt)))
         .orderBy(desc(exams.takenAt), desc(exams.createdAt)),
-      new TaxonomyService(this.db).getTaxonomyTree(validUserId, { includeInactive: true }),
+      new TaxonomyService(this.db).getTaxonomyTree(validUserId, {
+        includeInactive: true,
+        includeCounts: false,
+      }),
     ]);
 
     const contestsSet = new Set<string>();
@@ -259,10 +274,22 @@ export class AnalyticsService {
 
     const filteredExamIds = filteredExams.map((e) => e.id);
 
-    // 3. Batch load de questoes, pesos e classificacoes primarias (3 queries fixas, zero N+1)
+    // 3. Batch load de questoes (projecao leve, sem enunciados), pesos e classificacoes primarias
     const [qRows, weightRows, classifRows] = await Promise.all([
       this.db
-        .select()
+        .select({
+          id: examQuestions.id,
+          examId: examQuestions.examId,
+          questionNumber: examQuestions.questionNumber,
+          questionType: examQuestions.questionType,
+          optionsJson: examQuestions.optionsJson,
+          answerState: examQuestions.answerState,
+          selectedAnswer: examQuestions.selectedAnswer,
+          officialAnswer: examQuestions.officialAnswer,
+          isVoid: examQuestions.isVoid,
+          voidCustomPoints: examQuestions.voidCustomPoints,
+          weight: examQuestions.weight,
+        })
         .from(examQuestions)
         .where(
           and(
@@ -272,7 +299,11 @@ export class AnalyticsService {
         )
         .orderBy(asc(examQuestions.questionNumber)),
       this.db
-        .select()
+        .select({
+          examId: examSubjectWeights.examId,
+          subjectId: examSubjectWeights.subjectId,
+          weight: examSubjectWeights.weight,
+        })
         .from(examSubjectWeights)
         .where(inArray(examSubjectWeights.examId, filteredExamIds)),
       this.db

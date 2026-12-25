@@ -371,6 +371,40 @@ export class ProcessingJobService {
     return rows[0] ?? null;
   }
 
+  /**
+   * Projecao leve para polling de status: omite draftPayloadJson e omrCropsJson (JSONB pesados).
+   */
+  async getJobStatusForUser(userId: string, jobId: string): Promise<ProcessingJobRecord | null> {
+    const rows = await this.db
+      .select({
+        id: processingJobs.id,
+        userId: processingJobs.userId,
+        examId: processingJobs.examId,
+        status: processingJobs.status,
+        answerInputMode: processingJobs.answerInputMode,
+        examFileSha256: processingJobs.examFileSha256,
+        keyFileSha256: processingJobs.keyFileSha256,
+        reusedExamSource: processingJobs.reusedExamSource,
+        storageKeysJson: processingJobs.storageKeysJson,
+        progressJson: processingJobs.progressJson,
+        warningsJson: processingJobs.warningsJson,
+        errorLog: processingJobs.errorLog,
+        retryCount: processingJobs.retryCount,
+        createdAt: processingJobs.createdAt,
+        updatedAt: processingJobs.updatedAt,
+      })
+      .from(processingJobs)
+      .where(and(eq(processingJobs.id, jobId), eq(processingJobs.userId, userId)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      ...row,
+      draftPayloadJson: null,
+      omrCropsJson: [],
+    };
+  }
+
   async startJob(userId: string, jobId: string): Promise<ProcessingJobRecord> {
     const job = await this.getJobForUser(userId, jobId);
     if (!job) {
