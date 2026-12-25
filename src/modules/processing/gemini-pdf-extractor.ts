@@ -185,6 +185,60 @@ function normalizeKeyValue(rawStatus: string, rawValue: string | null | undefine
   return { status: 'UNKNOWN', value: null };
 }
 
+function stripJsonCodeFence(text: string): string {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match?.[1]?.trim() ?? trimmed;
+}
+
+interface GeminiGenerateBody {
+  candidates?: Array<{
+    finishReason?: string;
+    content?: {
+      parts?: Array<{ text?: string; thought?: boolean }>;
+    };
+  }>;
+  promptFeedback?: {
+    blockReason?: string;
+    blockReasonMessage?: string;
+  };
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+  };
+}
+
+function extractResponseText(body: GeminiGenerateBody): string {
+  const parts = body.candidates?.[0]?.content?.parts ?? [];
+  const nonThought = parts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+  if (nonThought) return nonThought;
+
+  return parts
+    .filter((p) => typeof p.text === 'string')
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+}
+
+function describeEmptyGeminiResponse(body: GeminiGenerateBody, model: string): string {
+  const blockReason = body.promptFeedback?.blockReason;
+  const finishReason = body.candidates?.[0]?.finishReason;
+  const candidatesCount = body.candidates?.length ?? 0;
+  const outTokens = body.usageMetadata?.candidatesTokenCount ?? 0;
+  const details = [
+    `modelo=${model}`,
+    `candidates=${candidatesCount}`,
+    ...(blockReason ? [`blockReason=${blockReason}`] : []),
+    ...(finishReason ? [`finishReason=${finishReason}`] : []),
+    `outputTokens=${outTokens}`,
+  ].join(', ');
+  return `Gemini Vision API retornou resposta vazia (${details}).`;
+}
+
 async function callGeminiWithPdf(params: {
   apiKey: string;
   model: string;
@@ -203,63 +257,83 @@ async function callGeminiWithPdf(params: {
   }
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': params.apiKey,
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inline_data: {
-                mime_type: 'application/pdf',
-                data: params.pdfBytes.toString('base64'),
-              },
-            },
-            { text: params.prompt },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.0,
-        maxOutputTokens: 65536,
-        responseMimeType: 'application/json',
-        responseSchema: params.responseSchema,
-      },
-    }),
-  });
+  const pdfBase64 = params.pdfBytes.toString('base64');
 
-  if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(
-      `Gemini Vision API erro ${response.status}: ${errText.slice(0, 300)}`,
-    );
+  async function invoke(useStrictSchema: boolean): Promise<GeminiGenerateBody> {
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.0,
+      responseMimeType: 'application/json',
+    };
+    if (useStrictSchema) {
+      generationConfig.responseSchema = params.responseSchema;
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': params.apiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inline_data: {
+                  mime_type: 'application/pdf',
+                  data: pdfBase64,
+                },
+              },
+              {
+                text: useStrictSchema
+                  ? params.prompt
+                  : `${params.prompt}\n\nRetorne APENAS um objeto JSON valido seguindo exatamente este schema:\n${JSON.stringify(params.responseSchema)}`,
+              },
+            ],
+          },
+        ],
+        generationConfig,
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(
+        `Gemini Vision API erro ${response.status}: ${errText.slice(0, 300)}`,
+      );
+    }
+
+    return (await response.json()) as GeminiGenerateBody;
   }
 
-  const body = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
-    }>;
-    usageMetadata?: {
-      promptTokenCount?: number;
-      candidatesTokenCount?: number;
-    };
-  };
+  let body = await invoke(true);
+  let rawText = extractResponseText(body);
 
-  const rawText = body.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-  if (!rawText.trim()) {
-    throw new Error('Gemini Vision API retornou resposta vazia.');
+  // Retry sem responseSchema estrito se o decoder retornou vazio sem bloqueio de seguranca
+  const firstBlock = body.promptFeedback?.blockReason;
+  const firstFinish = body.candidates?.[0]?.finishReason;
+  if (
+    !rawText &&
+    !firstBlock &&
+    firstFinish !== 'SAFETY' &&
+    firstFinish !== 'RECITATION'
+  ) {
+    body = await invoke(false);
+    rawText = extractResponseText(body);
+  }
+
+  if (!rawText) {
+    throw new Error(describeEmptyGeminiResponse(body, params.model));
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(stripJsonCodeFence(rawText));
   } catch {
-    throw new Error('Gemini Vision API retornou JSON inválido ou truncado.');
+    throw new Error(
+      `Gemini Vision API retornou JSON inválido ou truncado (finishReason=${body.candidates?.[0]?.finishReason ?? 'UNKNOWN'}).`,
+    );
   }
 
   return {
