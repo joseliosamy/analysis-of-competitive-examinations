@@ -5,6 +5,8 @@ import {
   type CompactV2ImportPayload,
 } from '@/modules/imports/compact-v2-adapter';
 import type { AppDatabase } from '@/server/db';
+import { UsageTelemetryService } from '@/modules/usage/service';
+import { CIRCUIT_BREAKER_MESSAGE } from '@/modules/usage/types';
 import { processingJobs, taxonomySuggestions } from '@/server/db/schema';
 import {
   loadCanonicalTaxonomyCatalog,
@@ -94,6 +96,7 @@ export async function runBatchedClassification(
   const maxRetries = Math.max(0, options?.maxRetriesPerBatch ?? 2);
   const baseDelayMs = options?.baseDelayMs ?? 150;
   const sleep = options?.sleepFn ?? defaultSleep;
+  const usageService = new UsageTelemetryService(db);
 
   let catalog = await loadCanonicalTaxonomyCatalog(db);
   if (catalog.length === 0) {
@@ -163,6 +166,26 @@ export async function runBatchedClassification(
   );
 
   for (const batch of pendingBatches) {
+    // Circuit breaker do plano gratuito do Gemini antes de cada lote
+    if (classifier.providerName === 'gemini') {
+      const quota = await usageService.checkGeminiQuota();
+      if (!quota.allowed) {
+        pausedReason = quota.reason ?? CIRCUIT_BREAKER_MESSAGE;
+        await usageService.recordEvent({
+          provider: 'GEMINI',
+          operation: 'CLASSIFY_BATCH',
+          status: 'BLOCKED_BY_LIMIT',
+          metadata: {
+            jobId,
+            requestsToday: quota.requestsToday,
+            tokensToday: quota.tokensToday,
+            circuitBreakerPct: quota.circuitBreakerPct,
+          },
+        });
+        break;
+      }
+    }
+
     // Payload ESTRITAMENTE higienizado (privacidade obrigatoria!)
     const sanitizedQuestions: ClassificationQuestionInput[] = batch.map((q) => ({
       n: q.n,
@@ -174,14 +197,38 @@ export async function runBatchedClassification(
 
     let batchResult = null;
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const batchStartMs = Date.now();
       try {
         batchResult = await classifier.classifyBatch({
           catalog,
           questions: sanitizedQuestions,
         });
+        if (classifier.providerName === 'gemini') {
+          await usageService.recordEvent({
+            provider: 'GEMINI',
+            operation: 'CLASSIFY_BATCH',
+            status: 'SUCCESS',
+            inputTokens: batchResult.inputTokens ?? null,
+            outputTokens: batchResult.outputTokens ?? null,
+            durationMs: Date.now() - batchStartMs,
+            metadata: { jobId, model: batchResult.model, itemsCount: batch.length },
+          });
+        }
         break;
       } catch (err) {
         const isRetryable = err instanceof ClassifierRateLimitError;
+        if (classifier.providerName === 'gemini') {
+          await usageService.recordEvent({
+            provider: 'GEMINI',
+            operation: 'CLASSIFY_BATCH',
+            status: isRetryable && err.statusCode === 429 ? 'RATE_LIMITED' : 'ERROR',
+            durationMs: Date.now() - batchStartMs,
+            metadata: {
+              jobId,
+              error: err instanceof Error ? err.message.slice(0, 200) : 'Unknown error',
+            },
+          });
+        }
         if (!isRetryable || attempt >= maxRetries) {
           pausedReason =
             err instanceof Error

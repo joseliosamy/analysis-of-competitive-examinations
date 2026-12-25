@@ -72,7 +72,7 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── app/                  # App Router (paginas, layout, /provas, /questoes, /desempenho, /notas-de-corte, /conta, /admin, /dashboard, /taxonomy, /imports, /exams, /history, /simulator, robots.ts, api/health, api/admin/*, api/processing-jobs/*, api/question-bank/*, api/taxonomy/*, api/imports/*, api/exams/*, api/analytics/*, api/history/*, api/simulator/*)
 │   ├── components/           # Primitivos do Design System (ui/) e componentes de dominio (admin/, auth/, layout/, maintenance/, provas/, questoes/, results/, desempenho/, notas-de-corte/, taxonomy/, imports/, exams/, dashboard/, history/, simulator/)
 │   ├── lib/                  # Utilitarios puros (cn, formatadores, theme, Result, auth-client)
-│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/, question-bank/, maintenance/, processing/ [incl. classifier/])
+│   ├── modules/              # Modulos funcionais (authentication/, exams/, taxonomy/, imports/, assessment/, analytics/, history/, cutoff-simulator/, question-bank/, maintenance/, processing/ [incl. classifier/], usage/)
 │   ├── server/               # Codigo server-only (env.ts, db/ [incl. seeds/canonical-taxonomy.ts], auth/, audit/, security/, storage/)
 │   └── styles/               # Design Tokens CSS
 ├── scripts/                  # Scripts auxiliares (seed-canonical-taxonomy.ts, backfill-qb-from-exams.ts)
@@ -82,7 +82,7 @@ Módulos funcionais previstos em `src/modules/` formando grafo acíclico (DAG):
 │   ├── unit/                 # Testes unitarios (Vitest)
 │   ├── integration/          # Testes de integracao (Vitest)
 │   └── e2e/                  # Testes E2E e smoke tests (Playwright)
-├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0011_wide_thing.sql)
+├── drizzle/                  # Migrations SQL versionadas (0000_cultured_shotgun.sql .. 0012_noisy_peter_quill.sql)
 ```
 
 ## 8. Comandos de Desenvolvimento

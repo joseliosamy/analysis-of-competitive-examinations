@@ -1,0 +1,420 @@
+import 'server-only';
+import { and, eq, gte, sql } from 'drizzle-orm';
+import { AuditRepository } from '@/server/audit/repository';
+import type { AppDatabase } from '@/server/db';
+import {
+  exams,
+  integrationLimitsConfig,
+  integrationUsageEvents,
+  processingJobs,
+  qbQuestions,
+} from '@/server/db/schema';
+import {
+  calcPct,
+  CIRCUIT_BREAKER_MESSAGE,
+  DEFAULT_LIMITS_CONFIG,
+  estimateRenderActiveHours,
+  type GeminiQuotaCheckResult,
+  type IntegrationLimitsConfigDto,
+  type RecordUsageEventInput,
+  updateLimitsConfigSchema,
+  type UpdateLimitsConfigInput,
+  type UsageDailyPoint,
+  type UsageDashboardSummaryDto,
+} from './types';
+
+const CONFIG_ID = 'default';
+const ESTIMATED_AVG_BATCHES_PER_CACHE_HIT = 5;
+const ESTIMATED_AVG_TOKENS_PER_CACHE_HIT = 12_000;
+
+function startOfUtcDay(date: Date): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+}
+
+function startOfUtcMonth(date: Date): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+}
+
+function isoDateKey(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+export class UsageTelemetryService {
+  private readonly auditRepo: AuditRepository;
+
+  constructor(private readonly db: AppDatabase) {
+    this.auditRepo = new AuditRepository(db);
+  }
+
+  /**
+   * Gravacao non-blocking: nunca derruba upload, extracao ou classificacao.
+   */
+  async recordEvent(input: RecordUsageEventInput): Promise<void> {
+    try {
+      await this.db.insert(integrationUsageEvents).values({
+        provider: input.provider,
+        operation: input.operation,
+        status: input.status ?? 'SUCCESS',
+        requestsCount: input.requestsCount ?? 1,
+        inputTokens: input.inputTokens ?? null,
+        outputTokens: input.outputTokens ?? null,
+        bytesDelta: input.bytesDelta ?? null,
+        durationMs: input.durationMs ?? null,
+        metadataJson: input.metadata ?? null,
+      });
+    } catch (err) {
+      console.error('[usage-telemetry] Falha silenciosa ao gravar métrica:', err);
+    }
+  }
+
+  async getLimitsConfig(): Promise<IntegrationLimitsConfigDto> {
+    try {
+      const rows = await this.db
+        .select()
+        .from(integrationLimitsConfig)
+        .where(eq(integrationLimitsConfig.id, CONFIG_ID))
+        .limit(1);
+
+      const row = rows[0];
+      if (!row) {
+        return { ...DEFAULT_LIMITS_CONFIG, updatedAt: null };
+      }
+
+      return {
+        geminiDailyRequestLimit: row.geminiDailyRequestLimit,
+        geminiDailyTokenLimit: row.geminiDailyTokenLimit,
+        geminiCircuitBreakerPct: row.geminiCircuitBreakerPct,
+        geminiCircuitBreakerEnabled: row.geminiCircuitBreakerEnabled,
+        neonStorageLimitMb: row.neonStorageLimitMb,
+        r2StorageLimitMb: row.r2StorageLimitMb,
+        r2MonthlyClassALimit: row.r2MonthlyClassALimit,
+        r2MonthlyClassBLimit: row.r2MonthlyClassBLimit,
+        renderMonthlyHoursLimit: row.renderMonthlyHoursLimit,
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    } catch {
+      return { ...DEFAULT_LIMITS_CONFIG, updatedAt: null };
+    }
+  }
+
+  async updateLimitsConfig(
+    adminUserId: string,
+    rawInput: UpdateLimitsConfigInput,
+  ): Promise<IntegrationLimitsConfigDto> {
+    const patch = updateLimitsConfigSchema.parse(rawInput);
+    const before = await this.getLimitsConfig();
+    const now = new Date();
+
+    const merged = {
+      geminiDailyRequestLimit:
+        patch.geminiDailyRequestLimit ?? before.geminiDailyRequestLimit,
+      geminiDailyTokenLimit: patch.geminiDailyTokenLimit ?? before.geminiDailyTokenLimit,
+      geminiCircuitBreakerPct:
+        patch.geminiCircuitBreakerPct ?? before.geminiCircuitBreakerPct,
+      geminiCircuitBreakerEnabled:
+        patch.geminiCircuitBreakerEnabled ?? before.geminiCircuitBreakerEnabled,
+      neonStorageLimitMb: patch.neonStorageLimitMb ?? before.neonStorageLimitMb,
+      r2StorageLimitMb: patch.r2StorageLimitMb ?? before.r2StorageLimitMb,
+      r2MonthlyClassALimit: patch.r2MonthlyClassALimit ?? before.r2MonthlyClassALimit,
+      r2MonthlyClassBLimit: patch.r2MonthlyClassBLimit ?? before.r2MonthlyClassBLimit,
+      renderMonthlyHoursLimit:
+        patch.renderMonthlyHoursLimit ?? before.renderMonthlyHoursLimit,
+    };
+
+    const existingRows = await this.db
+      .select({ id: integrationLimitsConfig.id })
+      .from(integrationLimitsConfig)
+      .where(eq(integrationLimitsConfig.id, CONFIG_ID))
+      .limit(1);
+
+    if (existingRows.length > 0) {
+      await this.db
+        .update(integrationLimitsConfig)
+        .set({ ...merged, updatedAt: now, updatedBy: adminUserId })
+        .where(eq(integrationLimitsConfig.id, CONFIG_ID));
+    } else {
+      await this.db.insert(integrationLimitsConfig).values({
+        id: CONFIG_ID,
+        ...merged,
+        updatedAt: now,
+        updatedBy: adminUserId,
+      });
+    }
+
+    await this.auditRepo.record(adminUserId, {
+      entityType: 'USER',
+      entityId: adminUserId,
+      action: 'INTEGRATION_LIMITS_UPDATED',
+      beforeJson: before as unknown as Record<string, unknown>,
+      afterJson: { ...merged, updatedAt: now.toISOString() },
+    });
+
+    return { ...merged, updatedAt: now.toISOString() };
+  }
+
+  /**
+   * Circuit breaker diario do Gemini: evita estourar cota gratuita.
+   */
+  async checkGeminiQuota(now: Date = new Date()): Promise<GeminiQuotaCheckResult> {
+    const limits = await this.getLimitsConfig();
+    const todayStart = startOfUtcDay(now);
+
+    const rows = await this.db
+      .select({
+        requests: sql<number>`coalesce(sum(${integrationUsageEvents.requestsCount}) filter (where ${integrationUsageEvents.operation} <> 'CACHE_HIT' and ${integrationUsageEvents.status} <> 'BLOCKED_BY_LIMIT'), 0)::int`,
+        inputTokens: sql<number>`coalesce(sum(${integrationUsageEvents.inputTokens}), 0)::int`,
+        outputTokens: sql<number>`coalesce(sum(${integrationUsageEvents.outputTokens}), 0)::int`,
+      })
+      .from(integrationUsageEvents)
+      .where(
+        and(
+          eq(integrationUsageEvents.provider, 'GEMINI'),
+          gte(integrationUsageEvents.createdAt, todayStart),
+        ),
+      );
+
+    const requestsToday = Number(rows[0]?.requests ?? 0);
+    const tokensToday =
+      Number(rows[0]?.inputTokens ?? 0) + Number(rows[0]?.outputTokens ?? 0);
+    const requestsPct = calcPct(requestsToday, limits.geminiDailyRequestLimit);
+    const tokensPct = calcPct(tokensToday, limits.geminiDailyTokenLimit);
+
+    if (
+      limits.geminiCircuitBreakerEnabled &&
+      (requestsPct >= limits.geminiCircuitBreakerPct ||
+        tokensPct >= limits.geminiCircuitBreakerPct)
+    ) {
+      return {
+        allowed: false,
+        reason: CIRCUIT_BREAKER_MESSAGE,
+        requestsToday,
+        tokensToday,
+        requestLimit: limits.geminiDailyRequestLimit,
+        tokenLimit: limits.geminiDailyTokenLimit,
+        requestsPct,
+        tokensPct,
+        circuitBreakerPct: limits.geminiCircuitBreakerPct,
+        circuitBreakerEnabled: limits.geminiCircuitBreakerEnabled,
+      };
+    }
+
+    return {
+      allowed: true,
+      reason: null,
+      requestsToday,
+      tokensToday,
+      requestLimit: limits.geminiDailyRequestLimit,
+      tokenLimit: limits.geminiDailyTokenLimit,
+      requestsPct,
+      tokensPct,
+      circuitBreakerPct: limits.geminiCircuitBreakerPct,
+      circuitBreakerEnabled: limits.geminiCircuitBreakerEnabled,
+    };
+  }
+
+  private async queryNeonSizeMb(): Promise<number | null> {
+    try {
+      const res = await this.db.execute(
+        sql`SELECT pg_database_size(current_database())::bigint AS bytes`,
+      );
+      const firstRow = (res as { rows?: Array<{ bytes?: unknown }> }).rows?.[0];
+      const bytes = Number(firstRow?.bytes ?? 0);
+      if (!Number.isFinite(bytes) || bytes <= 0) return null;
+      return Math.round((bytes / (1024 * 1024)) * 100) / 100;
+    } catch {
+      return null;
+    }
+  }
+
+  async getDashboardSummary(
+    periodDays: 1 | 7 | 30 = 30,
+    now: Date = new Date(),
+  ): Promise<UsageDashboardSummaryDto> {
+    const limits = await this.getLimitsConfig();
+    const todayStart = startOfUtcDay(now);
+    const monthStart = startOfUtcMonth(now);
+    const periodStart = new Date(todayStart.getTime() - (periodDays - 1) * 24 * 60 * 60 * 1000);
+    const earliestFetch = periodStart < monthStart ? periodStart : monthStart;
+
+    const [events, neonSizeMb, qbCountRows, examCountRows, jobCountRows, jobsInPeriodRows] =
+      await Promise.all([
+        this.db
+          .select()
+          .from(integrationUsageEvents)
+          .where(gte(integrationUsageEvents.createdAt, earliestFetch)),
+        this.queryNeonSizeMb(),
+        this.db.select({ total: sql<number>`count(*)::int` }).from(qbQuestions),
+        this.db.select({ total: sql<number>`count(*)::int` }).from(exams),
+        this.db.select({ total: sql<number>`count(*)::int` }).from(processingJobs),
+        this.db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(processingJobs)
+          .where(gte(processingJobs.createdAt, periodStart)),
+      ]);
+
+    // R2 storage total (all time delta clamped >= 0)
+    const r2DeltaRows = await this.db
+      .select({
+        bytes: sql<number>`coalesce(sum(${integrationUsageEvents.bytesDelta}), 0)::bigint`,
+      })
+      .from(integrationUsageEvents)
+      .where(eq(integrationUsageEvents.provider, 'R2'));
+    const r2TotalBytes = Math.max(0, Number(r2DeltaRows[0]?.bytes ?? 0));
+    const r2StorageUsedMb = Math.round((r2TotalBytes / (1024 * 1024)) * 100) / 100;
+
+    let geminiRequestsToday = 0;
+    let geminiRequestsInPeriod = 0;
+    let geminiInputTokensToday = 0;
+    let geminiOutputTokensToday = 0;
+    let geminiTokensInPeriod = 0;
+    let rateLimitedCount = 0;
+    let blockedByLimitCount = 0;
+    let cacheHitsCount = 0;
+
+    let r2ClassACountMonth = 0;
+    let r2ClassBCountMonth = 0;
+
+    let renderExtractionsInPeriod = 0;
+    let renderDurationSum = 0;
+    let renderDurationCount = 0;
+    const renderMonthTimestamps: Date[] = [];
+
+    let eventsRecordedInPeriod = 0;
+
+    // Pre-popula serie diaria
+    const seriesMap = new Map<string, UsageDailyPoint>();
+    for (let i = periodDays - 1; i >= 0; i -= 1) {
+      const d = new Date(todayStart.getTime() - i * 24 * 60 * 60 * 1000);
+      const key = isoDateKey(d);
+      seriesMap.set(key, {
+        date: key,
+        geminiRequests: 0,
+        geminiTokens: 0,
+        renderExtractions: 0,
+        cacheHits: 0,
+      });
+    }
+
+    for (const ev of events) {
+      const ts = ev.createdAt;
+      const inPeriod = ts >= periodStart;
+      const isToday = ts >= todayStart;
+      const inMonth = ts >= monthStart;
+      const dayPoint = seriesMap.get(isoDateKey(ts));
+
+      if (inPeriod) eventsRecordedInPeriod += 1;
+
+      if (ev.provider === 'GEMINI') {
+        const isCacheHit = ev.operation === 'CACHE_HIT';
+        const isBlocked = ev.status === 'BLOCKED_BY_LIMIT';
+        const reqs = ev.requestsCount || 1;
+        const toks = (ev.inputTokens ?? 0) + (ev.outputTokens ?? 0);
+
+        if (isCacheHit) {
+          if (inPeriod) {
+            cacheHitsCount += reqs;
+            if (dayPoint) dayPoint.cacheHits += reqs;
+          }
+          continue;
+        }
+        if (isBlocked) {
+          if (inPeriod) blockedByLimitCount += reqs;
+          continue;
+        }
+        if (ev.status === 'RATE_LIMITED' && inPeriod) {
+          rateLimitedCount += reqs;
+        }
+        if (isToday) {
+          geminiRequestsToday += reqs;
+          geminiInputTokensToday += ev.inputTokens ?? 0;
+          geminiOutputTokensToday += ev.outputTokens ?? 0;
+        }
+        if (inPeriod) {
+          geminiRequestsInPeriod += reqs;
+          geminiTokensInPeriod += toks;
+          if (dayPoint) {
+            dayPoint.geminiRequests += reqs;
+            dayPoint.geminiTokens += toks;
+          }
+        }
+      } else if (ev.provider === 'R2' && inMonth) {
+        if (ev.operation === 'PUT_OBJECT' || ev.operation === 'LIST_OBJECTS') {
+          r2ClassACountMonth += ev.requestsCount || 1;
+        } else if (ev.operation === 'GET_OBJECT' || ev.operation === 'HEAD_OBJECT') {
+          r2ClassBCountMonth += ev.requestsCount || 1;
+        }
+      } else if (ev.provider === 'RENDER') {
+        if (inMonth) {
+          renderMonthTimestamps.push(ts);
+        }
+        if (inPeriod) {
+          renderExtractionsInPeriod += ev.requestsCount || 1;
+          if (typeof ev.durationMs === 'number' && ev.durationMs >= 0) {
+            renderDurationSum += ev.durationMs;
+            renderDurationCount += 1;
+          }
+          if (dayPoint) {
+            dayPoint.renderExtractions += ev.requestsCount || 1;
+          }
+        }
+      }
+    }
+
+    const geminiTokensToday = geminiInputTokensToday + geminiOutputTokensToday;
+    const renderActiveHoursMonth = estimateRenderActiveHours(renderMonthTimestamps, 15);
+
+    return {
+      periodDays,
+      limits,
+      gemini: {
+        requestsToday: geminiRequestsToday,
+        requestsInPeriod: geminiRequestsInPeriod,
+        inputTokensToday: geminiInputTokensToday,
+        outputTokensToday: geminiOutputTokensToday,
+        tokensToday: geminiTokensToday,
+        tokensInPeriod: geminiTokensInPeriod,
+        rateLimitedCount,
+        blockedByLimitCount,
+        cacheHitsCount,
+        estimatedSavedRequests: cacheHitsCount * ESTIMATED_AVG_BATCHES_PER_CACHE_HIT,
+        estimatedSavedTokens: cacheHitsCount * ESTIMATED_AVG_TOKENS_PER_CACHE_HIT,
+        requestsPct: calcPct(geminiRequestsToday, limits.geminiDailyRequestLimit),
+        tokensPct: calcPct(geminiTokensToday, limits.geminiDailyTokenLimit),
+      },
+      neon: {
+        storageUsedMb: neonSizeMb,
+        storageLimitMb: limits.neonStorageLimitMb,
+        storagePct: neonSizeMb !== null ? calcPct(neonSizeMb, limits.neonStorageLimitMb) : null,
+        rowCounts: {
+          qbQuestions: Number(qbCountRows[0]?.total ?? 0),
+          exams: Number(examCountRows[0]?.total ?? 0),
+          processingJobs: Number(jobCountRows[0]?.total ?? 0),
+        },
+      },
+      r2: {
+        storageUsedMb: r2StorageUsedMb,
+        storageLimitMb: limits.r2StorageLimitMb,
+        storagePct: calcPct(r2StorageUsedMb, limits.r2StorageLimitMb),
+        classACountMonth: r2ClassACountMonth,
+        classALimitMonth: limits.r2MonthlyClassALimit,
+        classAPct: calcPct(r2ClassACountMonth, limits.r2MonthlyClassALimit),
+        classBCountMonth: r2ClassBCountMonth,
+        classBLimitMonth: limits.r2MonthlyClassBLimit,
+        classBPct: calcPct(r2ClassBCountMonth, limits.r2MonthlyClassBLimit),
+      },
+      render: {
+        extractionsInPeriod: renderExtractionsInPeriod,
+        avgDurationMs:
+          renderDurationCount > 0 ? Math.round(renderDurationSum / renderDurationCount) : null,
+        activeHoursMonth: renderActiveHoursMonth,
+        hoursLimitMonth: limits.renderMonthlyHoursLimit,
+        hoursPct: calcPct(renderActiveHoursMonth, limits.renderMonthlyHoursLimit),
+      },
+      vercel: {
+        jobsProcessedInPeriod: Number(jobsInPeriodRows[0]?.total ?? 0),
+        eventsRecordedInPeriod,
+      },
+      dailySeries: Array.from(seriesMap.values()),
+    };
+  }
+}

@@ -1,19 +1,28 @@
 'use client';
 
 import * as React from 'react';
-import { Tags, Wrench } from 'lucide-react';
+import { Activity, Tags, Wrench } from 'lucide-react';
 import type { SystemMaintenanceConfig } from '@/modules/maintenance/types';
 import type { AdminSuggestionsListResultDto } from '@/modules/taxonomy/admin-suggestions.service';
+import type { UsageDashboardSummaryDto } from '@/modules/usage/types';
 import { AdminMaintenanceWorkspace } from './admin-maintenance-workspace';
 import { AdminTaxonomySuggestions } from './admin-taxonomy-suggestions';
+import { AdminUsagePanel } from './admin-usage-panel';
 
 interface AdminPanelTabsProps {
   initialConfig: SystemMaintenanceConfig;
   initialSuggestions: AdminSuggestionsListResultDto;
+  initialUsage: UsageDashboardSummaryDto;
 }
 
-export function AdminPanelTabs({ initialConfig, initialSuggestions }: AdminPanelTabsProps) {
-  const [activeTab, setActiveTab] = React.useState<'maintenance' | 'taxonomy'>('maintenance');
+export function AdminPanelTabs({
+  initialConfig,
+  initialSuggestions,
+  initialUsage,
+}: AdminPanelTabsProps) {
+  const [activeTab, setActiveTab] = React.useState<'maintenance' | 'taxonomy' | 'usage'>(
+    'maintenance',
+  );
   const [pendingCount, setPendingCount] = React.useState(initialSuggestions.pendingCount);
 
   return (
@@ -60,15 +69,31 @@ export function AdminPanelTabs({ initialConfig, initialSuggestions }: AdminPanel
             {pendingCount}
           </span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'usage'}
+          onClick={() => setActiveTab('usage')}
+          className={`inline-flex items-center gap-2 rounded-[var(--radius-md)] px-4 py-2 text-sm font-medium transition-colors ${
+            activeTab === 'usage'
+              ? 'bg-[var(--brand-primary)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <Activity className="h-4 w-4" aria-hidden="true" />
+          Consumo e Limites
+        </button>
       </div>
 
       {activeTab === 'maintenance' ? (
         <AdminMaintenanceWorkspace initialConfig={initialConfig} />
-      ) : (
+      ) : activeTab === 'taxonomy' ? (
         <AdminTaxonomySuggestions
           initialData={initialSuggestions}
           onPendingCountChange={setPendingCount}
         />
+      ) : (
+        <AdminUsagePanel initialSummary={initialUsage} />
       )}
     </div>
   );

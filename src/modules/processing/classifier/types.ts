@@ -37,6 +37,8 @@ export interface BatchClassificationResult {
   items: ClassifiedItemOutput[];
   provider: string;
   model: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
 }
 
 export class ClassifierRateLimitError extends Error {

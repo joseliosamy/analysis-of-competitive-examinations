@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { AdminPanelTabs } from '@/components/admin/admin-panel-tabs';
 import { getMaintenanceConfig } from '@/modules/maintenance/service';
 import { AdminTaxonomySuggestionsService } from '@/modules/taxonomy/admin-suggestions.service';
+import { UsageTelemetryService } from '@/modules/usage/service';
 import { requireAdmin } from '@/server/auth/session';
 import { getDb } from '@/server/db';
 
@@ -15,15 +16,18 @@ export default async function AdminPage() {
   await requireAdmin('/admin');
   const db = await getDb();
   const suggestionsService = new AdminTaxonomySuggestionsService(db);
-  const [initialConfig, initialSuggestions] = await Promise.all([
+  const usageService = new UsageTelemetryService(db);
+  const [initialConfig, initialSuggestions, initialUsage] = await Promise.all([
     getMaintenanceConfig(db),
     suggestionsService.list({ status: 'PENDING', page: 1, pageSize: 20 }),
+    usageService.getDashboardSummary(30),
   ]);
 
   return (
     <AdminPanelTabs
       initialConfig={initialConfig}
       initialSuggestions={initialSuggestions}
+      initialUsage={initialUsage}
     />
   );
 }

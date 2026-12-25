@@ -122,6 +122,10 @@ export class GeminiTaxonomyClassifier implements TaxonomyClassifier {
       candidates?: Array<{
         content?: { parts?: Array<{ text?: string }> };
       }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+      };
     };
 
     const rawText = body.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
@@ -141,6 +145,14 @@ export class GeminiTaxonomyClassifier implements TaxonomyClassifier {
       items: validated.items,
       provider: this.providerName,
       model: this.modelName,
+      inputTokens:
+        typeof body.usageMetadata?.promptTokenCount === 'number'
+          ? body.usageMetadata.promptTokenCount
+          : null,
+      outputTokens:
+        typeof body.usageMetadata?.candidatesTokenCount === 'number'
+          ? body.usageMetadata.candidatesTokenCount
+          : null,
     };
   }
 }

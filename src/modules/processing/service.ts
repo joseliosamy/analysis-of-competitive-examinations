@@ -18,6 +18,7 @@ import {
   type ProcessingStorageKeysJson,
 } from '@/server/db/schema';
 import { loadCanonicalTaxonomyCatalog } from '@/server/db/seeds/canonical-taxonomy';
+import { UsageTelemetryService } from '@/modules/usage/service';
 import {
   buildJobStorageKey,
   getStorageProvider,
@@ -164,6 +165,7 @@ export class ProcessingJobService {
   private readonly storage: StorageProvider;
   private readonly worker: ExtractorWorkerClient;
   private readonly classifier?: TaxonomyClassifier;
+  private readonly usage: UsageTelemetryService;
 
   constructor(
     private readonly db: AppDatabase,
@@ -176,6 +178,7 @@ export class ProcessingJobService {
     this.storage = deps?.storage ?? getStorageProvider();
     this.worker = deps?.worker ?? createExtractorWorkerClient();
     this.classifier = deps?.classifier;
+    this.usage = new UsageTelemetryService(db);
   }
 
   /**
@@ -241,6 +244,12 @@ export class ProcessingJobService {
         contentType: input.examFile.mimeType,
       }),
     };
+    await this.usage.recordEvent({
+      provider: 'R2',
+      operation: 'PUT_OBJECT',
+      bytesDelta: input.examFile.sizeBytes ?? null,
+      metadata: { jobId, slot: 'exam', storageProvider: this.storage.providerName },
+    });
 
     if (input.answerKeyFile) {
       storageKeys.answerKeyFileName = input.answerKeyFile.fileName;
@@ -249,6 +258,12 @@ export class ProcessingJobService {
       uploadUrls.answerKey = await this.storage.createPresignedUploadUrl({
         key: storageKeys.answerKeyPdfKey,
         contentType: input.answerKeyFile.mimeType,
+      });
+      await this.usage.recordEvent({
+        provider: 'R2',
+        operation: 'PUT_OBJECT',
+        bytesDelta: input.answerKeyFile.sizeBytes ?? null,
+        metadata: { jobId, slot: 'key', storageProvider: this.storage.providerName },
       });
     }
 
@@ -259,6 +274,12 @@ export class ProcessingJobService {
       uploadUrls.answerSheet = await this.storage.createPresignedUploadUrl({
         key: storageKeys.answerSheetKey,
         contentType: input.answerSheetFile.mimeType,
+      });
+      await this.usage.recordEvent({
+        provider: 'R2',
+        operation: 'PUT_OBJECT',
+        bytesDelta: input.answerSheetFile.sizeBytes ?? null,
+        metadata: { jobId, slot: 'omr', storageProvider: this.storage.providerName },
       });
     }
 
@@ -360,11 +381,19 @@ export class ProcessingJobService {
         })
         .where(eq(processingJobs.id, jobId));
 
+      const examStartMs = Date.now();
       const examRes = await this.worker.extractExam(
         examBytes,
         keys.examFileName ?? 'exam.pdf',
         { boardHint },
       );
+      await this.usage.recordEvent({
+        provider: 'RENDER',
+        operation: 'EXTRACT_EXAM',
+        status: 'SUCCESS',
+        durationMs: Date.now() - examStartMs,
+        metadata: { jobId, questionsCount: examRes.questions.length, board: examRes.board ?? boardHint },
+      });
       if (examRes.board) detectedBoard = examRes.board;
       if (examRes.evaluation_mode === 'SINGLE_CHOICE') {
         detectedMode = 'SINGLE_CHOICE';
@@ -387,6 +416,7 @@ export class ProcessingJobService {
           })
           .where(eq(processingJobs.id, jobId));
 
+        const keyStartMs = Date.now();
         const keyRes = await this.worker.extractKey(
           keyBytes,
           keys.answerKeyFileName ?? 'key.pdf',
@@ -403,6 +433,13 @@ export class ProcessingJobService {
             versionType: keys.answerKeyVersionType ?? 'FINAL',
           },
         );
+        await this.usage.recordEvent({
+          provider: 'RENDER',
+          operation: 'EXTRACT_KEY',
+          status: 'SUCCESS',
+          durationMs: Date.now() - keyStartMs,
+          metadata: { jobId, itemsCount: keyRes.items.length },
+        });
         for (const item of keyRes.items) {
           keyMap.set(item.n, { status: item.status, value: item.value });
         }
@@ -441,12 +478,25 @@ export class ProcessingJobService {
         .where(eq(processingJobs.id, jobId));
 
       const sheetBytes = await this.storage.getObject(keys.answerSheetKey);
+      await this.usage.recordEvent({
+        provider: 'R2',
+        operation: 'GET_OBJECT',
+        metadata: { jobId, slot: 'omr' },
+      });
+      const omrStartMs = Date.now();
       const omrRes = await this.worker.extractOmr(
         sheetBytes,
         keys.answerSheetFileName ?? 'sheet.jpg',
         keys.answerSheetMimeType ?? 'image/jpeg',
         { boardHint, evaluationMode: detectedMode },
       );
+      await this.usage.recordEvent({
+        provider: 'RENDER',
+        operation: 'EXTRACT_OMR',
+        status: omrRes.omr_failed ? 'ERROR' : 'SUCCESS',
+        durationMs: Date.now() - omrStartMs,
+        metadata: { jobId, omrFailed: omrRes.omr_failed },
+      });
 
       if (omrRes.omr_failed) {
         // Fallback gracioso: preserva prova e gabarito extraidos
@@ -536,7 +586,14 @@ export class ProcessingJobService {
     let batchesDone: number | undefined;
     let batchesTotal: number | undefined;
 
-    if (!allReusedClassified) {
+    if (allReusedClassified) {
+      await this.usage.recordEvent({
+        provider: 'GEMINI',
+        operation: 'CACHE_HIT',
+        status: 'SUCCESS',
+        metadata: { jobId, examFileSha256: examSha256 },
+      });
+    } else {
       let activeClassifier: TaxonomyClassifier | null = null;
       try {
         activeClassifier = this.classifier ?? getTaxonomyClassifier();
@@ -1056,6 +1113,12 @@ export class ProcessingJobService {
       try {
         await this.storage.deleteObject(sheetKey);
         answerSheetDeleted = true;
+        await this.usage.recordEvent({
+          provider: 'R2',
+          operation: 'DELETE_OBJECT',
+          status: 'SUCCESS',
+          metadata: { jobId, slot: 'omr' },
+        });
       } catch {
         answerSheetDeleted = false;
       }
