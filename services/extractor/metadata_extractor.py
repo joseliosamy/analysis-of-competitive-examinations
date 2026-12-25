@@ -209,6 +209,24 @@ def extract_weight_rules(cover_text: str) -> list[dict[str, Any]]:
                 entry["label"] = label
             rules.append(entry)
 
+    # 3) Fallback multiline para tabelas verticais pós-OCR ("1 a 5\n1,0\n6 a 10\n2,0")
+    if has_weight_table_context and len(rules) < 2:
+        for m in HORIZONTAL_WEIGHT_PAIR_RE.finditer(cover_text or ""):
+            start_n = int(m.group(1))
+            end_n = int(m.group(2))
+            weight_val = float(m.group(3).replace(",", "."))
+            if (
+                start_n <= 0
+                or end_n < start_n
+                or end_n > 300
+                or weight_val <= 0
+                or weight_val > 100
+                or (start_n, end_n) in seen_ranges
+            ):
+                continue
+            seen_ranges.add((start_n, end_n))
+            rules.append({"from": start_n, "to": end_n, "weight": weight_val})
+
     rules.sort(key=lambda r: (r["from"], r["to"]))
     # Remove eventuais sobreposicoes mantendo a primeira faixa valida
     non_overlapping: list[dict[str, Any]] = []

@@ -126,6 +126,49 @@ describe('callGeminiWithRetry — Retry automático e fallback de modelo', () =>
       }),
     ).toEqual(['gemini-2.5-flash', 'gemini-2.0-flash']);
 
-    expect(resolveGeminiFallbackModels('gemini-2.5-flash-lite', {})).toEqual(['gemini-2.5-flash']);
+    expect(resolveGeminiFallbackModels('gemini-3.5-flash-lite', {})).toEqual([
+      'gemini-2.5-flash-lite',
+      'gemini-3-flash-preview',
+    ]);
+    expect(resolveGeminiFallbackModels('gemini-2.5-flash-lite', {})).toEqual([
+      'gemini-3.5-flash-lite',
+    ]);
+  });
+
+  it('pula modelo de fallback que retorna 404 (descontinuado) e conclui no proximo fallback', async () => {
+    const calledUrls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (url) => {
+      const s = String(url);
+      calledUrls.push(s);
+      if (s.includes('gemini-3.5-flash-lite')) {
+        return makeJsonResponse(503, { error: 'high demand' });
+      }
+      if (s.includes('gemini-2.5-flash:')) {
+        return makeJsonResponse(404, { error: 'model no longer available' });
+      }
+      return makeJsonResponse(200, {
+        candidates: [{ content: { parts: [{ text: '{"questions":[]}' }] } }],
+        usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 15 },
+      });
+    });
+
+    const sleepMock = vi.fn(async () => undefined);
+    const res = await callGeminiWithRetry({
+      apiKey: 'fake-key',
+      model: 'gemini-3.5-flash-lite',
+      fallbackModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+      operation: 'GAP_RECOVERY',
+      payload: { contents: [] },
+      maxRetries: 2,
+      baseDelaysMs: [10, 20],
+      fetchFn: fetchMock,
+      sleepFn: sleepMock,
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.modelUsed).toBe('gemini-2.5-flash-lite');
+    expect(res.fallbackModelUsed).toBe('gemini-2.5-flash-lite');
+    expect(calledUrls.some((u) => u.includes('gemini-2.5-flash:'))).toBe(true);
+    expect(calledUrls.some((u) => u.includes('gemini-2.5-flash-lite:'))).toBe(true);
   });
 });
