@@ -11,6 +11,7 @@ import {
   HardDrive,
   Loader2,
   Save,
+  ScanText,
   Server,
   ShieldAlert,
   Sparkles,
@@ -72,6 +73,7 @@ function ProgressBar({
 
 const EXTERNAL_LINKS = [
   { label: 'Google AI Studio', href: 'https://aistudio.google.com/' },
+  { label: 'Google Cloud Vision', href: 'https://console.cloud.google.com/apis/api/vision.googleapis.com/metrics' },
   { label: 'Neon Console', href: 'https://console.neon.tech/' },
   { label: 'Cloudflare R2', href: 'https://dash.cloudflare.com/' },
   { label: 'Render Dashboard', href: 'https://dashboard.render.com/' },
@@ -140,6 +142,8 @@ export function AdminUsagePanel({ initialSummary }: AdminUsagePanelProps) {
           r2MonthlyClassALimit: limitsForm.r2MonthlyClassALimit,
           r2MonthlyClassBLimit: limitsForm.r2MonthlyClassBLimit,
           renderMonthlyHoursLimit: limitsForm.renderMonthlyHoursLimit,
+          visionMonthlyPagesLimit: limitsForm.visionMonthlyPagesLimit,
+          visionCircuitBreakerPct: limitsForm.visionCircuitBreakerPct,
         }),
       });
       const json = (await res.json()) as {
@@ -304,6 +308,30 @@ export function AdminUsagePanel({ initialSummary }: AdminUsagePanelProps) {
               <span>
                 Período: {summary.gemini.tokensInPeriod.toLocaleString('pt-BR')} tokens
               </span>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Google Cloud Vision (OCR) */}
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+              <ScanText className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
+              Google Cloud Vision (OCR)
+            </CardTitle>
+            <Badge variant={trafficLightBadgeVariant(summary.vision.pagesPct)}>
+              Trava {summary.vision.circuitBreakerPct}%
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <ProgressBar
+              label="Páginas OCR no mês (cota grátis)"
+              usedText={`${summary.vision.pagesThisMonth.toLocaleString('pt-BR')} / ${summary.vision.monthlyLimit.toLocaleString('pt-BR')} págs.`}
+              pct={summary.vision.pagesPct}
+            />
+            <div className="flex flex-wrap gap-3 pt-1 text-[11px] text-[var(--text-secondary)]">
+              <span>Período: {summary.vision.pagesInPeriod.toLocaleString('pt-BR')} págs.</span>
+              <span>Bloqueados pela trava: {summary.vision.blockedByLimitCount}</span>
             </div>
           </CardContent>
         </Card>
@@ -629,6 +657,40 @@ export function AdminUsagePanel({ initialSummary }: AdminUsagePanelProps) {
                     setLimitsForm((prev) => ({
                       ...prev,
                       renderMonthlyHoursLimit: Number(e.target.value) || 750,
+                    }))
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="lim-vision-pages" className="text-[11px] text-[var(--text-secondary)]">
+                  Vision OCR págs./mês
+                </label>
+                <Input
+                  id="lim-vision-pages"
+                  type="number"
+                  value={limitsForm.visionMonthlyPagesLimit}
+                  onChange={(e) =>
+                    setLimitsForm((prev) => ({
+                      ...prev,
+                      visionMonthlyPagesLimit: Number(e.target.value) || 1000,
+                    }))
+                  }
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="lim-vision-pct" className="text-[11px] text-[var(--text-secondary)]">
+                  Trava Vision (%)
+                </label>
+                <Input
+                  id="lim-vision-pct"
+                  type="number"
+                  min={10}
+                  max={100}
+                  value={limitsForm.visionCircuitBreakerPct}
+                  onChange={(e) =>
+                    setLimitsForm((prev) => ({
+                      ...prev,
+                      visionCircuitBreakerPct: Number(e.target.value) || 90,
                     }))
                   }
                 />

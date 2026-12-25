@@ -383,6 +383,7 @@ export class ProcessingJobService {
         .where(eq(processingJobs.id, jobId));
 
       const examStartMs = Date.now();
+      const examVisionQuota = await this.usage.checkVisionQuota();
       let examRes: WorkerExamResponse;
       try {
         examRes = await this.worker.extractExam(
@@ -391,6 +392,7 @@ export class ProcessingJobService {
           {
             boardHint,
             asyncMode: true,
+            allowOcr: examVisionQuota.allowed,
             onProgress: async (progress) => {
               await this.db
                 .update(processingJobs)
@@ -425,11 +427,33 @@ export class ProcessingJobService {
             ocrApplied: Boolean(examRes.ocr_applied),
           },
         });
+        if (examRes.ocr_pages_used && examRes.ocr_pages_used > 0) {
+          await this.usage.recordEvent({
+            provider: 'GOOGLE_VISION',
+            operation: 'OCR_PAGES',
+            status: 'SUCCESS',
+            requestsCount: examRes.ocr_pages_used,
+            durationMs: Date.now() - examStartMs,
+            metadata: {
+              jobId,
+              source: 'exam',
+              provider: examRes.ocr_provider ?? 'google_vision',
+            },
+          });
+        }
       } catch (err) {
         const message =
           err instanceof Error
             ? err.message
             : 'Não foi possível extrair questões legíveis deste PDF.';
+        if (!examVisionQuota.allowed && (message.includes('429') || message.includes('trava'))) {
+          await this.usage.recordEvent({
+            provider: 'GOOGLE_VISION',
+            operation: 'OCR_PAGES',
+            status: 'BLOCKED_BY_LIMIT',
+            metadata: { jobId, source: 'exam', reason: examVisionQuota.reason },
+          });
+        }
         warnings.push(message);
         await this.db
           .update(processingJobs)
@@ -496,6 +520,7 @@ export class ProcessingJobService {
           .where(eq(processingJobs.id, jobId));
 
         const keyStartMs = Date.now();
+        const keyVisionQuota = await this.usage.checkVisionQuota();
         const keyVersionType = keys.answerKeyVersionType ?? 'FINAL';
         const keyRes = await this.worker.extractKey(
           keyBytes,
@@ -512,6 +537,7 @@ export class ProcessingJobService {
                   : 'AUTO',
             versionType: keyVersionType,
             asyncMode: true,
+            allowOcr: keyVisionQuota.allowed,
             onProgress: async (progress) => {
               await this.db
                 .update(processingJobs)
@@ -545,6 +571,20 @@ export class ProcessingJobService {
             ocrApplied: Boolean(keyRes.ocr_applied),
           },
         });
+        if (keyRes.ocr_pages_used && keyRes.ocr_pages_used > 0) {
+          await this.usage.recordEvent({
+            provider: 'GOOGLE_VISION',
+            operation: 'OCR_PAGES',
+            status: 'SUCCESS',
+            requestsCount: keyRes.ocr_pages_used,
+            durationMs: Date.now() - keyStartMs,
+            metadata: {
+              jobId,
+              source: 'key',
+              provider: keyRes.ocr_provider ?? 'google_vision',
+            },
+          });
+        }
         for (const item of keyRes.items) {
           keyMap.set(item.n, { status: item.status, value: item.value });
         }

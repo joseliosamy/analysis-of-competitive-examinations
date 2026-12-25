@@ -21,6 +21,8 @@ import {
   type UpdateLimitsConfigInput,
   type UsageDailyPoint,
   type UsageDashboardSummaryDto,
+  VISION_CIRCUIT_BREAKER_MESSAGE,
+  type VisionQuotaCheckResult,
 } from './types';
 
 const CONFIG_ID = 'default';
@@ -90,6 +92,8 @@ export class UsageTelemetryService {
         r2MonthlyClassALimit: row.r2MonthlyClassALimit,
         r2MonthlyClassBLimit: row.r2MonthlyClassBLimit,
         renderMonthlyHoursLimit: row.renderMonthlyHoursLimit,
+        visionMonthlyPagesLimit: row.visionMonthlyPagesLimit,
+        visionCircuitBreakerPct: row.visionCircuitBreakerPct,
         updatedAt: row.updatedAt.toISOString(),
       };
     } catch {
@@ -119,6 +123,10 @@ export class UsageTelemetryService {
       r2MonthlyClassBLimit: patch.r2MonthlyClassBLimit ?? before.r2MonthlyClassBLimit,
       renderMonthlyHoursLimit:
         patch.renderMonthlyHoursLimit ?? before.renderMonthlyHoursLimit,
+      visionMonthlyPagesLimit:
+        patch.visionMonthlyPagesLimit ?? before.visionMonthlyPagesLimit,
+      visionCircuitBreakerPct:
+        patch.visionCircuitBreakerPct ?? before.visionCircuitBreakerPct,
     };
 
     const existingRows = await this.db
@@ -212,6 +220,49 @@ export class UsageTelemetryService {
     };
   }
 
+  /**
+   * Circuit breaker mensal do Google Cloud Vision (cota grátis: 1.000 páginas/mês).
+   */
+  async checkVisionQuota(now: Date = new Date()): Promise<VisionQuotaCheckResult> {
+    const limits = await this.getLimitsConfig();
+    const monthStart = startOfUtcMonth(now);
+
+    const rows = await this.db
+      .select({
+        pages: sql<number>`coalesce(sum(${integrationUsageEvents.requestsCount}) filter (where ${integrationUsageEvents.operation} = 'OCR_PAGES' and ${integrationUsageEvents.status} = 'SUCCESS'), 0)::int`,
+      })
+      .from(integrationUsageEvents)
+      .where(
+        and(
+          eq(integrationUsageEvents.provider, 'GOOGLE_VISION'),
+          gte(integrationUsageEvents.createdAt, monthStart),
+        ),
+      );
+
+    const pagesThisMonth = Number(rows[0]?.pages ?? 0);
+    const pagesPct = calcPct(pagesThisMonth, limits.visionMonthlyPagesLimit);
+
+    if (pagesPct >= limits.visionCircuitBreakerPct) {
+      return {
+        allowed: false,
+        reason: VISION_CIRCUIT_BREAKER_MESSAGE,
+        pagesThisMonth,
+        monthlyLimit: limits.visionMonthlyPagesLimit,
+        pagesPct,
+        circuitBreakerPct: limits.visionCircuitBreakerPct,
+      };
+    }
+
+    return {
+      allowed: true,
+      reason: null,
+      pagesThisMonth,
+      monthlyLimit: limits.visionMonthlyPagesLimit,
+      pagesPct,
+      circuitBreakerPct: limits.visionCircuitBreakerPct,
+    };
+  }
+
   private async queryNeonSizeMb(): Promise<number | null> {
     try {
       const res = await this.db.execute(
@@ -279,6 +330,10 @@ export class UsageTelemetryService {
     let renderDurationCount = 0;
     const renderMonthTimestamps: Date[] = [];
 
+    let visionPagesThisMonth = 0;
+    let visionPagesInPeriod = 0;
+    let visionBlockedCount = 0;
+
     let eventsRecordedInPeriod = 0;
 
     // Pre-popula serie diaria
@@ -342,6 +397,14 @@ export class UsageTelemetryService {
           r2ClassACountMonth += ev.requestsCount || 1;
         } else if (ev.operation === 'GET_OBJECT' || ev.operation === 'HEAD_OBJECT') {
           r2ClassBCountMonth += ev.requestsCount || 1;
+        }
+      } else if (ev.provider === 'GOOGLE_VISION') {
+        const pages = ev.requestsCount || 1;
+        if (ev.status === 'BLOCKED_BY_LIMIT') {
+          if (inPeriod) visionBlockedCount += 1;
+        } else if (ev.operation === 'OCR_PAGES' && ev.status === 'SUCCESS') {
+          if (inMonth) visionPagesThisMonth += pages;
+          if (inPeriod) visionPagesInPeriod += pages;
         }
       } else if (ev.provider === 'RENDER') {
         if (inMonth) {
@@ -413,6 +476,14 @@ export class UsageTelemetryService {
       vercel: {
         jobsProcessedInPeriod: Number(jobsInPeriodRows[0]?.total ?? 0),
         eventsRecordedInPeriod,
+      },
+      vision: {
+        pagesThisMonth: visionPagesThisMonth,
+        pagesInPeriod: visionPagesInPeriod,
+        monthlyLimit: limits.visionMonthlyPagesLimit,
+        pagesPct: calcPct(visionPagesThisMonth, limits.visionMonthlyPagesLimit),
+        circuitBreakerPct: limits.visionCircuitBreakerPct,
+        blockedByLimitCount: visionBlockedCount,
       },
       dailySeries: Array.from(seriesMap.values()),
     };
