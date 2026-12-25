@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { parseServerEnv } from '@/server/env';
 import type { GapWindowJson } from '@/server/db/schema/processing';
 import { DEFAULT_GEMINI_CLASSIFIER_MODEL } from './classifier/gemini-classifier';
+import { callGeminiWithRetry, type GeminiRetryCallback } from './gemini-client';
 
 export interface RecoveredQuestion {
   n: number;
@@ -19,6 +20,9 @@ export interface GapRecoveryBatchResult {
   inputTokens: number | null;
   outputTokens: number | null;
   model: string;
+  fallbackModelUsed?: string | null;
+  retriesCount?: number;
+  errorStatus?: 'SUCCESS' | 'RATE_LIMITED' | 'ERROR';
   warnings: string[];
   error?: string;
 }
@@ -28,6 +32,7 @@ export interface GapRecoveryProvider {
     missingNumbers: number[];
     windows: GapWindowJson[];
     evaluationMode: 'TRUE_FALSE' | 'SINGLE_CHOICE';
+    onRetry?: GeminiRetryCallback;
   }): Promise<GapRecoveryBatchResult>;
 }
 
@@ -134,6 +139,7 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
     missingNumbers: number[];
     windows: GapWindowJson[];
     evaluationMode: 'TRUE_FALSE' | 'SINGLE_CHOICE';
+    onRetry?: GeminiRetryCallback;
   }): Promise<GapRecoveryBatchResult> {
     const allowedSet = new Set(input.missingNumbers);
     const prompt = [
@@ -157,56 +163,39 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
       ),
     ].join('\n');
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': this.apiKey,
-      },
-      body: JSON.stringify({
+    const res = await callGeminiWithRetry({
+      apiKey: this.apiKey,
+      model: this.model,
+      operation: 'GAP_RECOVERY',
+      payload: {
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.0,
           responseMimeType: 'application/json',
           responseSchema: GAP_RECOVERY_RESPONSE_SCHEMA,
         },
-      }),
+      },
+      onRetry: input.onRetry,
     });
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      const msg = `Gemini Gap Recovery HTTP ${response.status}: ${errText.slice(0, 200)}`;
+    if (!res.ok || !res.body) {
+      const msg = res.error ?? 'Gemini Gap Recovery falhou.';
       return {
         questions: [],
         inputTokens: null,
         outputTokens: null,
-        model: this.model,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: res.errorStatus,
         warnings: [msg],
         error: msg,
       };
     }
 
-    const body = (await response.json()) as {
-      candidates?: Array<{
-        finishReason?: string;
-        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-      }>;
-      promptFeedback?: { blockReason?: string };
-      usageMetadata?: {
-        promptTokenCount?: number;
-        candidatesTokenCount?: number;
-      };
-    };
-
-    const inputTokens =
-      typeof body.usageMetadata?.promptTokenCount === 'number'
-        ? body.usageMetadata.promptTokenCount
-        : null;
-    const outputTokens =
-      typeof body.usageMetadata?.candidatesTokenCount === 'number'
-        ? body.usageMetadata.candidatesTokenCount
-        : null;
+    const body = res.body;
+    const inputTokens = res.inputTokens;
+    const outputTokens = res.outputTokens;
 
     const finishReason = body.candidates?.[0]?.finishReason;
     const blockReason = body.promptFeedback?.blockReason;
@@ -216,7 +205,10 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
         questions: [],
         inputTokens,
         outputTokens,
-        model: this.model,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: 'ERROR',
         warnings: [msg],
         error: msg,
       };
@@ -235,7 +227,10 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
         questions: [],
         inputTokens,
         outputTokens,
-        model: this.model,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: 'ERROR',
         warnings: [msg],
         error: msg,
       };
@@ -250,7 +245,10 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
         questions: [],
         inputTokens,
         outputTokens,
-        model: this.model,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: 'ERROR',
         warnings: [msg],
         error: msg,
       };
@@ -263,7 +261,10 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
         questions: [],
         inputTokens,
         outputTokens,
-        model: this.model,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: 'ERROR',
         warnings: [msg],
         error: msg,
       };
@@ -290,7 +291,10 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
       questions,
       inputTokens,
       outputTokens,
-      model: this.model,
+      model: res.modelUsed,
+      fallbackModelUsed: res.fallbackModelUsed,
+      retriesCount: res.retriesCount,
+      errorStatus: 'SUCCESS',
       warnings: [],
     };
   }

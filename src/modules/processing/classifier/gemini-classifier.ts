@@ -1,5 +1,6 @@
 import 'server-only';
 import { serializeCatalogForPrompt } from '@/server/db/seeds/canonical-taxonomy';
+import { callGeminiWithRetry } from '../gemini-client';
 import {
   type BatchClassificationInput,
   type BatchClassificationResult,
@@ -37,20 +38,6 @@ const GEMINI_RESPONSE_SCHEMA = {
   required: ['items'],
 };
 
-function parseRetryAfterHeader(raw: string | null): number | null {
-  if (!raw) return null;
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return Math.round(seconds * 1000);
-  }
-  const dateMs = Date.parse(raw);
-  if (Number.isFinite(dateMs)) {
-    const delta = dateMs - Date.now();
-    return delta > 0 ? delta : null;
-  }
-  return null;
-}
-
 export class GeminiTaxonomyClassifier implements TaxonomyClassifier {
   readonly providerName = 'gemini';
   readonly modelName: string;
@@ -86,48 +73,32 @@ export class GeminiTaxonomyClassifier implements TaxonomyClassifier {
       JSON.stringify(questionsPayload),
     ].join('\n');
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.modelName)}:generateContent`;
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': this.apiKey,
-      },
-      body: JSON.stringify({
+    const res = await callGeminiWithRetry({
+      apiKey: this.apiKey,
+      model: this.modelName,
+      operation: 'CLASSIFY_BATCH',
+      payload: {
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.1,
           responseMimeType: 'application/json',
           responseSchema: GEMINI_RESPONSE_SCHEMA,
         },
-      }),
+      },
     });
 
-    if (response.status === 429 || response.status === 503 || response.status === 500) {
-      const retryAfterMs = parseRetryAfterHeader(response.headers.get('retry-after'));
-      throw new ClassifierRateLimitError(
-        `Gemini API retornou ${response.status} (limite ou falha transitoria).`,
-        response.status,
-        retryAfterMs,
-      );
+    if (!res.ok || !res.body) {
+      if (res.status === 429 || res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504) {
+        throw new ClassifierRateLimitError(
+          res.error ?? `Gemini API retornou ${res.status} (limite ou falha transitoria).`,
+          res.status,
+          res.retryAfterMs,
+        );
+      }
+      throw new Error(res.error ?? `Gemini API erro ${res.status}.`);
     }
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`Gemini API erro ${response.status}: ${errText.slice(0, 300)}`);
-    }
-
-    const body = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-      usageMetadata?: {
-        promptTokenCount?: number;
-        candidatesTokenCount?: number;
-      };
-    };
-
+    const body = res.body;
     const rawText = body.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
     if (!rawText.trim()) {
       throw new Error('Gemini API retornou resposta vazia.');
@@ -144,15 +115,9 @@ export class GeminiTaxonomyClassifier implements TaxonomyClassifier {
     return {
       items: validated.items,
       provider: this.providerName,
-      model: this.modelName,
-      inputTokens:
-        typeof body.usageMetadata?.promptTokenCount === 'number'
-          ? body.usageMetadata.promptTokenCount
-          : null,
-      outputTokens:
-        typeof body.usageMetadata?.candidatesTokenCount === 'number'
-          ? body.usageMetadata.candidatesTokenCount
-          : null,
+      model: res.modelUsed,
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
     };
   }
 }

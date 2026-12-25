@@ -2,6 +2,7 @@ import 'server-only';
 import { z } from 'zod';
 import { parseServerEnv } from '@/server/env';
 import { DEFAULT_GEMINI_CLASSIFIER_MODEL } from './classifier/gemini-classifier';
+import { callGeminiWithRetry, type GeminiRetryCallback } from './gemini-client';
 
 export interface RecoveredKeyItem {
   n: number;
@@ -14,6 +15,9 @@ export interface KeyRecoveryResult {
   inputTokens: number | null;
   outputTokens: number | null;
   model: string;
+  fallbackModelUsed?: string | null;
+  retriesCount?: number;
+  errorStatus?: 'SUCCESS' | 'RATE_LIMITED' | 'ERROR';
   warnings: string[];
   error?: string;
 }
@@ -26,6 +30,7 @@ export interface KeyRecoveryProvider {
     versionType: 'FINAL' | 'PROVISIONAL';
     bookletHint?: string | null;
     availableBooklets?: string[];
+    onRetry?: GeminiRetryCallback;
   }): Promise<KeyRecoveryResult>;
 }
 
@@ -107,6 +112,7 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
     versionType: 'FINAL' | 'PROVISIONAL';
     bookletHint?: string | null;
     availableBooklets?: string[];
+    onRetry?: GeminiRetryCallback;
   }): Promise<KeyRecoveryResult> {
     const allowedSet = new Set(input.missingNumbers);
     const validAnswersDesc =
@@ -140,59 +146,55 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
       .filter(Boolean)
       .join('\n');
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': this.apiKey,
-      },
-      body: JSON.stringify({
+    const res = await callGeminiWithRetry({
+      apiKey: this.apiKey,
+      model: this.model,
+      operation: 'KEY_RECOVERY',
+      payload: {
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.0,
           responseMimeType: 'application/json',
           responseSchema: KEY_RECOVERY_RESPONSE_SCHEMA,
         },
-      }),
+      },
+      onRetry: input.onRetry,
     });
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      const msg = `Gemini Key Recovery HTTP ${response.status}: ${errText.slice(0, 200)}`;
+    if (!res.ok || !res.body) {
+      const msg = res.error ?? 'Gemini Key Recovery falhou.';
       return {
         items: [],
         inputTokens: null,
         outputTokens: null,
-        model: this.model,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: res.errorStatus,
         warnings: [msg],
         error: msg,
       };
     }
 
-    const body = (await response.json()) as {
-      candidates?: Array<{
-        finishReason?: string;
-        content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-      }>;
-      promptFeedback?: { blockReason?: string };
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-    };
-
-    const inputTokens =
-      typeof body.usageMetadata?.promptTokenCount === 'number'
-        ? body.usageMetadata.promptTokenCount
-        : null;
-    const outputTokens =
-      typeof body.usageMetadata?.candidatesTokenCount === 'number'
-        ? body.usageMetadata.candidatesTokenCount
-        : null;
+    const body = res.body;
+    const inputTokens = res.inputTokens;
+    const outputTokens = res.outputTokens;
 
     const finishReason = body.candidates?.[0]?.finishReason;
     const blockReason = body.promptFeedback?.blockReason;
     if (finishReason === 'RECITATION' || blockReason === 'RECITATION') {
       const msg = 'Resgate do gabarito bloqueado pelo filtro RECITATION da API Gemini.';
-      return { items: [], inputTokens, outputTokens, model: this.model, warnings: [msg], error: msg };
+      return {
+        items: [],
+        inputTokens,
+        outputTokens,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: 'ERROR',
+        warnings: [msg],
+        error: msg,
+      };
     }
 
     const parts = body.candidates?.[0]?.content?.parts ?? [];
@@ -204,7 +206,17 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
 
     if (!rawText) {
       const msg = `Gemini Key Recovery retornou resposta vazia (finishReason=${finishReason ?? 'UNKNOWN'}).`;
-      return { items: [], inputTokens, outputTokens, model: this.model, warnings: [msg], error: msg };
+      return {
+        items: [],
+        inputTokens,
+        outputTokens,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: 'ERROR',
+        warnings: [msg],
+        error: msg,
+      };
     }
 
     let parsedJson: unknown;
@@ -212,13 +224,33 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
       parsedJson = JSON.parse(stripJsonFence(rawText));
     } catch {
       const msg = 'Gemini Key Recovery retornou JSON inválido.';
-      return { items: [], inputTokens, outputTokens, model: this.model, warnings: [msg], error: msg };
+      return {
+        items: [],
+        inputTokens,
+        outputTokens,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: 'ERROR',
+        warnings: [msg],
+        error: msg,
+      };
     }
 
     const validated = keyRecoveryResponseSchema.safeParse(parsedJson);
     if (!validated.success) {
       const msg = 'Gemini Key Recovery fora do schema esperado.';
-      return { items: [], inputTokens, outputTokens, model: this.model, warnings: [msg], error: msg };
+      return {
+        items: [],
+        inputTokens,
+        outputTokens,
+        model: res.modelUsed,
+        fallbackModelUsed: res.fallbackModelUsed,
+        retriesCount: res.retriesCount,
+        errorStatus: 'ERROR',
+        warnings: [msg],
+        error: msg,
+      };
     }
 
     const seen = new Set<number>();
@@ -236,7 +268,10 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
       items,
       inputTokens,
       outputTokens,
-      model: this.model,
+      model: res.modelUsed,
+      fallbackModelUsed: res.fallbackModelUsed,
+      retriesCount: res.retriesCount,
+      errorStatus: 'SUCCESS',
       warnings: [],
     };
   }

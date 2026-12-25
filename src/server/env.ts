@@ -44,6 +44,7 @@ const serverEnvSchema = z.object({
     .optional(),
   GEMINI_API_KEY: z.string().trim().min(1).optional(),
   GEMINI_CLASSIFIER_MODEL: z.string().trim().min(1).optional(),
+  GEMINI_FALLBACK_MODELS: z.string().trim().min(1).optional(),
   CLASSIFIER_BATCH_SIZE: z.coerce.number().int().min(1).max(50).optional(),
 });
 
@@ -96,6 +97,7 @@ export function parseServerEnv(
     CLASSIFIER_PROVIDER: source.CLASSIFIER_PROVIDER || undefined,
     GEMINI_API_KEY: source.GEMINI_API_KEY || undefined,
     GEMINI_CLASSIFIER_MODEL: source.GEMINI_CLASSIFIER_MODEL || undefined,
+    GEMINI_FALLBACK_MODELS: source.GEMINI_FALLBACK_MODELS || undefined,
     CLASSIFIER_BATCH_SIZE: source.CLASSIFIER_BATCH_SIZE || undefined,
   });
 

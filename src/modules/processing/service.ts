@@ -701,6 +701,7 @@ export class ProcessingJobService {
 
       let { expectedTotal, missingNumbers } = computeMissing();
       let recoveredByAiCount = 0;
+      let fallbackModelUsed: string | null = null;
       const gapRecoveryWarnings: string[] = [];
       const gapRecoveryWindowDetails: Array<{
         missing_numbers: number[];
@@ -708,6 +709,33 @@ export class ProcessingJobService {
         recovered_numbers: number[];
         error?: string;
       }> = [];
+
+      const makeRetryHandler =
+        (
+          step: StepKey,
+          dbStatus: 'EXTRACTING_PDF' | 'EXTRACTING_KEY' | 'READING_OMR',
+        ) =>
+        async (_attempt: number, _max: number, reason: string) => {
+          const prefix = reason.startsWith('Alternando para modelo')
+            ? 'Alternando para modelo'
+            : reason.startsWith('Instabilidade de conexão')
+              ? 'Instabilidade de conexão'
+              : 'IA temporariamente ocupada';
+          setStepSubstep(step, reason, { replacePrefix: prefix });
+          await this.db
+            .update(processingJobs)
+            .set({
+              status: dbStatus,
+              progressJson: {
+                stage: dbStatus,
+                completedSteps,
+                steps: stepsState,
+                message: reason,
+              },
+              updatedAt: new Date(),
+            })
+            .where(eq(processingJobs.id, jobId));
+        };
 
       // 1b. RESGATE CIRURGICO POR IA (antes de concluir a Etapa 1 — mantem cascata 100% em ordem!)
       const hasValidMcOptions = (alts: Array<[string, string | null]> | null | undefined) =>
@@ -774,20 +802,29 @@ export class ProcessingJobService {
               missingNumbers: batch.missingNumbers,
               windows: batch.windows,
               evaluationMode: detectedMode,
+              onRetry: makeRetryHandler('EXTRACT_EXAM', 'EXTRACTING_PDF'),
             });
+            if (recovered.fallbackModelUsed) {
+              fallbackModelUsed = recovered.fallbackModelUsed;
+            }
+            const gapEventStatus =
+              recovered.warnings.length > 0 && recovered.questions.length === 0
+                ? recovered.errorStatus === 'RATE_LIMITED'
+                  ? 'RATE_LIMITED'
+                  : 'ERROR'
+                : 'SUCCESS';
             await this.usage.recordEvent({
               provider: 'GEMINI',
               operation: 'GAP_RECOVERY',
-              status:
-                recovered.warnings.length > 0 && recovered.questions.length === 0
-                  ? 'ERROR'
-                  : 'SUCCESS',
+              status: gapEventStatus,
               inputTokens: recovered.inputTokens,
               outputTokens: recovered.outputTokens,
               durationMs: Date.now() - startMs,
               metadata: {
                 jobId,
-                model: recovered.model,
+                model_used: recovered.model,
+                retries_count: recovered.retriesCount ?? 0,
+                fallback_model_used: recovered.fallbackModelUsed ?? null,
                 requested: batch.missingNumbers,
                 recoveredCount: recovered.questions.length,
               },
@@ -951,6 +988,7 @@ export class ProcessingJobService {
             windows_sent: gapRecoveryWindowDetails.length,
             window_details: gapRecoveryWindowDetails,
           },
+          ...(fallbackModelUsed ? { fallback_model_used: fallbackModelUsed } : {}),
         };
         warnings.push(message);
         await this.db
@@ -1142,18 +1180,29 @@ export class ProcessingJobService {
                 versionType: keyVersionType,
                 bookletHint: selectedBooklet ?? extractedMetadata.caderno ?? null,
                 availableBooklets: detectedBooklets ? Object.keys(detectedBooklets) : undefined,
+                onRetry: makeRetryHandler('EXTRACT_KEY', 'EXTRACTING_KEY'),
               });
+              if (recoveredKeyRes.fallbackModelUsed) {
+                fallbackModelUsed = recoveredKeyRes.fallbackModelUsed;
+              }
+              const keyEventStatus =
+                recoveredKeyRes.error && recoveredKeyRes.items.length === 0
+                  ? recoveredKeyRes.errorStatus === 'RATE_LIMITED'
+                    ? 'RATE_LIMITED'
+                    : 'ERROR'
+                  : 'SUCCESS';
               await this.usage.recordEvent({
                 provider: 'GEMINI',
                 operation: 'KEY_RECOVERY',
-                status:
-                  recoveredKeyRes.error && recoveredKeyRes.items.length === 0 ? 'ERROR' : 'SUCCESS',
+                status: keyEventStatus,
                 inputTokens: recoveredKeyRes.inputTokens,
                 outputTokens: recoveredKeyRes.outputTokens,
                 durationMs: Date.now() - kStart,
                 metadata: {
                   jobId,
-                  model: recoveredKeyRes.model,
+                  model_used: recoveredKeyRes.model,
+                  retries_count: recoveredKeyRes.retriesCount ?? 0,
+                  fallback_model_used: recoveredKeyRes.fallbackModelUsed ?? null,
                   requestedCount: missingKeys.length,
                   recoveredCount: recoveredKeyRes.items.length,
                 },
@@ -1316,18 +1365,46 @@ export class ProcessingJobService {
               ocrText: omrRes.ocr_text ?? null,
               imageBytes: sheetBytes,
               mimeType: keys.answerSheetMimeType ?? 'image/jpeg',
+              onRetry: async (_attempt, _max, reason) => {
+                const prefix = reason.startsWith('Alternando para modelo')
+                  ? 'Alternando para modelo'
+                  : reason.startsWith('Instabilidade de conexão')
+                    ? 'Instabilidade de conexão'
+                    : 'IA temporariamente ocupada';
+                setStepSubstep('EXTRACT_ANSWERS', reason, { replacePrefix: prefix });
+                await this.db
+                  .update(processingJobs)
+                  .set({
+                    status: 'READING_OMR',
+                    progressJson: {
+                      stage: 'READING_OMR',
+                      completedSteps,
+                      steps: stepsState,
+                      message: reason,
+                    },
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(processingJobs.id, jobId));
+              },
             });
+            const ansEventStatus =
+              recoveredAnsRes.error && recoveredAnsRes.items.length === 0
+                ? recoveredAnsRes.errorStatus === 'RATE_LIMITED'
+                  ? 'RATE_LIMITED'
+                  : 'ERROR'
+                : 'SUCCESS';
             await this.usage.recordEvent({
               provider: 'GEMINI',
               operation: 'ANSWERS_RECOVERY',
-              status:
-                recoveredAnsRes.error && recoveredAnsRes.items.length === 0 ? 'ERROR' : 'SUCCESS',
+              status: ansEventStatus,
               inputTokens: recoveredAnsRes.inputTokens,
               outputTokens: recoveredAnsRes.outputTokens,
               durationMs: Date.now() - aStart,
               metadata: {
                 jobId,
-                model: recoveredAnsRes.model,
+                model_used: recoveredAnsRes.model,
+                retries_count: recoveredAnsRes.retriesCount ?? 0,
+                fallback_model_used: recoveredAnsRes.fallbackModelUsed ?? null,
                 requestedCount: missingAnswers.length,
                 recoveredCount: recoveredAnsRes.items.length,
               },
