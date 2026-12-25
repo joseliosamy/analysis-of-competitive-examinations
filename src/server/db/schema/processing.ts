@@ -52,6 +52,9 @@ export interface ProcessingProgressJson {
   completedSteps: string[];
   batchesTotal?: number;
   batchesDone?: number;
+  ocrApplied?: boolean;
+  ocrPage?: number;
+  ocrTotalPages?: number;
   message?: string | null;
   classifierProvider?: string | null;
   classifierModel?: string | null;

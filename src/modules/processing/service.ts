@@ -34,10 +34,6 @@ import {
 import { runBatchedClassification } from './classifier/batch-runner';
 import { recomputeDraftValidation } from './draft-utils';
 import {
-  createGeminiPdfFallbackExtractor,
-  type PdfVisionFallbackExtractor,
-} from './gemini-pdf-extractor';
-import {
   buildCanonicalV2ExportPayload,
   findReusableExamBySha256,
   persistExamSourceToQb,
@@ -170,7 +166,6 @@ export class ProcessingJobService {
   private readonly storage: StorageProvider;
   private readonly worker: ExtractorWorkerClient;
   private readonly classifier?: TaxonomyClassifier;
-  private readonly pdfVisionFallback: PdfVisionFallbackExtractor | null;
   private readonly usage: UsageTelemetryService;
 
   constructor(
@@ -179,16 +174,11 @@ export class ProcessingJobService {
       storage?: StorageProvider;
       worker?: ExtractorWorkerClient;
       classifier?: TaxonomyClassifier;
-      pdfVisionFallback?: PdfVisionFallbackExtractor | null;
     },
   ) {
     this.storage = deps?.storage ?? getStorageProvider();
     this.worker = deps?.worker ?? createExtractorWorkerClient();
     this.classifier = deps?.classifier;
-    this.pdfVisionFallback =
-      deps && 'pdfVisionFallback' in deps
-        ? (deps.pdfVisionFallback ?? null)
-        : createGeminiPdfFallbackExtractor();
     this.usage = new UsageTelemetryService(db);
   }
 
@@ -394,12 +384,34 @@ export class ProcessingJobService {
 
       const examStartMs = Date.now();
       let examRes: WorkerExamResponse;
-      let workerExamError: unknown = null;
       try {
         examRes = await this.worker.extractExam(
           examBytes,
           keys.examFileName ?? 'exam.pdf',
-          { boardHint },
+          {
+            boardHint,
+            asyncMode: true,
+            onProgress: async (progress) => {
+              await this.db
+                .update(processingJobs)
+                .set({
+                  status: 'EXTRACTING_PDF',
+                  progressJson: {
+                    stage: 'EXTRACTING_PDF',
+                    completedSteps,
+                    ocrApplied: progress.status === 'RUNNING_OCR',
+                    ocrPage: progress.page || undefined,
+                    ocrTotalPages: progress.totalPages || undefined,
+                    message:
+                      progress.status === 'RUNNING_OCR' && progress.totalPages > 0
+                        ? `Aplicando OCR (página ${progress.page} de ${progress.totalPages})...`
+                        : progress.message || 'Extraindo caderno...',
+                  },
+                  updatedAt: new Date(),
+                })
+                .where(eq(processingJobs.id, jobId));
+            },
+          },
         );
         await this.usage.recordEvent({
           provider: 'RENDER',
@@ -410,101 +422,55 @@ export class ProcessingJobService {
             jobId,
             questionsCount: examRes.questions.length,
             board: examRes.board ?? boardHint,
+            ocrApplied: Boolean(examRes.ocr_applied),
           },
         });
       } catch (err) {
-        workerExamError = err;
-        examRes = {
-          ok: false,
-          questions: [],
-          materials: [],
-          missing_numbers: [],
-          duplicated_numbers: [],
-          warnings: [],
-        };
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível extrair questões legíveis deste PDF.';
+        warnings.push(message);
+        await this.db
+          .update(processingJobs)
+          .set({
+            status: 'FAILED',
+            examFileSha256: examSha256,
+            keyFileSha256: keySha256,
+            errorLog: message,
+            warningsJson: warnings,
+            progressJson: {
+              stage: 'FAILED',
+              completedSteps,
+              message,
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(processingJobs.id, jobId));
+        throw new Error(message);
       }
 
       if (examRes.questions.length === 0) {
-        let fallbackError: string | null = null;
-        if (this.pdfVisionFallback) {
-          const quota = await this.usage.checkGeminiQuota();
-          if (!quota.allowed) {
-            await this.usage.recordEvent({
-              provider: 'GEMINI',
-              operation: 'EXTRACT_EXAM_FALLBACK',
-              status: 'BLOCKED_BY_LIMIT',
-              metadata: { jobId, reason: quota.reason },
-            });
-            fallbackError = `Não foi possível extrair texto legível pelo método convencional e o fallback por imagem foi pausado: ${quota.reason ?? 'limite diário atingido.'}`;
-          } else {
-            const fallbackStartMs = Date.now();
-            try {
-              const visionRes = await this.pdfVisionFallback.extractExam(
-                examBytes,
-                keys.examFileName ?? 'exam.pdf',
-              );
-              await this.usage.recordEvent({
-                provider: 'GEMINI',
-                operation: 'EXTRACT_EXAM_FALLBACK',
-                status: 'SUCCESS',
-                inputTokens: visionRes.inputTokens,
-                outputTokens: visionRes.outputTokens,
-                durationMs: Date.now() - fallbackStartMs,
-                metadata: {
-                  jobId,
-                  model: visionRes.model,
-                  questionsCount: visionRes.questions.length,
-                  board: visionRes.board,
-                },
-              });
-              examRes = visionRes;
-              completedSteps.push('EXTRACTING_PDF_VISION_FALLBACK');
-            } catch (visionErr) {
-              await this.usage.recordEvent({
-                provider: 'GEMINI',
-                operation: 'EXTRACT_EXAM_FALLBACK',
-                status: 'ERROR',
-                durationMs: Date.now() - fallbackStartMs,
-                metadata: {
-                  jobId,
-                  error: visionErr instanceof Error ? visionErr.message : String(visionErr),
-                },
-              });
-              fallbackError =
-                visionErr instanceof Error
-                  ? `Não foi possível ler o PDF pelo método convencional nem via imagem (Gemini): ${visionErr.message}`
-                  : 'Não foi possível ler o PDF pelo método convencional nem via imagem (Gemini).';
-            }
-          }
-        }
-
-        if (examRes.questions.length === 0) {
-          const message =
-            fallbackError ??
-            (workerExamError instanceof Error && workerExamError.message.includes('texto legível')
-              ? 'Não foi possível extrair texto legível deste PDF (o arquivo pode estar digitalizado ou com fontes codificadas/protegidas). Envie um PDF com texto selecionável ou use a aba "Importar JSON manualmente".'
-              : workerExamError instanceof Error
-                ? workerExamError.message
-                : 'Não foi possível extrair texto legível deste PDF (o arquivo pode estar digitalizado ou com fontes codificadas/protegidas). Envie um PDF com texto selecionável ou use a aba "Importar JSON manualmente".');
-          warnings.push(...examRes.warnings, message);
-          await this.db
-            .update(processingJobs)
-            .set({
-              status: 'FAILED',
-              examFileSha256: examSha256,
-              keyFileSha256: keySha256,
-              errorLog: message,
-              warningsJson: warnings,
-              progressJson: {
-                stage: 'FAILED',
-                completedSteps,
-                message,
-              },
-              updatedAt: new Date(),
-            })
-            .where(eq(processingJobs.id, jobId));
-          throw new Error(message);
-        }
+        const message =
+          'Não foi possível extrair questões legíveis deste PDF mesmo após OCR local. Verifique a qualidade da digitalização ou use a aba "Importar JSON manualmente".';
+        warnings.push(...examRes.warnings, message);
+        await this.db
+          .update(processingJobs)
+          .set({
+            status: 'FAILED',
+            examFileSha256: examSha256,
+            keyFileSha256: keySha256,
+            errorLog: message,
+            warningsJson: warnings,
+            progressJson: {
+              stage: 'FAILED',
+              completedSteps,
+              message,
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(processingJobs.id, jobId));
+        throw new Error(message);
       }
 
       if (examRes.board) detectedBoard = examRes.board;
@@ -531,106 +497,59 @@ export class ProcessingJobService {
 
         const keyStartMs = Date.now();
         const keyVersionType = keys.answerKeyVersionType ?? 'FINAL';
-        let keyItems: Array<{ n: number; status: string; value: string | null }> = [];
-        let keyWarnings: string[] = [];
-        try {
-          const keyRes = await this.worker.extractKey(
-            keyBytes,
-            keys.answerKeyFileName ?? 'key.pdf',
-            {
-              boardHint:
-                boardHint !== 'AUTO'
-                  ? boardHint
-                  : detectedBoard === 'FGV' ||
-                      detectedBoard === 'FCC' ||
-                      detectedBoard === 'VUNESP' ||
-                      detectedBoard === 'CEBRASPE'
-                    ? detectedBoard
-                    : 'AUTO',
-              versionType: keyVersionType,
+        const keyRes = await this.worker.extractKey(
+          keyBytes,
+          keys.answerKeyFileName ?? 'key.pdf',
+          {
+            boardHint:
+              boardHint !== 'AUTO'
+                ? boardHint
+                : detectedBoard === 'FGV' ||
+                    detectedBoard === 'FCC' ||
+                    detectedBoard === 'VUNESP' ||
+                    detectedBoard === 'CEBRASPE'
+                  ? detectedBoard
+                  : 'AUTO',
+            versionType: keyVersionType,
+            asyncMode: true,
+            onProgress: async (progress) => {
+              await this.db
+                .update(processingJobs)
+                .set({
+                  status: 'EXTRACTING_KEY',
+                  progressJson: {
+                    stage: 'EXTRACTING_KEY',
+                    completedSteps,
+                    ocrApplied: progress.status === 'RUNNING_OCR',
+                    ocrPage: progress.page || undefined,
+                    ocrTotalPages: progress.totalPages || undefined,
+                    message:
+                      progress.status === 'RUNNING_OCR' && progress.totalPages > 0
+                        ? `Aplicando OCR no gabarito (página ${progress.page} de ${progress.totalPages})...`
+                        : progress.message || 'Lendo gabarito...',
+                  },
+                  updatedAt: new Date(),
+                })
+                .where(eq(processingJobs.id, jobId));
             },
-          );
-          await this.usage.recordEvent({
-            provider: 'RENDER',
-            operation: 'EXTRACT_KEY',
-            status: 'SUCCESS',
-            durationMs: Date.now() - keyStartMs,
-            metadata: { jobId, itemsCount: keyRes.items.length },
-          });
-          keyItems = keyRes.items;
-          keyWarnings = keyRes.warnings;
-        } catch (keyErr) {
-          keyWarnings.push(
-            keyErr instanceof Error
-              ? `Falha ao ler gabarito pelo método convencional: ${keyErr.message}`
-              : 'Falha ao ler gabarito pelo método convencional.',
-          );
-        }
-
-        if (keyItems.length === 0 && this.pdfVisionFallback) {
-          const quota = await this.usage.checkGeminiQuota();
-          if (!quota.allowed) {
-            await this.usage.recordEvent({
-              provider: 'GEMINI',
-              operation: 'EXTRACT_KEY_FALLBACK',
-              status: 'BLOCKED_BY_LIMIT',
-              metadata: { jobId, reason: quota.reason },
-            });
-            keyWarnings.push(
-              `Fallback por imagem do gabarito pausado: ${quota.reason ?? 'limite diário atingido.'}`,
-            );
-          } else {
-            const visionKeyStartMs = Date.now();
-            try {
-              const visionKeyRes = await this.pdfVisionFallback.extractKey(
-                keyBytes,
-                keys.answerKeyFileName ?? 'key.pdf',
-                keyVersionType,
-              );
-              await this.usage.recordEvent({
-                provider: 'GEMINI',
-                operation: 'EXTRACT_KEY_FALLBACK',
-                status: 'SUCCESS',
-                inputTokens: visionKeyRes.inputTokens,
-                outputTokens: visionKeyRes.outputTokens,
-                durationMs: Date.now() - visionKeyStartMs,
-                metadata: {
-                  jobId,
-                  model: visionKeyRes.model,
-                  itemsCount: visionKeyRes.items.length,
-                },
-              });
-              keyItems = visionKeyRes.items;
-              keyWarnings = visionKeyRes.warnings;
-              completedSteps.push('EXTRACTING_KEY_VISION_FALLBACK');
-            } catch (visionKeyErr) {
-              await this.usage.recordEvent({
-                provider: 'GEMINI',
-                operation: 'EXTRACT_KEY_FALLBACK',
-                status: 'ERROR',
-                durationMs: Date.now() - visionKeyStartMs,
-                metadata: {
-                  jobId,
-                  error:
-                    visionKeyErr instanceof Error
-                      ? visionKeyErr.message
-                      : String(visionKeyErr),
-                },
-              });
-              keyWarnings.push(
-                visionKeyErr instanceof Error
-                  ? `Não foi possível ler o gabarito via imagem (Gemini): ${visionKeyErr.message}`
-                  : 'Não foi possível ler o gabarito via imagem (Gemini).',
-              );
-            }
-          }
-        }
-
-        for (const item of keyItems) {
+          },
+        );
+        await this.usage.recordEvent({
+          provider: 'RENDER',
+          operation: 'EXTRACT_KEY',
+          status: 'SUCCESS',
+          durationMs: Date.now() - keyStartMs,
+          metadata: {
+            jobId,
+            itemsCount: keyRes.items.length,
+            ocrApplied: Boolean(keyRes.ocr_applied),
+          },
+        });
+        for (const item of keyRes.items) {
           keyMap.set(item.n, { status: item.status, value: item.value });
         }
         completedSteps.push('EXTRACTING_KEY');
-        warnings.push(...keyWarnings);
+        warnings.push(...keyRes.warnings);
       }
 
       extractedQuestions = examRes.questions.map((q) => {

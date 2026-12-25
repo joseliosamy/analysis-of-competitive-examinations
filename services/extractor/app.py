@@ -3,18 +3,30 @@ from __future__ import annotations
 import hmac
 import os
 import tempfile
+import threading
+import time
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi.responses import JSONResponse
 
 from extractors.cebraspe_exam import extract_cebraspe_exam
 from extractors.cebraspe_key import extract_cebraspe_answer_key
 from extractors.omr_cebraspe import extract_cebraspe_omr
 from extractors.registry import select_extractor
 from models import CanonicalExamImportV2, OmrItemOutput
+from ocr_preprocessor import convert_to_searchable_pdf, needs_ocr
 
 MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "GENERIC_MC", "SINGLE_CHOICE"}
+OCR_REVIEW_WARNING = (
+    "Este documento não possuía camada de texto selecionável legível e foi processado via "
+    "OCR local (Tesseract em português). Recomenda-se revisão rápida de textos e números."
+)
+_TASK_TTL_SECONDS = 3600
+_TASKS: dict[str, dict[str, Any]] = {}
+_TASKS_LOCK = threading.Lock()
 
 app = FastAPI(
     title="Concurso Analytics — Extractor Worker",
@@ -45,30 +57,73 @@ def _write_temp_file(content: bytes, suffix: str) -> Path:
     return tmp_path
 
 
-@app.get("/health")
-def health() -> dict[str, Any]:
-    return {"ok": True, "service": "concurso-analytics-extractor", "version": "1.0.0"}
+def _prune_old_tasks() -> None:
+    now = time.time()
+    stale = [
+        tid
+        for tid, data in _TASKS.items()
+        if data.get("status") in {"COMPLETED", "FAILED"}
+        and (now - float(data.get("updated_at", now))) > _TASK_TTL_SECONDS
+    ]
+    for tid in stale:
+        _TASKS.pop(tid, None)
 
 
-@app.post("/extract/exam", dependencies=[Depends(verify_worker_secret)])
-async def extract_exam(
-    file: UploadFile = File(...),
-    expected_questions: int = 120,
-    board_hint: str = "AUTO",
+def _create_task() -> str:
+    task_id = uuid.uuid4().hex
+    with _TASKS_LOCK:
+        _prune_old_tasks()
+        _TASKS[task_id] = {
+            "task_id": task_id,
+            "status": "QUEUED",
+            "page": 0,
+            "total_pages": 0,
+            "ocr_applied": False,
+            "message": "Aguardando processamento...",
+            "result": None,
+            "error": None,
+            "updated_at": time.time(),
+        }
+    return task_id
+
+
+def _update_task(task_id: str, **updates: Any) -> None:
+    with _TASKS_LOCK:
+        task = _TASKS.get(task_id)
+        if task is not None:
+            task.update(updates)
+            task["updated_at"] = time.time()
+
+
+def _run_exam_extraction(
+    raw: bytes,
+    expected_questions: int,
+    board_hint: str,
+    on_ocr_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="Arquivo PDF da prova esta vazio.")
-
     tmp_path = _write_temp_file(raw, suffix=".pdf")
+    ocr_path: Path | None = None
+    ocr_applied = False
+    ocr_stats: dict[str, Any] | None = None
     try:
-        extractor = select_extractor(tmp_path, board_hint=board_hint)
+        effective_path = tmp_path
+        if needs_ocr(tmp_path):
+            ocr_applied = True
+            ocr_path = _write_temp_file(b"", suffix="-ocr.pdf")
+            ocr_stats = convert_to_searchable_pdf(
+                tmp_path,
+                ocr_path,
+                on_progress=on_ocr_progress,
+            )
+            effective_path = ocr_path
+
+        extractor = select_extractor(effective_path, board_hint=board_hint)
         effective_expected = (
             expected_questions
             if extractor.board_id == "CEBRASPE" or expected_questions != 120
             else 0
         )
-        result = extractor.extract_exam(tmp_path, expected_questions=effective_expected)
+        result = extractor.extract_exam(effective_path, expected_questions=effective_expected)
         questions = [
             {
                 "n": q.number,
@@ -85,9 +140,8 @@ async def extract_exam(
             raise HTTPException(
                 status_code=422,
                 detail=(
-                    "Não foi possível extrair texto legível deste PDF (o arquivo pode estar "
-                    "digitalizado ou com fontes codificadas/protegidas). Envie um PDF com texto "
-                    "selecionável ou use a aba 'Importar JSON manualmente'."
+                    "Não foi possível extrair questões legíveis deste PDF mesmo após OCR local. "
+                    "Verifique a qualidade da digitalização ou use a aba 'Importar JSON manualmente'."
                 ),
             )
         materials = [
@@ -100,52 +154,67 @@ async def extract_exam(
             }
             for m in result.materials
         ]
+        warnings: list[str] = []
+        if ocr_applied:
+            warnings.append(OCR_REVIEW_WARNING)
+        if result.board == "GENERIC_MC":
+            warnings.append("Banca não identificada automaticamente; revise as questões extraídas.")
+
+        review_required = list(result.review_required)
+        if ocr_applied and not review_required:
+            review_required = [q["n"] for q in questions]
+
         return {
             "ok": True,
             "board": result.board,
             "evaluation_mode": result.evaluation_mode,
+            "ocr_applied": ocr_applied,
+            "ocr_stats": ocr_stats,
             "questions": questions,
             "materials": materials,
             "missing_numbers": result.missing_numbers,
             "duplicated_numbers": result.duplicated_numbers,
-            "review_required": result.review_required,
+            "review_required": review_required,
             "diagnostics": result.diagnostics,
-            "warnings": (
-                ["Banca não identificada automaticamente; revise as questões extraídas."]
-                if result.board == "GENERIC_MC"
-                else []
-            ),
+            "warnings": warnings,
         }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Falha ao extrair caderno de prova: {exc}") from exc
     finally:
         tmp_path.unlink(missing_ok=True)
+        if ocr_path is not None:
+            ocr_path.unlink(missing_ok=True)
 
 
-@app.post("/extract/key", dependencies=[Depends(verify_worker_secret)])
-async def extract_key(
-    file: UploadFile = File(...),
-    expected_questions: int = 120,
-    version_type: str = "FINAL",
-    board_hint: str = "AUTO",
+def _run_key_extraction(
+    raw: bytes,
+    expected_questions: int,
+    normalized_version: str,
+    board_hint: str,
+    on_ocr_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="Arquivo PDF do gabarito esta vazio.")
-
-    normalized_version = "PROVISIONAL" if version_type.upper() == "PROVISIONAL" else "FINAL"
     tmp_path = _write_temp_file(raw, suffix=".pdf")
+    ocr_path: Path | None = None
+    ocr_applied = False
+    ocr_stats: dict[str, Any] | None = None
     try:
-        extractor = select_extractor(tmp_path, board_hint=board_hint)
+        effective_path = tmp_path
+        if needs_ocr(tmp_path):
+            ocr_applied = True
+            ocr_path = _write_temp_file(b"", suffix="-ocr.pdf")
+            ocr_stats = convert_to_searchable_pdf(
+                tmp_path,
+                ocr_path,
+                on_progress=on_ocr_progress,
+            )
+            effective_path = ocr_path
+
+        extractor = select_extractor(effective_path, board_hint=board_hint)
         effective_expected = (
             expected_questions
             if extractor.board_id == "CEBRASPE" or expected_questions != 120
             else 0
         )
         result = extractor.extract_key(
-            tmp_path,
+            effective_path,
             expected_questions=effective_expected,
             version_type=normalized_version,
         )
@@ -170,17 +239,170 @@ async def extract_key(
             "board": result.board,
             "evaluation_mode": result.evaluation_mode,
             "version_type": normalized_version,
+            "ocr_applied": ocr_applied,
+            "ocr_stats": ocr_stats,
             "items": items,
             "void_numbers": result.void_numbers,
             "missing_numbers": result.missing_numbers,
             "duplicated_numbers": result.duplicated_numbers,
             "diagnostics": result.diagnostics,
-            "warnings": [],
+            "warnings": [OCR_REVIEW_WARNING] if ocr_applied else [],
         }
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Falha ao extrair gabarito oficial: {exc}") from exc
     finally:
         tmp_path.unlink(missing_ok=True)
+        if ocr_path is not None:
+            ocr_path.unlink(missing_ok=True)
+
+
+@app.get("/tasks/{task_id}", dependencies=[Depends(verify_worker_secret)])
+def get_task_status(task_id: str) -> dict[str, Any]:
+    with _TASKS_LOCK:
+        task = _TASKS.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+        return {
+            "ok": True,
+            "task_id": task["task_id"],
+            "status": task["status"],
+            "page": task["page"],
+            "total_pages": task["total_pages"],
+            "ocr_applied": task["ocr_applied"],
+            "message": task["message"],
+            "result": task["result"],
+            "error": task["error"],
+        }
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {"ok": True, "service": "concurso-analytics-extractor", "version": "1.1.0"}
+
+
+@app.post("/extract/exam", dependencies=[Depends(verify_worker_secret)])
+async def extract_exam(
+    file: UploadFile = File(...),
+    expected_questions: int = 120,
+    board_hint: str = "AUTO",
+    async_mode: bool = Query(default=False, alias="async"),
+) -> Any:
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Arquivo PDF da prova esta vazio.")
+
+    if async_mode:
+        task_id = _create_task()
+
+        def _bg() -> None:
+            try:
+                _update_task(task_id, status="EXTRACTING", message="Analisando PDF do caderno...")
+
+                def _on_progress(page: int, total: int) -> None:
+                    _update_task(
+                        task_id,
+                        status="RUNNING_OCR",
+                        ocr_applied=True,
+                        page=page,
+                        total_pages=total,
+                        message=f"Aplicando OCR (página {page} de {total})...",
+                    )
+
+                res = _run_exam_extraction(raw, expected_questions, board_hint, _on_progress)
+                _update_task(
+                    task_id,
+                    status="COMPLETED",
+                    ocr_applied=bool(res.get("ocr_applied")),
+                    message="Extração concluída.",
+                    result=res,
+                )
+            except HTTPException as exc:
+                _update_task(
+                    task_id,
+                    status="FAILED",
+                    error=str(exc.detail),
+                    message=str(exc.detail),
+                )
+            except Exception as exc:
+                msg = f"Falha ao extrair caderno de prova: {exc}"
+                _update_task(task_id, status="FAILED", error=msg, message=msg)
+
+        threading.Thread(target=_bg, daemon=True).start()
+        return JSONResponse(
+            status_code=202,
+            content={"ok": True, "task_id": task_id, "status": "QUEUED"},
+        )
+
+    try:
+        return _run_exam_extraction(raw, expected_questions, board_hint)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Falha ao extrair caderno de prova: {exc}") from exc
+
+
+@app.post("/extract/key", dependencies=[Depends(verify_worker_secret)])
+async def extract_key(
+    file: UploadFile = File(...),
+    expected_questions: int = 120,
+    version_type: str = "FINAL",
+    board_hint: str = "AUTO",
+    async_mode: bool = Query(default=False, alias="async"),
+) -> Any:
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Arquivo PDF do gabarito esta vazio.")
+
+    normalized_version = "PROVISIONAL" if version_type.upper() == "PROVISIONAL" else "FINAL"
+
+    if async_mode:
+        task_id = _create_task()
+
+        def _bg() -> None:
+            try:
+                _update_task(task_id, status="EXTRACTING", message="Analisando PDF do gabarito...")
+
+                def _on_progress(page: int, total: int) -> None:
+                    _update_task(
+                        task_id,
+                        status="RUNNING_OCR",
+                        ocr_applied=True,
+                        page=page,
+                        total_pages=total,
+                        message=f"Aplicando OCR no gabarito (página {page} de {total})...",
+                    )
+
+                res = _run_key_extraction(
+                    raw, expected_questions, normalized_version, board_hint, _on_progress
+                )
+                _update_task(
+                    task_id,
+                    status="COMPLETED",
+                    ocr_applied=bool(res.get("ocr_applied")),
+                    message="Leitura do gabarito concluída.",
+                    result=res,
+                )
+            except HTTPException as exc:
+                _update_task(
+                    task_id,
+                    status="FAILED",
+                    error=str(exc.detail),
+                    message=str(exc.detail),
+                )
+            except Exception as exc:
+                msg = f"Falha ao extrair gabarito oficial: {exc}"
+                _update_task(task_id, status="FAILED", error=msg, message=msg)
+
+        threading.Thread(target=_bg, daemon=True).start()
+        return JSONResponse(
+            status_code=202,
+            content={"ok": True, "task_id": task_id, "status": "QUEUED"},
+        )
+
+    try:
+        return _run_key_extraction(raw, expected_questions, normalized_version, board_hint)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Falha ao extrair gabarito oficial: {exc}") from exc
 
 
 @app.post("/extract/omr", dependencies=[Depends(verify_worker_secret)])

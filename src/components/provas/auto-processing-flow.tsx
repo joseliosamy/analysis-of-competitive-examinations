@@ -586,8 +586,24 @@ export function AutoProcessingFlow() {
 
             <div className="space-y-2.5">
               {[
-                { key: 'EXTRACTING_PDF', label: 'Extraindo caderno' },
-                { key: 'EXTRACTING_KEY', label: 'Lendo gabarito' },
+                {
+                  key: 'EXTRACTING_PDF',
+                  label:
+                    job.status === 'EXTRACTING_PDF' &&
+                    job.progressJson?.ocrTotalPages &&
+                    job.progressJson.ocrTotalPages > 0
+                      ? `Aplicando OCR (página ${job.progressJson.ocrPage ?? 1} de ${job.progressJson.ocrTotalPages})...`
+                      : 'Extraindo caderno',
+                },
+                {
+                  key: 'EXTRACTING_KEY',
+                  label:
+                    job.status === 'EXTRACTING_KEY' &&
+                    job.progressJson?.ocrTotalPages &&
+                    job.progressJson.ocrTotalPages > 0
+                      ? `Aplicando OCR no gabarito (página ${job.progressJson.ocrPage ?? 1} de ${job.progressJson.ocrTotalPages})...`
+                      : 'Lendo gabarito',
+                },
                 { key: 'READING_OMR', label: 'Lendo respostas' },
                 {
                   key: 'CLASSIFYING',
