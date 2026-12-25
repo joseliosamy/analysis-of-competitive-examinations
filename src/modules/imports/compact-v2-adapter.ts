@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   type ExamImportPayload,
+  examImportPayloadSchema,
   type ImportQuestionInput,
   type ImportValidationIssue,
 } from './contract';
@@ -155,10 +156,17 @@ function normalizeAnswerToken(val: unknown, isTrueFalse: boolean): string | null
   return String(val);
 }
 
+function clampStr(raw: string | null | undefined, maxLen: number): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen).trim() : trimmed;
+}
+
 function formatPages(raw: unknown): string | null {
   if (raw === null || raw === undefined) return null;
-  if (Array.isArray(raw)) return raw.map(String).join(', ');
-  return String(raw);
+  const s = Array.isArray(raw) ? raw.map(String).join(', ') : String(raw);
+  return clampStr(s, 60);
 }
 
 export interface CompactV2AdapterResult {
@@ -305,7 +313,10 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
 
     const mappedOptions =
       mappedType === 'MULTIPLE_CHOICE' && q.a
-        ? q.a.map(([key, text]) => ({ key: key.trim().toUpperCase(), text: text ?? null }))
+        ? q.a.slice(0, 10).map(([key, text]) => ({
+            key: key.trim().toUpperCase().slice(0, 16),
+            text: clampStr(text ?? null, 4000),
+          }))
         : undefined;
 
     if (
@@ -379,30 +390,39 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
     );
     const effectiveWeight = q.w ?? ruleWeightMatch?.weight ?? 1;
 
+    const rawCompContent = materialTexts.length > 0 ? materialTexts.join('\n\n---\n\n') : null;
+    const safeOfficialAnswer = {
+      ...officialAnswer,
+      notes: clampStr(officialAnswer.notes, 500),
+    };
+
     return {
       question_number: q.n,
-      source_id: q.booklet ? `${q.booklet}-Q${q.n}` : null,
+      source_id: q.booklet ? clampStr(`${q.booklet}-Q${q.n}`, 80) : null,
       page_reference: formatPages(q.p),
       question_type: mappedType,
-      statement: q.s,
-      complementary_content: materialTexts.length > 0 ? materialTexts.join('\n\n---\n\n') : null,
+      statement: clampStr(q.s, 15_000) ?? q.s.slice(0, 15_000),
+      complementary_content: clampStr(rawCompContent, 10_000),
       options: mappedOptions,
       has_images: q.m.some((id) => materialMap.get(id)?.type.toUpperCase() === 'IMAGE_DESCRIPTION'),
       image_notes: null,
       weight: effectiveWeight,
       void_custom_points: null,
-      official_answer: officialAnswer,
+      official_answer: safeOfficialAnswer,
       user_attempt: userAttempt,
       classification: primaryTax
         ? {
-            subject: primaryTax.subject,
-            topic_path: primaryTax.path,
+            subject: clampStr(primaryTax.subject, 120),
+            topic_path: primaryTax.path
+              .map((seg) => clampStr(seg, 120))
+              .filter((seg): seg is string => Boolean(seg))
+              .slice(0, 20),
             confidence: primaryTax.confidence ?? 'HIGH',
             notes: null,
           }
         : null,
-      comment: rawType !== mappedType ? `Formato original v2.0: ${rawType}` : null,
-      uncertainty: reviewText,
+      comment: rawType !== mappedType ? clampStr(`Formato original v2.0: ${rawType}`, 5000) : null,
+      uncertainty: clampStr(reviewText, 500),
     };
   });
 
@@ -432,21 +452,24 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
         : 'MIXED';
 
   const resolvedTitle =
-    data.exam.title?.trim() ||
-    data.exam.contest?.trim() ||
-    data.exam.institution?.trim() ||
+    clampStr(data.exam.title, 200) ||
+    clampStr(data.exam.contest, 200) ||
+    clampStr(data.exam.institution, 200) ||
     'Prova importada';
+
+  const rawDate = data.exam.exam_date?.trim() ?? null;
+  const safeTakenAt = rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
 
   const normalizedPayload: ExamImportPayload = {
     schema_version: '1.0',
     prompt_version: data.prompt_version ?? '2.0.1',
     exam: {
-      title: resolvedTitle,
-      contest: data.exam.contest ?? null,
-      institution: data.exam.institution ?? null,
-      board: data.exam.board ?? null,
+      title: resolvedTitle.length >= 2 ? resolvedTitle : 'Prova importada',
+      contest: clampStr(data.exam.contest, 160),
+      institution: clampStr(data.exam.institution, 160),
+      board: clampStr(data.exam.board, 120),
       year: data.exam.year ?? null,
-      taken_at: data.exam.exam_date ?? null,
+      taken_at: safeTakenAt,
       origin_type: 'OFFICIAL_CONTEST',
       evaluation_mode: evaluationMode,
       expected_question_count:
@@ -454,7 +477,7 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
         data.booklets[0]?.expected_questions ??
         data.questions.length,
       description: data.exam.positions?.length
-        ? `Cargo(s): ${data.exam.positions.join(', ')}`
+        ? clampStr(`Cargo(s): ${data.exam.positions.join(', ')}`, 2000)
         : null,
       scoring_rule: {
         points_per_correct: data.exam.scoring?.correct ?? 1,
@@ -466,6 +489,43 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
     },
     questions: adaptedQuestions,
   };
+
+  // Garante simetria 100% entre previewImport (v2.0) e commitImport (v1.0)
+  const v1SchemaCheck = examImportPayloadSchema.safeParse(normalizedPayload);
+  if (!v1SchemaCheck.success) {
+    for (const zIssue of v1SchemaCheck.error.issues) {
+      const pathStr = zIssue.path.length > 0 ? zIssue.path.join('.') : '$';
+      const qIdx =
+        zIssue.path[0] === 'questions' && typeof zIssue.path[1] === 'number'
+          ? zIssue.path[1]
+          : null;
+      const qNum =
+        qIdx !== null ? (normalizedPayload.questions[qIdx]?.question_number ?? null) : null;
+      issues.push({
+        code: 'SCHEMA_VALIDATION_ERROR',
+        layer: 3,
+        severity: 'ERROR',
+        questionNumber: qNum,
+        fieldPath: pathStr,
+        message: `${pathStr}: ${zIssue.message}`,
+        resolutionHint: 'Corrija o campo indicado na revisão antes de confirmar.',
+      });
+    }
+    return {
+      payload: null,
+      issues,
+      stats: {
+        materialsCount: data.materials.length,
+        taxonomiesCount: data.taxonomies.length,
+        bookletsCount: data.booklets.length,
+        documentsCount: data.documents.length,
+        lowConfidenceCount,
+        reviewRequiredCount,
+        unresolvedAnswersCount,
+        byQuestionType,
+      },
+    };
+  }
 
   if (data.validation?.unresolved_answers.length) {
     issues.push({

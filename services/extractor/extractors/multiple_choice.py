@@ -525,6 +525,19 @@ def _parse_single_booklet_items(text: str) -> dict[int, str]:
         if norm:
             items[n] = norm
 
+    # 5) Linhas isoladas sem hifen dentro de coluna ja segmentada (ex.: OCR suprimiu "-" na borda: "7 D", "37 Anul")
+    bare_line_re = re.compile(r"^\s*0?(\d{1,3})\s+([A-E]|Anul\w*|Nul[ao]|X|\*)\s*$", re.IGNORECASE)
+    for ln in lines:
+        bm = bare_line_re.match(ln)
+        if not bm:
+            continue
+        n = int(bm.group(1))
+        if not (1 <= n <= 300) or n in items:
+            continue
+        norm = _normalize_key_answer_token(bm.group(2))
+        if norm:
+            items[n] = norm
+
     return items
 
 

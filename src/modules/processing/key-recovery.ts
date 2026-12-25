@@ -30,6 +30,9 @@ export interface KeyRecoveryProvider {
     versionType: 'FINAL' | 'PROVISIONAL';
     bookletHint?: string | null;
     availableBooklets?: string[];
+    pdfBytes?: Buffer | null;
+    mimeType?: string | null;
+    fullReextract?: boolean;
     onRetry?: GeminiRetryCallback;
   }): Promise<KeyRecoveryResult>;
 }
@@ -112,6 +115,9 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
     versionType: 'FINAL' | 'PROVISIONAL';
     bookletHint?: string | null;
     availableBooklets?: string[];
+    pdfBytes?: Buffer | null;
+    mimeType?: string | null;
+    fullReextract?: boolean;
     onRetry?: GeminiRetryCallback;
   }): Promise<KeyRecoveryResult> {
     const allowedSet = new Set(input.missingNumbers);
@@ -125,33 +131,52 @@ export class GeminiKeyRecoveryProvider implements KeyRecoveryProvider {
     );
     const multiBookletDirective =
       input.bookletHint && others.length > 0
-        ? `O arquivo contém múltiplos gabaritos. Extraia APENAS as respostas da coluna '${input.bookletHint}' (ignorando ${others.join(', ')}).`
+        ? `O arquivo contém múltiplos gabaritos em colunas lado a lado. Leia VISUALMENTE e extraia APENAS as respostas da coluna '${input.bookletHint}' (ignorando completamente ${others.join(', ')}).`
         : input.bookletHint
           ? `Atencao: esta prova corresponde ao caderno/gabarito: "${input.bookletHint}". Caso o PDF possua varias colunas/cadernos, leia somente a coluna correspondente.`
           : '';
 
+    const canInlinePdf =
+      Boolean(input.pdfBytes) &&
+      input.pdfBytes!.length > 0 &&
+      input.pdfBytes!.length <= 3 * 1024 * 1024;
+
     const prompt = [
-      'Voce e um leitor preciso de tabelas de gabarito oficial de concursos publicos brasileiros.',
-      `Extraia APENAS as respostas oficiais dos seguintes numeros faltantes: ${input.missingNumbers.join(', ')}.`,
+      'Voce e um leitor visual e textual de alta precisao para tabelas de gabarito oficial de concursos publicos brasileiros.',
+      input.fullReextract
+        ? `Extraia TODAS as respostas oficiais dos numeros: ${input.missingNumbers.join(', ')}.`
+        : `Extraia APENAS as respostas oficiais dos seguintes numeros faltantes: ${input.missingNumbers.join(', ')}.`,
       multiBookletDirective,
       `Valores permitidos para answer: ${validAnswersDesc}.`,
       'Regras estritas:',
-      '- Nao invente respostas. Se o numero nao aparecer claramente no texto do gabarito, omita-o.',
+      '- Nao invente respostas. Leia com extrema atencao cada linha da tabela (1 a N) sem confundir colunas vizinhas.',
       '- Nao duplique numeros.',
-      '- Para questoes anuladas (X, *, ANULADA, NULA), retorne answer: "ANULADA".',
-      '',
-      'TEXTO DO GABARITO OFICIAL:',
-      input.rawText.slice(0, 35_000),
+      '- Para questoes anuladas (Anul, Anul., X, *, ANULADA, NULA), retorne answer: "ANULADA".',
+      !canInlinePdf && input.rawText.trim()
+        ? `\nTEXTO DO GABARITO OFICIAL:\n${input.rawText.slice(0, 35_000)}`
+        : input.rawText.trim()
+          ? `\nTEXTO AUXILIAR OCR (use o PDF visual em anexo como fonte principal de verdade):\n${input.rawText.slice(0, 12_000)}`
+          : '',
     ]
       .filter(Boolean)
       .join('\n');
+
+    const requestParts: Array<Record<string, unknown>> = [{ text: prompt }];
+    if (canInlinePdf) {
+      requestParts.push({
+        inlineData: {
+          mimeType: input.mimeType || 'application/pdf',
+          data: input.pdfBytes!.toString('base64'),
+        },
+      });
+    }
 
     const res = await callGeminiWithRetry({
       apiKey: this.apiKey,
       model: this.model,
       operation: 'KEY_RECOVERY',
       payload: {
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        contents: [{ role: 'user', parts: requestParts }],
         generationConfig: {
           temperature: 0.0,
           responseMimeType: 'application/json',
