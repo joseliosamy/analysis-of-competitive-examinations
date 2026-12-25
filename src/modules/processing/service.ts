@@ -36,10 +36,18 @@ import {
 import { runBatchedClassification } from './classifier/batch-runner';
 import { recomputeDraftValidation } from './draft-utils';
 import {
+  type AnswersRecoveryProvider,
+  createGeminiAnswersRecoveryProvider,
+} from './answers-recovery';
+import {
   createGeminiGapRecoveryProvider,
   type GapRecoveryProvider,
   groupGapWindowsIntoBatches,
 } from './gap-recovery';
+import {
+  createGeminiKeyRecoveryProvider,
+  type KeyRecoveryProvider,
+} from './key-recovery';
 import {
   buildCanonicalV2ExportPayload,
   findReusableExamBySha256,
@@ -176,6 +184,8 @@ export class ProcessingJobService {
   private readonly worker: ExtractorWorkerClient;
   private readonly classifier?: TaxonomyClassifier;
   private readonly gapRecoveryProvider: GapRecoveryProvider | null;
+  private readonly keyRecoveryProvider: KeyRecoveryProvider | null;
+  private readonly answersRecoveryProvider: AnswersRecoveryProvider | null;
   private readonly usage: UsageTelemetryService;
 
   constructor(
@@ -185,6 +195,8 @@ export class ProcessingJobService {
       worker?: ExtractorWorkerClient;
       classifier?: TaxonomyClassifier;
       gapRecoveryProvider?: GapRecoveryProvider | null;
+      keyRecoveryProvider?: KeyRecoveryProvider | null;
+      answersRecoveryProvider?: AnswersRecoveryProvider | null;
     },
   ) {
     this.storage = deps?.storage ?? getStorageProvider();
@@ -194,6 +206,14 @@ export class ProcessingJobService {
       deps && 'gapRecoveryProvider' in deps
         ? (deps.gapRecoveryProvider ?? null)
         : createGeminiGapRecoveryProvider();
+    this.keyRecoveryProvider =
+      deps && 'keyRecoveryProvider' in deps
+        ? (deps.keyRecoveryProvider ?? null)
+        : createGeminiKeyRecoveryProvider();
+    this.answersRecoveryProvider =
+      deps && 'answersRecoveryProvider' in deps
+        ? (deps.answersRecoveryProvider ?? null)
+        : createGeminiAnswersRecoveryProvider();
     this.usage = new UsageTelemetryService(db);
   }
 
@@ -337,10 +357,24 @@ export class ProcessingJobService {
       CLASSIFY: { status: 'PENDING', summary: null, current_detail: null, substeps: [] },
     };
 
-    const setStepSubstep = (step: StepKey, label: string, markPreviousDone = true) => {
+    const setStepSubstep = (
+      step: StepKey,
+      label: string,
+      options?: { markPreviousDone?: boolean; replacePrefix?: string },
+    ) => {
       const s = stepsState[step];
+      const markPreviousDone = options?.markPreviousDone ?? true;
       s.status = 'RUNNING';
       s.current_detail = label;
+      if (options?.replacePrefix) {
+        const existingIdx = s.substeps.findIndex((sub) =>
+          sub.label.startsWith(options.replacePrefix!),
+        );
+        if (existingIdx !== -1) {
+          s.substeps[existingIdx] = { label, status: 'RUNNING' };
+          return;
+        }
+      }
       if (markPreviousDone) {
         for (const sub of s.substeps) {
           if (sub.status === 'RUNNING') sub.status = 'COMPLETED';
@@ -440,6 +474,8 @@ export class ProcessingJobService {
       completeStep('EXTRACT_EXAM', `${extractedQuestions.length} questões reaproveitadas`);
       completeStep('EXTRACT_KEY', 'Gabarito reaproveitado da base');
     } else {
+      stepsState.EXTRACT_EXAM.substeps.push({ label: 'Enviando arquivo...', status: 'COMPLETED' });
+      setStepSubstep('EXTRACT_EXAM', 'Analisando PDF do caderno...');
       setStepSubstep('EXTRACT_EXAM', 'Verificando camada de texto do PDF...');
       await this.db
         .update(processingJobs)
@@ -447,7 +483,12 @@ export class ProcessingJobService {
           status: 'EXTRACTING_PDF',
           examFileSha256: examSha256,
           keyFileSha256: keySha256,
-          progressJson: { stage: 'EXTRACTING_PDF', completedSteps, steps: stepsState },
+          progressJson: {
+            stage: 'EXTRACTING_PDF',
+            completedSteps,
+            steps: stepsState,
+            message: 'Verificando camada de texto do PDF...',
+          },
           updatedAt: new Date(),
         })
         .where(eq(processingJobs.id, jobId));
@@ -464,11 +505,15 @@ export class ProcessingJobService {
             asyncMode: true,
             allowOcr: examOcrQuota.allowed,
             onProgress: async (progress) => {
-              const detail =
-                progress.status === 'RUNNING_OCR' && progress.totalPages > 0
-                  ? `Aplicando leitura OCR nas páginas escaneadas (${progress.page} de ${progress.totalPages})...`
-                  : progress.message || 'Identificando questões e metadados da prova...';
-              setStepSubstep('EXTRACT_EXAM', detail);
+              const isOcr = progress.status === 'RUNNING_OCR' && progress.totalPages > 0;
+              const detail = isOcr
+                ? `Aplicando leitura OCR (página ${progress.page} de ${progress.totalPages})...`
+                : progress.message || 'Analisando PDF do caderno...';
+              if (isOcr) {
+                setStepSubstep('EXTRACT_EXAM', detail, {
+                  replacePrefix: 'Aplicando leitura OCR',
+                });
+              }
               await this.db
                 .update(processingJobs)
                 .set({
@@ -477,7 +522,7 @@ export class ProcessingJobService {
                     stage: 'EXTRACTING_PDF',
                     completedSteps,
                     steps: stepsState,
-                    ocrApplied: progress.status === 'RUNNING_OCR',
+                    ocrApplied: isOcr,
                     ocrPage: progress.page || undefined,
                     ocrTotalPages: progress.totalPages || undefined,
                     message: detail,
@@ -597,121 +642,24 @@ export class ProcessingJobService {
       }
       extractedMaterials = examRes.materials;
       extractedReviewRequired = examRes.review_required ?? [];
-      setStepSubstep('EXTRACT_EXAM', 'Identificando questões e metadados da prova...');
-      completeStep('EXTRACT_EXAM', `${examRes.questions.length} questões extraídas`);
-      completedSteps.push('EXTRACTING_PDF');
+      setStepSubstep('EXTRACT_EXAM', 'Identificando questões e metadados...');
       warnings.push(...examRes.warnings);
 
-      const keyMap = new Map<number, { status: string; value: string | null }>();
-      if (keyBytes) {
-        setStepSubstep('EXTRACT_KEY', 'Lendo tabela do gabarito oficial...');
-        await this.db
-          .update(processingJobs)
-          .set({
-            status: 'EXTRACTING_KEY',
-            progressJson: { stage: 'EXTRACTING_KEY', completedSteps, steps: stepsState },
-            updatedAt: new Date(),
-          })
-          .where(eq(processingJobs.id, jobId));
+      // 1a. Inicializa questoes extraidas do caderno (gabarito sera vinculado ao final da Etapa 2)
+      extractedQuestions = examRes.questions.map((q) => ({
+        n: q.n,
+        questionType: q.t ?? detectedMode,
+        statement: q.s,
+        alternatives: q.a ?? null,
+        pages: q.p,
+        materialRefs: q.m,
+        officialStatus: 'UNKNOWN',
+        officialValue: null,
+      }));
 
-        const keyStartMs = Date.now();
-        const keyOcrQuota = await this.usage.checkOcrSpaceQuota();
-        const keyVersionType = keys.answerKeyVersionType ?? 'FINAL';
-        const keyRes = await this.worker.extractKey(
-          keyBytes,
-          keys.answerKeyFileName ?? 'key.pdf',
-          {
-            boardHint:
-              boardHint !== 'AUTO'
-                ? boardHint
-                : detectedBoard === 'FGV' ||
-                    detectedBoard === 'FCC' ||
-                    detectedBoard === 'VUNESP' ||
-                    detectedBoard === 'CEBRASPE'
-                  ? detectedBoard
-                  : 'AUTO',
-            versionType: keyVersionType,
-            asyncMode: true,
-            allowOcr: keyOcrQuota.allowed,
-            onProgress: async (progress) => {
-              const detail =
-                progress.status === 'RUNNING_OCR' && progress.totalPages > 0
-                  ? `Aplicando OCR no gabarito (página ${progress.page} de ${progress.totalPages})...`
-                  : progress.message || 'Lendo gabarito...';
-              setStepSubstep('EXTRACT_KEY', detail);
-              await this.db
-                .update(processingJobs)
-                .set({
-                  status: 'EXTRACTING_KEY',
-                  progressJson: {
-                    stage: 'EXTRACTING_KEY',
-                    completedSteps,
-                    steps: stepsState,
-                    ocrApplied: progress.status === 'RUNNING_OCR',
-                    ocrPage: progress.page || undefined,
-                    ocrTotalPages: progress.totalPages || undefined,
-                    message: detail,
-                  },
-                  updatedAt: new Date(),
-                })
-                .where(eq(processingJobs.id, jobId));
-            },
-          },
-        );
-        await this.usage.recordEvent({
-          provider: 'RENDER',
-          operation: 'EXTRACT_KEY',
-          status: 'SUCCESS',
-          durationMs: Date.now() - keyStartMs,
-          metadata: {
-            jobId,
-            itemsCount: keyRes.items.length,
-            ocrApplied: Boolean(keyRes.ocr_applied),
-          },
-        });
-        if (keyRes.ocr_requests_used && keyRes.ocr_requests_used > 0) {
-          await this.usage.recordEvent({
-            provider: 'OCR_SPACE',
-            operation: 'OCR_REQUESTS',
-            status: 'SUCCESS',
-            requestsCount: keyRes.ocr_requests_used,
-            durationMs: Date.now() - keyStartMs,
-            metadata: {
-              jobId,
-              source: 'key',
-              provider: keyRes.ocr_provider ?? 'ocr_space',
-              pagesProcessed: keyRes.ocr_pages_used ?? 0,
-            },
-          });
-        }
-        for (const item of keyRes.items) {
-          keyMap.set(item.n, { status: item.status, value: item.value });
-        }
-        setStepSubstep('EXTRACT_KEY', 'Vinculando respostas oficiais às questões...');
-        completeStep('EXTRACT_KEY', `Gabarito lido (${keyRes.items.length} itens)`);
-        completedSteps.push('EXTRACTING_KEY');
-        warnings.push(...keyRes.warnings);
-      } else {
-        completeStep('EXTRACT_KEY', 'Sem arquivo de gabarito');
-      }
-
-      extractedQuestions = examRes.questions.map((q) => {
-        const k = keyMap.get(q.n);
-        return {
-          n: q.n,
-          questionType: q.t ?? detectedMode,
-          statement: q.s,
-          alternatives: q.a ?? null,
-          pages: q.p,
-          materialRefs: q.m,
-          officialStatus: k?.status ?? 'UNKNOWN',
-          officialValue: k?.value ?? null,
-        };
-      });
-
-      const computeMissing = () => {
+      const computeMissing = (minExpected = 0) => {
         const maxExtractedN = extractedQuestions.reduce((acc, q) => Math.max(acc, q.n), 0);
-        const expected = Math.max(keyMap.size, expectedFromCover ?? 0, maxExtractedN);
+        const expected = Math.max(minExpected, expectedFromCover ?? 0, maxExtractedN);
         const present = new Set(extractedQuestions.map((q) => q.n));
         const missing: number[] = [];
         for (let n = 1; n <= expected; n += 1) {
@@ -730,17 +678,19 @@ export class ProcessingJobService {
         error?: string;
       }> = [];
 
-      // RESGATE CIRURGICO POR IA (AI Gap Recovery)
+      // 1b. RESGATE CIRURGICO POR IA (antes de concluir a Etapa 1 — mantem cascata 100% em ordem!)
+      const hasValidMcOptions = (alts: Array<[string, string | null]> | null | undefined) =>
+        Array.isArray(alts) &&
+        alts.filter((pair) => pair && pair[0] && (pair[1] ?? '').trim().length > 0).length >= 2;
+
       if (
         expectedTotal > 0 &&
         missingNumbers.length > 0 &&
         examGapWindows.length > 0 &&
         this.gapRecoveryProvider
       ) {
-        setStepSubstep(
-          'EXTRACT_EXAM',
-          `Recuperando ${missingNumbers.length} questões faltantes com IA...`,
-        );
+        const recoveryLabel = `Recuperando ${missingNumbers.length} questões faltantes com IA...`;
+        setStepSubstep('EXTRACT_EXAM', recoveryLabel);
         await this.db
           .update(processingJobs)
           .set({
@@ -749,7 +699,7 @@ export class ProcessingJobService {
               stage: 'EXTRACTING_PDF',
               completedSteps,
               steps: stepsState,
-              message: `Recuperando ${missingNumbers.length} questões faltantes com IA...`,
+              message: recoveryLabel,
             },
             updatedAt: new Date(),
           })
@@ -826,16 +776,63 @@ export class ProcessingJobService {
                 }
               }
               if (!existingNumbers.has(rq.n)) {
-                const k = keyMap.get(rq.n);
+                let finalAlts = rq.alternatives;
+                // Validacao SINGLE_CHOICE: se vier < 2 alternativas, faz 1 tentativa focada naquele numero
+                if (rq.questionType === 'SINGLE_CHOICE' && !hasValidMcOptions(finalAlts)) {
+                  const focusedWindows = batch.windows.filter((w) =>
+                    w.missing_numbers.includes(rq.n),
+                  );
+                  const retryQuota = await this.usage.checkGeminiQuota();
+                  if (retryQuota.allowed && focusedWindows.length > 0) {
+                    const retryStart = Date.now();
+                    try {
+                      const retryRes = await this.gapRecoveryProvider.recoverGapBatch({
+                        missingNumbers: [rq.n],
+                        windows: focusedWindows,
+                        evaluationMode: 'SINGLE_CHOICE',
+                      });
+                      await this.usage.recordEvent({
+                        provider: 'GEMINI',
+                        operation: 'GAP_RECOVERY',
+                        status: retryRes.questions.length > 0 ? 'SUCCESS' : 'ERROR',
+                        inputTokens: retryRes.inputTokens,
+                        outputTokens: retryRes.outputTokens,
+                        durationMs: Date.now() - retryStart,
+                        metadata: { jobId, focusedRetry: true, questionNumber: rq.n },
+                      });
+                      const retried = retryRes.questions.find((x) => x.n === rq.n);
+                      if (retried && hasValidMcOptions(retried.alternatives)) {
+                        finalAlts = retried.alternatives;
+                      }
+                    } catch {
+                      // fallback abaixo garante que nao quebre importacao
+                    }
+                  }
+                  if (!hasValidMcOptions(finalAlts)) {
+                    finalAlts = [
+                      ['A', null],
+                      ['B', null],
+                      ['C', null],
+                      ['D', null],
+                    ];
+                    if (!extractedReviewRequired.includes(rq.n)) {
+                      extractedReviewRequired.push(rq.n);
+                    }
+                    gapRecoveryWarnings.push(
+                      `Questão #${rq.n} recuperada sem alternativas completas; revise e preencha manualmente antes de confirmar.`,
+                    );
+                  }
+                }
+
                 extractedQuestions.push({
                   n: rq.n,
                   questionType: rq.questionType,
                   statement: rq.statement,
-                  alternatives: rq.alternatives,
+                  alternatives: finalAlts,
                   pages: [],
                   materialRefs: [],
-                  officialStatus: k?.status ?? 'UNKNOWN',
-                  officialValue: k?.value ?? null,
+                  officialStatus: 'UNKNOWN',
+                  officialValue: null,
                   recoveredByAi: true,
                 });
                 existingNumbers.add(rq.n);
@@ -888,7 +885,7 @@ export class ProcessingJobService {
 
       setStepSubstep('EXTRACT_EXAM', 'Conferindo total de questões extraídas...');
 
-      // TRAVA DE COMPLETUDE (Fail-Fast antes da IA de classificação)
+      // TRAVA DE COMPLETUDE (Fail-Fast antes do gabarito/classificacao)
       if (expectedTotal > 0 && (missingNumbers.length > 0 || extractedQuestions.length < expectedTotal)) {
         const previewMissing = missingNumbers.slice(0, 20).join(', ');
         const suffix = missingNumbers.length > 20 ? `, ... (+${missingNumbers.length - 20})` : '';
@@ -948,12 +945,218 @@ export class ProcessingJobService {
           statusCode: 422,
         });
       }
+
+      // Etapa 1 concluida 100% ANTES de abrir a Etapa 2
       completeStep(
         'EXTRACT_EXAM',
         recoveredByAiCount > 0
           ? `${extractedQuestions.length} questões (${recoveredByAiCount} recuperadas com IA)`
           : `${extractedQuestions.length} questões extraídas`,
       );
+      completedSteps.push('EXTRACTING_PDF');
+
+      // ETAPA 2: GABARITO OFICIAL (ordem cronologica estrita + fallback IA KEY_RECOVERY)
+      const keyMap = new Map<number, { status: string; value: string | null }>();
+      if (keyBytes) {
+        setStepSubstep('EXTRACT_KEY', 'Analisando PDF do gabarito...');
+        await this.db
+          .update(processingJobs)
+          .set({
+            status: 'EXTRACTING_KEY',
+            progressJson: {
+              stage: 'EXTRACTING_KEY',
+              completedSteps,
+              steps: stepsState,
+              message: 'Analisando PDF do gabarito...',
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(processingJobs.id, jobId));
+
+        const keyStartMs = Date.now();
+        const keyOcrQuota = await this.usage.checkOcrSpaceQuota();
+        const keyVersionType = keys.answerKeyVersionType ?? 'FINAL';
+        const keyRes = await this.worker.extractKey(
+          keyBytes,
+          keys.answerKeyFileName ?? 'key.pdf',
+          {
+            boardHint:
+              boardHint !== 'AUTO'
+                ? boardHint
+                : detectedBoard === 'FGV' ||
+                    detectedBoard === 'FCC' ||
+                    detectedBoard === 'VUNESP' ||
+                    detectedBoard === 'CEBRASPE'
+                  ? detectedBoard
+                  : 'AUTO',
+            versionType: keyVersionType,
+            asyncMode: true,
+            allowOcr: keyOcrQuota.allowed,
+            onProgress: async (progress) => {
+              const isOcr = progress.status === 'RUNNING_OCR' && progress.totalPages > 0;
+              const detail = isOcr
+                ? `Aplicando OCR no gabarito (página ${progress.page} de ${progress.totalPages})...`
+                : progress.message || 'Analisando PDF do gabarito...';
+              if (isOcr) {
+                setStepSubstep('EXTRACT_KEY', detail, {
+                  replacePrefix: 'Aplicando OCR no gabarito',
+                });
+              }
+              await this.db
+                .update(processingJobs)
+                .set({
+                  status: 'EXTRACTING_KEY',
+                  progressJson: {
+                    stage: 'EXTRACTING_KEY',
+                    completedSteps,
+                    steps: stepsState,
+                    ocrApplied: isOcr,
+                    ocrPage: progress.page || undefined,
+                    ocrTotalPages: progress.totalPages || undefined,
+                    message: detail,
+                  },
+                  updatedAt: new Date(),
+                })
+                .where(eq(processingJobs.id, jobId));
+            },
+          },
+        );
+        await this.usage.recordEvent({
+          provider: 'RENDER',
+          operation: 'EXTRACT_KEY',
+          status: 'SUCCESS',
+          durationMs: Date.now() - keyStartMs,
+          metadata: {
+            jobId,
+            itemsCount: keyRes.items.length,
+            ocrApplied: Boolean(keyRes.ocr_applied),
+          },
+        });
+        if (keyRes.ocr_requests_used && keyRes.ocr_requests_used > 0) {
+          await this.usage.recordEvent({
+            provider: 'OCR_SPACE',
+            operation: 'OCR_REQUESTS',
+            status: 'SUCCESS',
+            requestsCount: keyRes.ocr_requests_used,
+            durationMs: Date.now() - keyStartMs,
+            metadata: {
+              jobId,
+              source: 'key',
+              provider: keyRes.ocr_provider ?? 'ocr_space',
+              pagesProcessed: keyRes.ocr_pages_used ?? 0,
+            },
+          });
+        }
+        setStepSubstep('EXTRACT_KEY', 'Lendo tabela do gabarito oficial...');
+        for (const item of keyRes.items) {
+          if (!keyMap.has(item.n)) {
+            keyMap.set(item.n, { status: item.status, value: item.value });
+          }
+        }
+
+        // Fallback com IA para itens faltantes do gabarito (ex.: 33/50 -> 50/50)
+        const expectedForKey = Math.max(extractedQuestions.length, expectedFromCover ?? 0);
+        const missingKeys: number[] = [];
+        for (let n = 1; n <= expectedForKey; n += 1) {
+          if (!keyMap.has(n)) missingKeys.push(n);
+        }
+        let recoveredKeysCount = 0;
+        if (
+          missingKeys.length > 0 &&
+          keyRes.raw_clean_text &&
+          keyRes.raw_clean_text.trim().length > 0 &&
+          this.keyRecoveryProvider
+        ) {
+          const keyLabel = `Recuperando ${missingKeys.length} itens faltantes do gabarito com IA...`;
+          setStepSubstep('EXTRACT_KEY', keyLabel);
+          await this.db
+            .update(processingJobs)
+            .set({
+              status: 'EXTRACTING_KEY',
+              progressJson: {
+                stage: 'EXTRACTING_KEY',
+                completedSteps,
+                steps: stepsState,
+                message: keyLabel,
+              },
+              updatedAt: new Date(),
+            })
+            .where(eq(processingJobs.id, jobId));
+
+          const quota = await this.usage.checkGeminiQuota();
+          if (!quota.allowed) {
+            const reason =
+              quota.reason ?? 'Resgate de gabarito por IA pausado pela trava do plano gratuito.';
+            await this.usage.recordEvent({
+              provider: 'GEMINI',
+              operation: 'KEY_RECOVERY',
+              status: 'BLOCKED_BY_LIMIT',
+              metadata: { jobId, missingCount: missingKeys.length, reason },
+            });
+            warnings.push(reason);
+          } else {
+            const kStart = Date.now();
+            try {
+              const recoveredKeyRes = await this.keyRecoveryProvider.recoverMissingKeys({
+                rawText: keyRes.raw_clean_text,
+                missingNumbers: missingKeys,
+                evaluationMode: detectedMode,
+                versionType: keyVersionType,
+                bookletHint: extractedMetadata.caderno ?? null,
+              });
+              await this.usage.recordEvent({
+                provider: 'GEMINI',
+                operation: 'KEY_RECOVERY',
+                status:
+                  recoveredKeyRes.error && recoveredKeyRes.items.length === 0 ? 'ERROR' : 'SUCCESS',
+                inputTokens: recoveredKeyRes.inputTokens,
+                outputTokens: recoveredKeyRes.outputTokens,
+                durationMs: Date.now() - kStart,
+                metadata: {
+                  jobId,
+                  model: recoveredKeyRes.model,
+                  requestedCount: missingKeys.length,
+                  recoveredCount: recoveredKeyRes.items.length,
+                },
+              });
+              for (const item of recoveredKeyRes.items) {
+                if (!keyMap.has(item.n)) {
+                  keyMap.set(item.n, { status: item.status, value: item.value });
+                  recoveredKeysCount += 1;
+                }
+              }
+              warnings.push(...recoveredKeyRes.warnings);
+            } catch (kErr) {
+              const msg = kErr instanceof Error ? kErr.message : String(kErr);
+              await this.usage.recordEvent({
+                provider: 'GEMINI',
+                operation: 'KEY_RECOVERY',
+                status: 'ERROR',
+                durationMs: Date.now() - kStart,
+                metadata: { jobId, error: msg.slice(0, 200) },
+              });
+              warnings.push(`Erro ao recuperar itens do gabarito com IA: ${msg}`);
+            }
+          }
+        }
+
+        setStepSubstep('EXTRACT_KEY', 'Vinculando respostas oficiais às questões...');
+        extractedQuestions = extractedQuestions.map((q) => {
+          const k = keyMap.get(q.n);
+          return k ? { ...q, officialStatus: k.status, officialValue: k.value } : q;
+        });
+
+        completeStep(
+          'EXTRACT_KEY',
+          recoveredKeysCount > 0
+            ? `${keyMap.size} itens (${recoveredKeysCount} recuperados com IA)`
+            : `Gabarito lido (${keyMap.size} itens)`,
+        );
+        completedSteps.push('EXTRACTING_KEY');
+        warnings.push(...keyRes.warnings);
+      } else {
+        completeStep('EXTRACT_KEY', 'Sem arquivo de gabarito');
+      }
     }
 
     // 2. Processa a tentativa conforme answer_input_mode (OMR | TEXT | MANUAL)
@@ -962,12 +1165,17 @@ export class ProcessingJobService {
     let effectiveMode: AnswerInputMode = job.answerInputMode as AnswerInputMode;
 
     if (effectiveMode === 'OMR' && keys.answerSheetKey) {
-      setStepSubstep('EXTRACT_ANSWERS', 'Lendo marcações da folha de respostas...');
+      setStepSubstep('EXTRACT_ANSWERS', 'Analisando folha de respostas...');
       await this.db
         .update(processingJobs)
         .set({
           status: 'READING_OMR',
-          progressJson: { stage: 'READING_OMR', completedSteps, steps: stepsState },
+          progressJson: {
+            stage: 'READING_OMR',
+            completedSteps,
+            steps: stepsState,
+            message: 'Analisando folha de respostas...',
+          },
           updatedAt: new Date(),
         })
         .where(eq(processingJobs.id, jobId));
@@ -978,22 +1186,135 @@ export class ProcessingJobService {
         operation: 'GET_OBJECT',
         metadata: { jobId, slot: 'omr' },
       });
+      const omrOcrQuota = await this.usage.checkOcrSpaceQuota();
       const omrStartMs = Date.now();
       const omrRes = await this.worker.extractOmr(
         sheetBytes,
         keys.answerSheetFileName ?? 'sheet.jpg',
         keys.answerSheetMimeType ?? 'image/jpeg',
-        { boardHint, evaluationMode: detectedMode },
+        { boardHint, evaluationMode: detectedMode, allowOcr: omrOcrQuota.allowed },
       );
       await this.usage.recordEvent({
         provider: 'RENDER',
         operation: 'EXTRACT_OMR',
-        status: omrRes.omr_failed ? 'ERROR' : 'SUCCESS',
+        status: omrRes.omr_failed && !omrRes.ocr_text ? 'ERROR' : 'SUCCESS',
         durationMs: Date.now() - omrStartMs,
-        metadata: { jobId, omrFailed: omrRes.omr_failed },
+        metadata: { jobId, omrFailed: omrRes.omr_failed, ocrApplied: Boolean(omrRes.ocr_applied) },
       });
+      if (omrRes.ocr_requests_used && omrRes.ocr_requests_used > 0) {
+        await this.usage.recordEvent({
+          provider: 'OCR_SPACE',
+          operation: 'OCR_REQUESTS',
+          status: 'SUCCESS',
+          requestsCount: omrRes.ocr_requests_used,
+          durationMs: Date.now() - omrStartMs,
+          metadata: {
+            jobId,
+            source: 'omr',
+            provider: omrRes.ocr_provider ?? 'ocr_space',
+            pagesProcessed: omrRes.ocr_pages_used ?? 1,
+          },
+        });
+      }
+      if (omrRes.ocr_applied) {
+        setStepSubstep('EXTRACT_ANSWERS', 'Aplicando OCR na folha de respostas...');
+      }
+      setStepSubstep('EXTRACT_ANSWERS', 'Lendo marcações...');
 
-      if (omrRes.omr_failed) {
+      for (const item of omrRes.items) {
+        if (item.status === 'ANSWERED' || item.status === 'BLANK') {
+          attemptsByNumber.set(item.n, { status: item.status, value: item.value });
+        }
+      }
+      omrCrops.push(...omrRes.crops);
+
+      // Se ainda houver respostas faltantes ou ilegiveis, aciona fallback com IA (ANSWERS_RECOVERY)
+      const expectedAnswersTotal = extractedQuestions.length;
+      const missingAnswers: number[] = [];
+      for (let n = 1; n <= expectedAnswersTotal; n += 1) {
+        if (!attemptsByNumber.has(n)) missingAnswers.push(n);
+      }
+      let recoveredAnswersCount = 0;
+      if (
+        expectedAnswersTotal > 0 &&
+        missingAnswers.length > 0 &&
+        this.answersRecoveryProvider &&
+        (omrRes.ocr_text?.trim() || sheetBytes.length > 0)
+      ) {
+        setStepSubstep('EXTRACT_ANSWERS', 'Recuperando marcações restantes com IA...');
+        await this.db
+          .update(processingJobs)
+          .set({
+            status: 'READING_OMR',
+            progressJson: {
+              stage: 'READING_OMR',
+              completedSteps,
+              steps: stepsState,
+              message: 'Recuperando marcações restantes com IA...',
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(processingJobs.id, jobId));
+
+        const quota = await this.usage.checkGeminiQuota();
+        if (!quota.allowed) {
+          const reason =
+            quota.reason ?? 'Resgate de respostas por IA pausado pela trava do plano gratuito.';
+          await this.usage.recordEvent({
+            provider: 'GEMINI',
+            operation: 'ANSWERS_RECOVERY',
+            status: 'BLOCKED_BY_LIMIT',
+            metadata: { jobId, missingCount: missingAnswers.length, reason },
+          });
+          warnings.push(reason);
+        } else {
+          const aStart = Date.now();
+          try {
+            const recoveredAnsRes = await this.answersRecoveryProvider.recoverAnswers({
+              expectedTotal: expectedAnswersTotal,
+              targetNumbers: missingAnswers,
+              evaluationMode: detectedMode,
+              ocrText: omrRes.ocr_text ?? null,
+              imageBytes: sheetBytes,
+              mimeType: keys.answerSheetMimeType ?? 'image/jpeg',
+            });
+            await this.usage.recordEvent({
+              provider: 'GEMINI',
+              operation: 'ANSWERS_RECOVERY',
+              status:
+                recoveredAnsRes.error && recoveredAnsRes.items.length === 0 ? 'ERROR' : 'SUCCESS',
+              inputTokens: recoveredAnsRes.inputTokens,
+              outputTokens: recoveredAnsRes.outputTokens,
+              durationMs: Date.now() - aStart,
+              metadata: {
+                jobId,
+                model: recoveredAnsRes.model,
+                requestedCount: missingAnswers.length,
+                recoveredCount: recoveredAnsRes.items.length,
+              },
+            });
+            for (const item of recoveredAnsRes.items) {
+              if (!attemptsByNumber.has(item.n)) {
+                attemptsByNumber.set(item.n, { status: item.status, value: item.value });
+                recoveredAnswersCount += 1;
+              }
+            }
+            warnings.push(...recoveredAnsRes.warnings);
+          } catch (aErr) {
+            const msg = aErr instanceof Error ? aErr.message : String(aErr);
+            await this.usage.recordEvent({
+              provider: 'GEMINI',
+              operation: 'ANSWERS_RECOVERY',
+              status: 'ERROR',
+              durationMs: Date.now() - aStart,
+              metadata: { jobId, error: msg.slice(0, 200) },
+            });
+            warnings.push(`Erro ao recuperar marcações da folha com IA: ${msg}`);
+          }
+        }
+      }
+
+      if (attemptsByNumber.size === 0) {
         // Fallback gracioso: preserva prova e gabarito extraidos
         warnings.push(
           omrRes.reason ||
@@ -1002,12 +1323,13 @@ export class ProcessingJobService {
         effectiveMode = 'MANUAL';
         completeStep('EXTRACT_ANSWERS', 'Grade manual preparada (fallback OMR)');
       } else {
-        for (const item of omrRes.items) {
-          attemptsByNumber.set(item.n, { status: item.status, value: item.value });
-        }
-        omrCrops.push(...omrRes.crops);
         completedSteps.push('READING_OMR');
-        completeStep('EXTRACT_ANSWERS', `${omrRes.items.length} respostas lidas via OMR`);
+        completeStep(
+          'EXTRACT_ANSWERS',
+          recoveredAnswersCount > 0
+            ? `${attemptsByNumber.size} respostas (${recoveredAnswersCount} recuperadas com IA)`
+            : `${attemptsByNumber.size} respostas lidas via OMR`,
+        );
       }
     } else if (effectiveMode === 'TEXT' && keys.rawAnswersText) {
       setStepSubstep('EXTRACT_ANSWERS', 'Processando respostas informadas em texto...');

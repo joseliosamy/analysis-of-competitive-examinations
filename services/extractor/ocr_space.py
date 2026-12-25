@@ -630,3 +630,73 @@ def ocr_pdf_with_ocr_space(
         "parsed_text": combined_parsed_text if combined_parsed_text else None,
         "duration_ms": duration_ms,
     }
+
+
+def ocr_image_with_ocr_space(
+    image_bytes: bytes,
+    file_name: str = "sheet.jpg",
+    mime_type: str = "image/jpeg",
+    *,
+    api_key: str | None = None,
+    timeout: float = 90.0,
+) -> dict[str, Any]:
+    """Executa OCR em imagem (JPG/PNG/WEBP) via OCR.space e retorna texto limpo."""
+    resolved_key = (
+        api_key if api_key is not None else os.environ.get("OCR_SPACE_API_KEY", "")
+    ).strip()
+    if not resolved_key:
+        raise ExtractionDiagnosticError(
+            "OCR em nuvem (OCR.space) não está configurado no servidor (defina OCR_SPACE_API_KEY).",
+            status_code=500,
+        )
+
+    if len(image_bytes) > MAX_CHUNK_BYTES:
+        size_kb = max(1, round(len(image_bytes) / 1024))
+        raise ExtractionDiagnosticError(
+            f"Imagem da folha excedeu 1 MB (tamanho: {size_kb} KB) — limite do plano gratuito da OCR.space.",
+            status_code=422,
+        )
+
+    start_ts = time.monotonic()
+    response = httpx.post(
+        OCR_SPACE_API_URL,
+        headers={"apikey": resolved_key},
+        files={"file": (file_name, image_bytes, mime_type)},
+        data={
+            "language": "por",
+            "OCREngine": "2",
+            "scale": "true",
+            "isTable": "true",
+        },
+        timeout=timeout,
+    )
+    if response.status_code >= 400:
+        raise RuntimeError(f"OCR.space API erro HTTP {response.status_code}: {response.text[:300]}")
+
+    body = response.json()
+    if not isinstance(body, dict):
+        raise RuntimeError("OCR.space API retornou resposta JSON inesperada.")
+
+    exit_code = body.get("OCRExitCode")
+    if bool(body.get("IsErroredOnProcessing")) or exit_code not in (1, 2):
+        raise RuntimeError(_format_error_message(body))
+
+    parsed_results = body.get("ParsedResults") or []
+    parts: list[str] = []
+    if isinstance(parsed_results, list):
+        for item in parsed_results:
+            if isinstance(item, dict):
+                txt = sanitize_exam_text(str(item.get("ParsedText") or ""))
+                if txt:
+                    parts.append(txt)
+
+    parsed_text = "\n\n".join(parts).strip()
+    duration_ms = int((time.monotonic() - start_ts) * 1000)
+    return {
+        "ocr_applied": True,
+        "ocr_provider": "ocr_space",
+        "pages_processed": 1,
+        "requests_used": 1,
+        "parsed_text": parsed_text or None,
+        "duration_ms": duration_ms,
+    }

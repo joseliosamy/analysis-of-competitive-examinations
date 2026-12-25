@@ -82,6 +82,7 @@ export interface WorkerKeyResponse {
   ocr_provider?: string | null;
   ocr_pages_used?: number;
   ocr_requests_used?: number;
+  raw_clean_text?: string | null;
   version_type: 'PROVISIONAL' | 'FINAL';
   items: Array<{ n: number; status: string; value: string | null }>;
   void_numbers: number[];
@@ -92,6 +93,12 @@ export interface WorkerOmrResponse {
   ok: boolean;
   omr_failed: boolean;
   reason: string | null;
+  ocr_applied?: boolean;
+  ocr_provider?: string | null;
+  ocr_pages_used?: number;
+  ocr_requests_used?: number;
+  ocr_text?: string | null;
+  ocr_error?: string | null;
   items: Array<{
     n: number;
     status: 'ANSWERED' | 'BLANK' | 'UNREADABLE';
@@ -133,7 +140,7 @@ export interface ExtractorWorkerClient {
     imageBytes: Buffer,
     fileName: string,
     mimeType: string,
-    options?: { boardHint?: BoardHint; evaluationMode?: string },
+    options?: { boardHint?: BoardHint; evaluationMode?: string; allowOcr?: boolean },
   ): Promise<WorkerOmrResponse>;
 }
 
@@ -316,6 +323,9 @@ export function createExtractorWorkerClient(
         }
         if (options?.evaluationMode) {
           params.set('evaluation_mode', options.evaluationMode);
+        }
+        if (options?.allowOcr === false) {
+          params.set('allow_ocr', 'false');
         }
         const qs = params.toString();
         return await postMultipart<WorkerOmrResponse>(
