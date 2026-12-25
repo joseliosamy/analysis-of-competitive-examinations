@@ -531,9 +531,21 @@ export class ProcessingJobService {
       extractedQuestions = reused.questions.map((q) => ({
         ...q,
         questionType: q.questionType || 'TRUE_FALSE',
+        ...(q.alternatives ? { alternatives: q.alternatives } : {}),
       }));
       if (reused.questions.some((q) => q.questionType === 'SINGLE_CHOICE')) {
         detectedMode = 'SINGLE_CHOICE';
+      }
+      if (reused.metadata) {
+        extractedMetadata = {
+          ...extractedMetadata,
+          titulo: reused.metadata.titulo ?? extractedMetadata.titulo,
+          orgao: reused.metadata.orgao ?? extractedMetadata.orgao,
+          banca: reused.metadata.banca ?? extractedMetadata.banca,
+          ano: reused.metadata.ano ?? extractedMetadata.ano,
+          cargo: reused.metadata.cargo ?? extractedMetadata.cargo,
+          caderno: reused.metadata.caderno ?? extractedMetadata.caderno,
+        };
       }
       extractedMaterials = reused.materials;
       completedSteps.push('REUSED_EXAM_SOURCE');
@@ -2183,6 +2195,7 @@ export class ProcessingJobService {
             n: q.n,
             statement: q.s,
             questionType: q.t,
+            alternatives: q.a ?? null,
             materialRefs: q.m,
             pages: Array.isArray(q.p)
               ? q.p.map((p) => Number(p)).filter((n) => Number.isFinite(n) && n > 0)

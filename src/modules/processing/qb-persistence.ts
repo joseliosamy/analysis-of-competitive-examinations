@@ -4,6 +4,8 @@ import { and, asc, eq, isNotNull } from 'drizzle-orm';
 import type { CompactV2ImportPayload } from '@/modules/imports/compact-v2-adapter';
 import type { AppDatabase } from '@/server/db';
 import {
+  examQuestions,
+  exams,
   qbAnswerKeyItems,
   qbAnswerKeyVersions,
   qbBooklets,
@@ -13,6 +15,26 @@ import {
   qbQuestions,
   qbSourceDocuments,
 } from '@/server/db/schema';
+
+export function normalizeAlternativesJson(
+  raw: unknown,
+): Array<[string, string | null]> | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out: Array<[string, string | null]> = [];
+  for (const item of raw) {
+    if (Array.isArray(item) && item.length >= 1 && typeof item[0] === 'string' && item[0].trim()) {
+      const text = item[1] === null || item[1] === undefined ? null : String(item[1]);
+      out.push([item[0].trim(), text]);
+    } else if (item && typeof item === 'object' && 'key' in item) {
+      const rec = item as { key?: unknown; text?: unknown };
+      if (typeof rec.key === 'string' && rec.key.trim()) {
+        const text = rec.text === null || rec.text === undefined ? null : String(rec.text);
+        out.push([rec.key.trim(), text]);
+      }
+    }
+  }
+  return out.length > 0 ? out : null;
+}
 
 export function sha256Hex(content: Buffer | string): string {
   return createHash('sha256').update(content).digest('hex');
@@ -44,6 +66,7 @@ export interface PersistQbExamSourceInput {
     n: number;
     statement: string;
     questionType?: string;
+    alternatives?: Array<[string, string | null]> | null;
     materialRefs?: string[];
     pages?: number[];
     officialStatus: 'FINAL' | 'PROVISIONAL' | 'VOID' | 'UNKNOWN';
@@ -54,11 +77,20 @@ export interface PersistQbExamSourceInput {
 export interface ReusedQbExamBundle {
   sourceDocId: string;
   examId: string;
+  metadata: {
+    titulo: string | null;
+    orgao: string | null;
+    banca: string | null;
+    ano: number | null;
+    cargo: string | null;
+    caderno: string | null;
+  };
   questions: Array<{
     questionId: string;
     n: number;
     questionType: string;
     statement: string;
+    alternatives?: Array<[string, string | null]> | null;
     pages: number[];
     materialRefs: string[];
     officialStatus: string;
@@ -108,6 +140,12 @@ export async function findReusableExamBySha256(
       questionId: qbQuestions.id,
       questionType: qbQuestions.questionType,
       statement: qbQuestions.statement,
+      optionsJson: qbQuestions.optionsJson,
+      board: qbQuestions.board,
+      institution: qbQuestions.institution,
+      contestName: qbQuestions.contestName,
+      positionName: qbQuestions.positionName,
+      examYear: qbQuestions.examYear,
     })
     .from(qbQuestionOccurrences)
     .innerJoin(qbQuestions, eq(qbQuestionOccurrences.questionId, qbQuestions.id))
@@ -116,14 +154,47 @@ export async function findReusableExamBySha256(
 
   if (occurrences.length === 0) return null;
 
-  const [materialRows, linkRows, keyVersions] = await Promise.all([
-    db.select().from(qbMaterials).where(eq(qbMaterials.examId, examId)),
-    db.select().from(qbQuestionMaterials),
-    db
-      .select()
-      .from(qbAnswerKeyVersions)
-      .where(eq(qbAnswerKeyVersions.examId, examId)),
-  ]);
+  const [materialRows, linkRows, keyVersions, examRows, bookletRows, fallbackExamQuestions] =
+    await Promise.all([
+      db.select().from(qbMaterials).where(eq(qbMaterials.examId, examId)),
+      db.select().from(qbQuestionMaterials),
+      db
+        .select()
+        .from(qbAnswerKeyVersions)
+        .where(eq(qbAnswerKeyVersions.examId, examId)),
+      db
+        .select({
+          name: exams.name,
+          board: exams.board,
+          contestName: exams.contestName,
+        })
+        .from(exams)
+        .where(eq(exams.id, examId))
+        .limit(1),
+      db
+        .select({
+          code: qbBooklets.code,
+          label: qbBooklets.label,
+        })
+        .from(qbBooklets)
+        .where(eq(qbBooklets.examId, examId))
+        .limit(1),
+      db
+        .select({
+          questionNumber: examQuestions.questionNumber,
+          optionsJson: examQuestions.optionsJson,
+        })
+        .from(examQuestions)
+        .where(eq(examQuestions.examId, examId)),
+    ]);
+
+  const fallbackOptionsByNumber = new Map<number, Array<[string, string | null]>>();
+  for (const eqRow of fallbackExamQuestions) {
+    const normalized = normalizeAlternativesJson(eqRow.optionsJson);
+    if (normalized) {
+      fallbackOptionsByNumber.set(eqRow.questionNumber, normalized);
+    }
+  }
 
   const currentKey =
     keyVersions.find((k) => k.isCurrent) ??
@@ -149,38 +220,66 @@ export async function findReusableExamBySha256(
     matRefsByQId.set(link.questionId, arr);
   }
 
+  const resolvedQuestions = occurrences.map((occ) => {
+    const k = keyByQId.get(occ.questionId);
+    const val =
+      k && !k.isVoid && k.acceptedAnswerJson && typeof k.acceptedAnswerJson === 'object'
+        ? ((k.acceptedAnswerJson as { value?: unknown }).value as string | null) ?? null
+        : null;
+    const pages = occ.pageReference
+      ? occ.pageReference
+          .split(',')
+          .map((p) => Number.parseInt(p.trim(), 10))
+          .filter((n) => Number.isFinite(n) && n > 0)
+      : [];
+    const alternatives =
+      normalizeAlternativesJson(occ.optionsJson) ??
+      fallbackOptionsByNumber.get(occ.questionNumber) ??
+      null;
+    return {
+      questionId: occ.questionId,
+      n: occ.questionNumber,
+      questionType: occ.questionType,
+      statement: occ.statement,
+      ...(alternatives ? { alternatives } : {}),
+      pages,
+      materialRefs: matRefsByQId.get(occ.questionId) ?? [],
+      officialStatus: k?.isVoid
+        ? 'VOID'
+        : val
+          ? currentKey?.versionType === 'PRELIMINARY'
+            ? 'PROVISIONAL'
+            : 'FINAL'
+          : 'UNKNOWN',
+      officialValue: val,
+    };
+  });
+
+  // Guarda de integridade: se for prova SINGLE_CHOICE mas o registro antigo nao possuir
+  // alternativas validas (>= 2) nem em qb_questions nem em exam_questions, nao reutilizar cache quebrado.
+  const hasBrokenSingleChoice = resolvedQuestions.some(
+    (q) => q.questionType === 'SINGLE_CHOICE' && (!q.alternatives || q.alternatives.length < 2),
+  );
+  if (hasBrokenSingleChoice) {
+    return null;
+  }
+
+  const firstOcc = occurrences[0];
+  const examRow = examRows[0];
+  const bookletRow = bookletRows[0];
+
   return {
     sourceDocId: sourceDoc.id,
     examId,
-    questions: occurrences.map((occ) => {
-      const k = keyByQId.get(occ.questionId);
-      const val =
-        k && !k.isVoid && k.acceptedAnswerJson && typeof k.acceptedAnswerJson === 'object'
-          ? ((k.acceptedAnswerJson as { value?: unknown }).value as string | null) ?? null
-          : null;
-      const pages = occ.pageReference
-        ? occ.pageReference
-            .split(',')
-            .map((p) => Number.parseInt(p.trim(), 10))
-            .filter((n) => Number.isFinite(n) && n > 0)
-        : [];
-      return {
-        questionId: occ.questionId,
-        n: occ.questionNumber,
-        questionType: occ.questionType,
-        statement: occ.statement,
-        pages,
-        materialRefs: matRefsByQId.get(occ.questionId) ?? [],
-        officialStatus: k?.isVoid
-          ? 'VOID'
-          : val
-            ? currentKey?.versionType === 'PRELIMINARY'
-              ? 'PROVISIONAL'
-              : 'FINAL'
-            : 'UNKNOWN',
-        officialValue: val,
-      };
-    }),
+    metadata: {
+      titulo: examRow?.name ?? bookletRow?.label ?? null,
+      orgao: firstOcc?.institution ?? null,
+      banca: firstOcc?.board ?? examRow?.board ?? null,
+      ano: firstOcc?.examYear ?? null,
+      cargo: firstOcc?.positionName ?? null,
+      caderno: bookletRow?.code && bookletRow.code !== 'DEFAULT' ? bookletRow.code : null,
+    },
+    questions: resolvedQuestions,
     materials: materialRows.map((m) => ({
       id: m.materialKey,
       type: m.materialType === 'HYPOTHETICAL' ? 'CASE' : m.materialType,
@@ -280,6 +379,7 @@ export async function persistExamSourceToQb(
         userId: input.userId,
         questionType: q.questionType ?? 'TRUE_FALSE',
         statement: q.statement,
+        optionsJson: q.alternatives ?? null,
         board: input.board ?? null,
         institution: input.institution ?? null,
         contestName: input.contestName ?? null,
