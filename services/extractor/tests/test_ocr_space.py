@@ -207,6 +207,96 @@ def test_ocr_space_error_on_is_errored_on_processing(tmp_path: Path) -> None:
             ocr_pdf_with_ocr_space(in_pdf, out_pdf, api_key="test-ocr-space-key")
 
 
+def test_ocr_space_fallback_to_parsed_text_when_searchable_pdf_empty(tmp_path: Path) -> None:
+    in_pdf = _make_blank_pdf(tmp_path / "empty_searchable.pdf", pages=1)
+    out_pdf = tmp_path / "fallback_out.pdf"
+    empty_pdf_bytes = _make_pdf_bytes_with_pages(1, "EMPTY")
+    parsed_text = (
+        "QUESTAO 1\n"
+        "A Constituicao Federal de 1988 assegura os direitos fundamentais a todos os brasileiros.\n"
+        "A) Certo\nB) Errado\nC) Nula\nD) Indeterminada"
+    )
+
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {
+        "OCRExitCode": 1,
+        "IsErroredOnProcessing": False,
+        "SearchablePDFURL": "https://ocr.space/dl/empty.pdf",
+        "ParsedResults": [{"ParsedText": parsed_text}],
+    }
+    dl_resp = MagicMock()
+    dl_resp.status_code = 200
+    dl_resp.content = empty_pdf_bytes
+
+    with (
+        patch("ocr_space.httpx.post", return_value=resp),
+        patch("ocr_space.httpx.get", return_value=dl_resp),
+    ):
+        stats = ocr_pdf_with_ocr_space(in_pdf, out_pdf, api_key="test-ocr-space-key")
+
+    assert stats["ocr_fallback_used"] == "parsed_text"
+    assert stats["chars_after_ocr"] >= 50
+    assert "Constituicao Federal" in stats["text_sample"]
+    assert stats["chunks_summary"] == "1 enviados, 1 OK"
+
+
+def test_extract_exam_zero_questions_returns_structured_diagnostics(tmp_path: Path) -> None:
+    sample = _make_blank_pdf(tmp_path / "no_questions.pdf", pages=1)
+    client = TestClient(app)
+
+    fake_ocr_stats = {
+        "ocr_applied": True,
+        "ocr_provider": "ocr_space",
+        "ocr_fallback_used": None,
+        "pages_processed": 1,
+        "pages_total": 1,
+        "requests_used": 1,
+        "chars_before_ocr": 0,
+        "chars_after_ocr": 1842,
+        "chunks_summary": "1 enviados, 1 OK",
+        "text_sample": "Texto de exemplo lido pelo OCR sem padrao de questao reconhecido...",
+        "duration_ms": 210,
+    }
+
+    fake_empty_result = MagicMock()
+    fake_empty_result.board = "CEBRASPE"
+    fake_empty_result.questions = {}
+
+    fake_extractor = MagicMock()
+    fake_extractor.board_id = "CEBRASPE"
+    fake_extractor.extract_exam.return_value = fake_empty_result
+
+    with (
+        patch("app.needs_ocr", return_value=True),
+        patch("app.ocr_pdf_with_ocr_space", return_value=fake_ocr_stats),
+        patch("app.select_extractor", return_value=fake_extractor),
+    ):
+        res = client.post(
+            "/extract/exam",
+            files={"file": ("weird.pdf", sample.read_bytes(), "application/pdf")},
+        )
+
+    assert res.status_code == 422
+    body = res.json()
+    diag = body["diagnostics"]
+    assert diag["stage"] == "QUESTION_PARSING"
+    assert diag["ocr_applied"] is True
+    assert diag["ocr_provider"] == "ocr_space"
+    assert diag["detected_board"] == "CEBRASPE"
+    assert diag["chars_after_ocr"] == 1842
+    assert diag["chunks_summary"] == "1 enviados, 1 OK"
+    assert "Texto de exemplo" in diag["text_sample"]
+    assert "0 questões" in diag["reason"]
+
+
+def test_split_pdf_chunk_exceeds_1mb_returns_explicit_size_error(tmp_path: Path) -> None:
+    single = _make_blank_pdf(tmp_path / "huge_single.pdf", pages=1)
+    with patch("ocr_space._render_pages_bytes", return_value=b"X" * (1100 * 1024)):
+        with pytest.raises(ValueError, match=r"Chunk excedeu 1 MB \(tamanho: 1100 KB\)"):
+            split_pdf_chunks(single, max_pages=3, max_bytes=950 * 1024)
+
+
 def test_ocr_space_missing_api_key_raises_explicit_error(tmp_path: Path) -> None:
     in_pdf = _make_blank_pdf(tmp_path / "nokey.pdf", pages=1)
     out_pdf = tmp_path / "nokey_out.pdf"

@@ -17,7 +17,12 @@ from extractors.cebraspe_key import extract_cebraspe_answer_key
 from extractors.omr_cebraspe import extract_cebraspe_omr
 from extractors.registry import select_extractor
 from models import CanonicalExamImportV2, OmrItemOutput
-from ocr_space import needs_ocr, ocr_pdf_with_ocr_space
+from ocr_space import (
+    ExtractionDiagnosticError,
+    inspect_pdf_text_stats,
+    needs_ocr,
+    ocr_pdf_with_ocr_space,
+)
 
 MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "GENERIC_MC", "SINGLE_CHOICE"}
 OCR_REVIEW_WARNING = (
@@ -86,6 +91,7 @@ def _create_task() -> str:
             "message": "Aguardando processamento...",
             "result": None,
             "error": None,
+            "diagnostics": None,
             "updated_at": time.time(),
         }
     return task_id
@@ -99,6 +105,35 @@ def _update_task(task_id: str, **updates: Any) -> None:
             task["updated_at"] = time.time()
 
 
+def _build_diagnostics(
+    *,
+    stage: str,
+    ocr_applied: bool,
+    ocr_provider: str | None,
+    ocr_fallback_used: str | None = None,
+    pages_total: int = 0,
+    chars_before_ocr: int = 0,
+    chars_after_ocr: int = 0,
+    detected_board: str = "UNKNOWN",
+    chunks_summary: str = "N/A",
+    text_sample: str = "",
+    reason: str,
+) -> dict[str, Any]:
+    return {
+        "stage": stage,
+        "ocr_applied": ocr_applied,
+        "ocr_provider": ocr_provider,
+        "ocr_fallback_used": ocr_fallback_used,
+        "pages_total": pages_total,
+        "chars_before_ocr": chars_before_ocr,
+        "chars_after_ocr": chars_after_ocr,
+        "detected_board": detected_board or "UNKNOWN",
+        "chunks_summary": chunks_summary,
+        "text_sample": (text_sample or "")[:400],
+        "reason": reason,
+    }
+
+
 def _run_exam_extraction(
     raw: bytes,
     expected_questions: int,
@@ -109,28 +144,118 @@ def _run_exam_extraction(
     tmp_path = _write_temp_file(raw, suffix=".pdf")
     ocr_path: Path | None = None
     ocr_applied = False
+    ocr_fallback_used: str | None = None
     ocr_stats: dict[str, Any] | None = None
+    pages_total = 0
+    chars_before_ocr = 0
+    chars_after_ocr = 0
+    chunks_summary = "N/A (OCR não necessário)"
+    text_sample = ""
+    detected_board = "UNKNOWN"
     try:
+        try:
+            before_stats = inspect_pdf_text_stats(tmp_path)
+            pages_total = int(before_stats["pages_total"])
+            chars_before_ocr = int(before_stats["total_chars"])
+            chars_after_ocr = chars_before_ocr
+            text_sample = str(before_stats["text_sample"])
+        except Exception as exc:
+            msg = f"Falha ao abrir/ler PDF com pdfplumber: {exc}"
+            raise ExtractionDiagnosticError(
+                msg,
+                status_code=422,
+                diagnostics=_build_diagnostics(
+                    stage="PDF_READ",
+                    ocr_applied=False,
+                    ocr_provider=None,
+                    reason=msg,
+                ),
+            ) from exc
+
         effective_path = tmp_path
         if needs_ocr(tmp_path):
             if not allow_ocr:
-                raise HTTPException(status_code=429, detail=OCR_BLOCKED_DETAIL)
+                raise ExtractionDiagnosticError(
+                    OCR_BLOCKED_DETAIL,
+                    status_code=429,
+                    diagnostics=_build_diagnostics(
+                        stage="OCR_API",
+                        ocr_applied=False,
+                        ocr_provider="ocr_space",
+                        pages_total=pages_total,
+                        chars_before_ocr=chars_before_ocr,
+                        chars_after_ocr=0,
+                        chunks_summary="Bloqueado pela trava de segurança",
+                        text_sample=text_sample,
+                        reason=OCR_BLOCKED_DETAIL,
+                    ),
+                )
             ocr_applied = True
             ocr_path = _write_temp_file(b"", suffix="-ocr.pdf")
             ocr_stats = ocr_pdf_with_ocr_space(
                 tmp_path,
                 ocr_path,
+                chars_before_ocr=chars_before_ocr,
+                pages_total=pages_total,
                 on_progress=on_ocr_progress,
             )
+            ocr_fallback_used = ocr_stats.get("ocr_fallback_used")
+            chars_after_ocr = int(ocr_stats.get("chars_after_ocr", 0))
+            chunks_summary = str(ocr_stats.get("chunks_summary", "OK"))
+            text_sample = str(ocr_stats.get("text_sample", text_sample))
             effective_path = ocr_path
 
-        extractor = select_extractor(effective_path, board_hint=board_hint)
+        try:
+            extractor = select_extractor(effective_path, board_hint=board_hint)
+            detected_board = extractor.board_id
+        except Exception as exc:
+            msg = f"Falha ao detectar banca organizadora: {exc}"
+            raise ExtractionDiagnosticError(
+                msg,
+                status_code=422,
+                diagnostics=_build_diagnostics(
+                    stage="BOARD_DETECTION",
+                    ocr_applied=ocr_applied,
+                    ocr_provider="ocr_space" if ocr_applied else None,
+                    ocr_fallback_used=ocr_fallback_used,
+                    pages_total=pages_total,
+                    chars_before_ocr=chars_before_ocr,
+                    chars_after_ocr=chars_after_ocr,
+                    detected_board=detected_board,
+                    chunks_summary=chunks_summary,
+                    text_sample=text_sample,
+                    reason=msg,
+                ),
+            ) from exc
+
         effective_expected = (
             expected_questions
             if extractor.board_id == "CEBRASPE" or expected_questions != 120
             else 0
         )
-        result = extractor.extract_exam(effective_path, expected_questions=effective_expected)
+        try:
+            result = extractor.extract_exam(effective_path, expected_questions=effective_expected)
+        except Exception as exc:
+            msg = f"Erro no extrator {detected_board} ao analisar questões: {exc}"
+            raise ExtractionDiagnosticError(
+                msg,
+                status_code=422,
+                diagnostics=_build_diagnostics(
+                    stage="QUESTION_PARSING",
+                    ocr_applied=ocr_applied,
+                    ocr_provider="ocr_space" if ocr_applied else None,
+                    ocr_fallback_used=ocr_fallback_used,
+                    pages_total=pages_total,
+                    chars_before_ocr=chars_before_ocr,
+                    chars_after_ocr=chars_after_ocr,
+                    detected_board=detected_board,
+                    chunks_summary=chunks_summary,
+                    text_sample=text_sample,
+                    reason=msg,
+                ),
+            ) from exc
+
+        detected_board = result.board or detected_board
         questions = [
             {
                 "n": q.number,
@@ -144,11 +269,31 @@ def _run_exam_extraction(
             for _, q in sorted(result.questions.items())
         ]
         if not questions:
-            raise HTTPException(
+            if ocr_applied:
+                reason = (
+                    f"OCR retornou {chars_after_ocr} caracteres, mas o extrator "
+                    f"{detected_board} encontrou 0 questões compatíveis com o padrão esperado."
+                )
+            else:
+                reason = (
+                    f"PDF possui {chars_before_ocr} caracteres extraíveis, mas o extrator "
+                    f"{detected_board} encontrou 0 questões compatíveis com o padrão esperado."
+                )
+            raise ExtractionDiagnosticError(
+                reason,
                 status_code=422,
-                detail=(
-                    "Não foi possível extrair questões legíveis deste PDF mesmo após OCR (OCR.space). "
-                    "Verifique a qualidade da digitalização ou use a aba 'Importar JSON manualmente'."
+                diagnostics=_build_diagnostics(
+                    stage="QUESTION_PARSING",
+                    ocr_applied=ocr_applied,
+                    ocr_provider="ocr_space" if ocr_applied else None,
+                    ocr_fallback_used=ocr_fallback_used,
+                    pages_total=pages_total,
+                    chars_before_ocr=chars_before_ocr,
+                    chars_after_ocr=chars_after_ocr,
+                    detected_board=detected_board,
+                    chunks_summary=chunks_summary,
+                    text_sample=text_sample,
+                    reason=reason,
                 ),
             )
         materials = [
@@ -164,6 +309,10 @@ def _run_exam_extraction(
         warnings: list[str] = []
         if ocr_applied:
             warnings.append(OCR_REVIEW_WARNING)
+        if ocr_fallback_used == "parsed_text":
+            warnings.append(
+                "PDF pesquisável veio sem texto legível; aplicado fallback automático usando ParsedText da OCR.space."
+            )
         if result.board == "GENERIC_MC":
             warnings.append("Banca não identificada automaticamente; revise as questões extraídas.")
 
@@ -177,6 +326,7 @@ def _run_exam_extraction(
             "evaluation_mode": result.evaluation_mode,
             "ocr_applied": ocr_applied,
             "ocr_provider": "ocr_space" if ocr_applied else None,
+            "ocr_fallback_used": ocr_fallback_used,
             "ocr_pages_used": int(ocr_stats["pages_processed"]) if ocr_stats else 0,
             "ocr_requests_used": int(ocr_stats["requests_used"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
@@ -205,19 +355,51 @@ def _run_key_extraction(
     tmp_path = _write_temp_file(raw, suffix=".pdf")
     ocr_path: Path | None = None
     ocr_applied = False
+    ocr_fallback_used: str | None = None
     ocr_stats: dict[str, Any] | None = None
+    pages_total = 0
+    chars_before_ocr = 0
+    chars_after_ocr = 0
+    chunks_summary = "N/A (OCR não necessário)"
+    text_sample = ""
     try:
+        before_stats = inspect_pdf_text_stats(tmp_path)
+        pages_total = int(before_stats["pages_total"])
+        chars_before_ocr = int(before_stats["total_chars"])
+        chars_after_ocr = chars_before_ocr
+        text_sample = str(before_stats["text_sample"])
+
         effective_path = tmp_path
         if needs_ocr(tmp_path):
             if not allow_ocr:
-                raise HTTPException(status_code=429, detail=OCR_BLOCKED_DETAIL)
+                raise ExtractionDiagnosticError(
+                    OCR_BLOCKED_DETAIL,
+                    status_code=429,
+                    diagnostics=_build_diagnostics(
+                        stage="OCR_API",
+                        ocr_applied=False,
+                        ocr_provider="ocr_space",
+                        pages_total=pages_total,
+                        chars_before_ocr=chars_before_ocr,
+                        chars_after_ocr=0,
+                        chunks_summary="Bloqueado pela trava de segurança",
+                        text_sample=text_sample,
+                        reason=OCR_BLOCKED_DETAIL,
+                    ),
+                )
             ocr_applied = True
             ocr_path = _write_temp_file(b"", suffix="-ocr.pdf")
             ocr_stats = ocr_pdf_with_ocr_space(
                 tmp_path,
                 ocr_path,
+                chars_before_ocr=chars_before_ocr,
+                pages_total=pages_total,
                 on_progress=on_ocr_progress,
             )
+            ocr_fallback_used = ocr_stats.get("ocr_fallback_used")
+            chars_after_ocr = int(ocr_stats.get("chars_after_ocr", 0))
+            chunks_summary = str(ocr_stats.get("chunks_summary", "OK"))
+            text_sample = str(ocr_stats.get("text_sample", text_sample))
             effective_path = ocr_path
 
         extractor = select_extractor(effective_path, board_hint=board_hint)
@@ -254,6 +436,7 @@ def _run_key_extraction(
             "version_type": normalized_version,
             "ocr_applied": ocr_applied,
             "ocr_provider": "ocr_space" if ocr_applied else None,
+            "ocr_fallback_used": ocr_fallback_used,
             "ocr_pages_used": int(ocr_stats["pages_processed"]) if ocr_stats else 0,
             "ocr_requests_used": int(ocr_stats["requests_used"]) if ocr_stats else 0,
             "ocr_stats": ocr_stats,
@@ -261,7 +444,13 @@ def _run_key_extraction(
             "void_numbers": result.void_numbers,
             "missing_numbers": result.missing_numbers,
             "duplicated_numbers": result.duplicated_numbers,
-            "diagnostics": result.diagnostics,
+            "diagnostics": {
+                **result.diagnostics,
+                "chunks_summary": chunks_summary,
+                "chars_before_ocr": chars_before_ocr,
+                "chars_after_ocr": chars_after_ocr,
+                "text_sample": text_sample[:400],
+            },
             "warnings": [OCR_REVIEW_WARNING] if ocr_applied else [],
         }
     finally:
@@ -286,6 +475,7 @@ def get_task_status(task_id: str) -> dict[str, Any]:
             "message": task["message"],
             "result": task["result"],
             "error": task["error"],
+            "diagnostics": task.get("diagnostics"),
         }
 
 
@@ -333,6 +523,14 @@ async def extract_exam(
                     message="Extração concluída.",
                     result=res,
                 )
+            except ExtractionDiagnosticError as exc:
+                _update_task(
+                    task_id,
+                    status="FAILED",
+                    error=str(exc),
+                    message=str(exc),
+                    diagnostics=exc.diagnostics,
+                )
             except HTTPException as exc:
                 _update_task(
                     task_id,
@@ -342,7 +540,18 @@ async def extract_exam(
                 )
             except Exception as exc:
                 msg = f"Falha ao extrair caderno de prova: {exc}"
-                _update_task(task_id, status="FAILED", error=msg, message=msg)
+                _update_task(
+                    task_id,
+                    status="FAILED",
+                    error=msg,
+                    message=msg,
+                    diagnostics=_build_diagnostics(
+                        stage="PDF_READ",
+                        ocr_applied=False,
+                        ocr_provider=None,
+                        reason=msg,
+                    ),
+                )
 
         threading.Thread(target=_bg, daemon=True).start()
         return JSONResponse(
@@ -352,10 +561,27 @@ async def extract_exam(
 
     try:
         return _run_exam_extraction(raw, expected_questions, board_hint, allow_ocr=allow_ocr)
+    except ExtractionDiagnosticError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": str(exc), "diagnostics": exc.diagnostics},
+        )
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Falha ao extrair caderno de prova: {exc}") from exc
+        msg = f"Falha ao extrair caderno de prova: {exc}"
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": msg,
+                "diagnostics": _build_diagnostics(
+                    stage="PDF_READ",
+                    ocr_applied=False,
+                    ocr_provider=None,
+                    reason=msg,
+                ),
+            },
+        )
 
 
 @app.post("/extract/key", dependencies=[Depends(verify_worker_secret)])
@@ -405,6 +631,14 @@ async def extract_key(
                     message="Leitura do gabarito concluída.",
                     result=res,
                 )
+            except ExtractionDiagnosticError as exc:
+                _update_task(
+                    task_id,
+                    status="FAILED",
+                    error=str(exc),
+                    message=str(exc),
+                    diagnostics=exc.diagnostics,
+                )
             except HTTPException as exc:
                 _update_task(
                     task_id,
@@ -414,7 +648,18 @@ async def extract_key(
                 )
             except Exception as exc:
                 msg = f"Falha ao extrair gabarito oficial: {exc}"
-                _update_task(task_id, status="FAILED", error=msg, message=msg)
+                _update_task(
+                    task_id,
+                    status="FAILED",
+                    error=msg,
+                    message=msg,
+                    diagnostics=_build_diagnostics(
+                        stage="PDF_READ",
+                        ocr_applied=False,
+                        ocr_provider=None,
+                        reason=msg,
+                    ),
+                )
 
         threading.Thread(target=_bg, daemon=True).start()
         return JSONResponse(
@@ -426,10 +671,27 @@ async def extract_key(
         return _run_key_extraction(
             raw, expected_questions, normalized_version, board_hint, allow_ocr=allow_ocr
         )
+    except ExtractionDiagnosticError as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": str(exc), "diagnostics": exc.diagnostics},
+        )
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Falha ao extrair gabarito oficial: {exc}") from exc
+        msg = f"Falha ao extrair gabarito oficial: {exc}"
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": msg,
+                "diagnostics": _build_diagnostics(
+                    stage="PDF_READ",
+                    ocr_applied=False,
+                    ocr_provider=None,
+                    reason=msg,
+                ),
+            },
+        )
 
 
 @app.post("/extract/omr", dependencies=[Depends(verify_worker_secret)])

@@ -1,7 +1,25 @@
 import 'server-only';
+import type { ExtractionDiagnosticsJson } from '@/server/db/schema/processing';
 import { parseServerEnv } from '@/server/env';
 
 export type BoardHint = 'AUTO' | 'CEBRASPE' | 'FGV' | 'FCC' | 'VUNESP';
+
+export type ExtractionDiagnosticsDto = ExtractionDiagnosticsJson;
+
+export class WorkerExtractionError extends Error {
+  readonly diagnostics: ExtractionDiagnosticsDto | null;
+  readonly statusCode: number;
+
+  constructor(
+    message: string,
+    options?: { diagnostics?: ExtractionDiagnosticsDto | null; statusCode?: number },
+  ) {
+    super(message);
+    this.name = 'WorkerExtractionError';
+    this.diagnostics = options?.diagnostics ?? null;
+    this.statusCode = options?.statusCode ?? 422;
+  }
+}
 
 export interface WorkerOcrProgress {
   status: string;
@@ -16,6 +34,7 @@ export interface WorkerExamResponse {
   evaluation_mode?: 'TRUE_FALSE' | 'SINGLE_CHOICE' | string;
   ocr_applied?: boolean;
   ocr_provider?: string | null;
+  ocr_fallback_used?: string | null;
   ocr_pages_used?: number;
   ocr_requests_used?: number;
   questions: Array<{
@@ -112,6 +131,26 @@ interface WorkerTaskStatusResponse<T> {
   message?: string;
   result?: T | null;
   error?: string | null;
+  diagnostics?: ExtractionDiagnosticsDto | null;
+}
+
+function parseDiagnostics(raw: unknown): ExtractionDiagnosticsDto | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.stage !== 'string' || typeof obj.reason !== 'string') return null;
+  return {
+    stage: obj.stage,
+    ocr_applied: Boolean(obj.ocr_applied),
+    ocr_provider: typeof obj.ocr_provider === 'string' ? obj.ocr_provider : null,
+    ocr_fallback_used: typeof obj.ocr_fallback_used === 'string' ? obj.ocr_fallback_used : null,
+    pages_total: Number(obj.pages_total ?? 0),
+    chars_before_ocr: Number(obj.chars_before_ocr ?? 0),
+    chars_after_ocr: Number(obj.chars_after_ocr ?? 0),
+    detected_board: typeof obj.detected_board === 'string' ? obj.detected_board : 'UNKNOWN',
+    chunks_summary: typeof obj.chunks_summary === 'string' ? obj.chunks_summary : 'N/A',
+    text_sample: typeof obj.text_sample === 'string' ? obj.text_sample : '',
+    reason: obj.reason,
+  };
 }
 
 export function createExtractorWorkerClient(
@@ -155,7 +194,11 @@ export function createExtractorWorkerClient(
         return data.result;
       }
       if (data.status === 'FAILED') {
-        throw new Error(data.error || data.message || 'Falha no processamento assíncrono do PDF.');
+        const diag = parseDiagnostics(data.diagnostics);
+        throw new WorkerExtractionError(
+          data.error || data.message || 'Falha no processamento assíncrono do PDF.',
+          { diagnostics: diag, statusCode: 422 },
+        );
       }
     }
     throw new Error('Tempo limite excedido aguardando OCR/extração no worker Python.');
@@ -186,7 +229,21 @@ export function createExtractorWorkerClient(
     }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Worker Python respondeu ${res.status} em ${endpoint}: ${text}`);
+      let detail = text;
+      let diag: ExtractionDiagnosticsDto | null = null;
+      try {
+        const parsed = JSON.parse(text) as { detail?: unknown; diagnostics?: unknown };
+        if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+          detail = parsed.detail;
+        }
+        diag = parseDiagnostics(parsed.diagnostics);
+      } catch {
+        // mantem texto bruto
+      }
+      throw new WorkerExtractionError(
+        `Worker Python respondeu ${res.status} em ${endpoint}: ${detail}`,
+        { diagnostics: diag, statusCode: res.status },
+      );
     }
     return (await res.json()) as T;
   }

@@ -42,8 +42,10 @@ import {
 import {
   type BoardHint,
   createExtractorWorkerClient,
+  type ExtractionDiagnosticsDto,
   type ExtractorWorkerClient,
   type WorkerExamResponse,
+  WorkerExtractionError,
 } from './worker-client';
 
 const JOB_QUOTA_MAX_PER_HOUR = 15;
@@ -447,6 +449,8 @@ export class ProcessingJobService {
           err instanceof Error
             ? err.message
             : 'Não foi possível extrair questões legíveis deste PDF.';
+        const diagnostics: ExtractionDiagnosticsDto | null =
+          err instanceof WorkerExtractionError ? err.diagnostics : null;
         if (!examOcrQuota.allowed && (message.includes('429') || message.includes('trava'))) {
           await this.usage.recordEvent({
             provider: 'OCR_SPACE',
@@ -467,12 +471,16 @@ export class ProcessingJobService {
             progressJson: {
               stage: 'FAILED',
               completedSteps,
+              diagnostics,
               message,
             },
             updatedAt: new Date(),
           })
           .where(eq(processingJobs.id, jobId));
-        throw new Error(message);
+        throw new WorkerExtractionError(message, {
+          diagnostics,
+          statusCode: err instanceof WorkerExtractionError ? err.statusCode : 422,
+        });
       }
 
       if (examRes.questions.length === 0) {
