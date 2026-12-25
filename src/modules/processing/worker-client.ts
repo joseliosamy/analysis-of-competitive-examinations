@@ -1,5 +1,5 @@
 import 'server-only';
-import type { ExtractionDiagnosticsJson } from '@/server/db/schema/processing';
+import type { ExtractionDiagnosticsJson, GapWindowJson } from '@/server/db/schema/processing';
 import { parseServerEnv } from '@/server/env';
 
 export type BoardHint = 'AUTO' | 'CEBRASPE' | 'FGV' | 'FCC' | 'VUNESP';
@@ -51,6 +51,7 @@ export interface WorkerExamResponse {
   metadata?: WorkerExtractedMetadata | null;
   expected_questions_from_cover?: number | null;
   context_snippets?: Array<{ missing: number; after_question: number; excerpt: string }>;
+  gap_windows?: GapWindowJson[];
   diagnostics?: Record<string, unknown>;
   questions: Array<{
     n: number;

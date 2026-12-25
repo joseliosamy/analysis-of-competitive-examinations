@@ -23,7 +23,12 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { parseAnswersText } from '@/modules/processing/answer-text-parser';
-import type { AnswerInputMode, ExtractionDiagnosticsJson } from '@/server/db/schema/processing';
+import type {
+  AnswerInputMode,
+  ExtractionDiagnosticsJson,
+  StepKey,
+  StepProgressJson,
+} from '@/server/db/schema/processing';
 import { ProcessingReviewWorkspace } from './processing-review-workspace';
 import type {
   CanonicalCatalogItemDto,
@@ -96,6 +101,9 @@ export function AutoProcessingFlow() {
   const [canonicalCatalog, setCanonicalCatalog] = React.useState<CanonicalCatalogItemDto[]>([]);
   const [reviewSubMode, setReviewSubMode] = React.useState<'pending' | 'grid' | 'text'>('pending');
   const [isResuming, setIsResuming] = React.useState(false);
+  const [expandedStepsOverride, setExpandedStepsOverride] = React.useState<
+    Partial<Record<StepKey, boolean>>
+  >({});
 
   const isMultipleChoiceBoard =
     boardHint === 'FGV' || boardHint === 'FCC' || boardHint === 'VUNESP';
@@ -159,7 +167,7 @@ export function AutoProcessingFlow() {
       } catch {
         // Ignora erro transitorio no polling
       }
-    }, 2000);
+    }, 1200);
 
     return () => clearInterval(timer);
   }, [stage, job, loadReviewBundle]);
@@ -170,6 +178,7 @@ export function AutoProcessingFlow() {
     setErrorDiagnostics(null);
     setShowTechDetails(false);
     setCopiedDiag(false);
+    setExpandedStepsOverride({});
 
     if (!examFile) {
       setErrorMessage('Selecione o PDF do caderno de prova para começar.');
@@ -761,55 +770,161 @@ export function AutoProcessingFlow() {
             ) : null}
 
             <div className="space-y-2.5">
-              {[
-                {
-                  key: 'EXTRACTING_PDF',
-                  label:
-                    job.status === 'EXTRACTING_PDF' &&
-                    job.progressJson?.ocrTotalPages &&
-                    job.progressJson.ocrTotalPages > 0
-                      ? `Aplicando OCR (página ${job.progressJson.ocrPage ?? 1} de ${job.progressJson.ocrTotalPages})...`
-                      : 'Extraindo caderno',
-                },
-                {
-                  key: 'EXTRACTING_KEY',
-                  label:
-                    job.status === 'EXTRACTING_KEY' &&
-                    job.progressJson?.ocrTotalPages &&
-                    job.progressJson.ocrTotalPages > 0
-                      ? `Aplicando OCR no gabarito (página ${job.progressJson.ocrPage ?? 1} de ${job.progressJson.ocrTotalPages})...`
-                      : 'Lendo gabarito',
-                },
-                { key: 'READING_OMR', label: 'Lendo respostas' },
-                {
-                  key: 'CLASSIFYING',
-                  label:
-                    job.progressJson?.batchesTotal
+              {(
+                [
+                  {
+                    stepKey: 'EXTRACT_EXAM' as StepKey,
+                    legacyKey: 'EXTRACTING_PDF',
+                    title: 'Extraindo caderno',
+                  },
+                  {
+                    stepKey: 'EXTRACT_KEY' as StepKey,
+                    legacyKey: 'EXTRACTING_KEY',
+                    title: 'Lendo gabarito',
+                  },
+                  {
+                    stepKey: 'EXTRACT_ANSWERS' as StepKey,
+                    legacyKey: 'READING_OMR',
+                    title: 'Lendo respostas',
+                  },
+                  {
+                    stepKey: 'CLASSIFY' as StepKey,
+                    legacyKey: 'CLASSIFYING',
+                    title: job.progressJson?.batchesTotal
                       ? `Classificando assuntos (Lote ${job.progressJson.batchesDone ?? 0} de ${job.progressJson.batchesTotal})`
                       : 'Classificando assuntos',
-                },
-              ].map((stepItem) => {
-                const done = job.progressJson?.completedSteps?.includes(stepItem.key);
-                const current = job.status === stepItem.key;
+                  },
+                ] as const
+              ).map((item) => {
+                const stepData: StepProgressJson | undefined = job.progressJson?.steps?.[item.stepKey];
+                const legacyDone = Boolean(job.progressJson?.completedSteps?.includes(item.legacyKey));
+                const legacyCurrent = job.status === item.legacyKey;
+                const status = stepData?.status ?? (legacyDone ? 'COMPLETED' : legacyCurrent ? 'RUNNING' : 'PENDING');
+                const isRunning = status === 'RUNNING';
+                const isDone = status === 'COMPLETED';
+                const isFailed = status === 'FAILED';
+
+                const defaultOpen = isRunning || isFailed;
+                const isOpen =
+                  expandedStepsOverride[item.stepKey] !== undefined
+                    ? Boolean(expandedStepsOverride[item.stepKey])
+                    : defaultOpen;
+
+                const substeps =
+                  stepData?.substeps && stepData.substeps.length > 0
+                    ? stepData.substeps
+                    : isRunning
+                      ? [
+                          {
+                            label:
+                              stepData?.current_detail ||
+                              job.progressJson?.message ||
+                              (item.stepKey === 'EXTRACT_EXAM'
+                                ? 'Enviando arquivo para análise...'
+                                : `${item.title}...`),
+                            status: 'RUNNING' as const,
+                          },
+                        ]
+                      : [];
+
+                const canToggle = substeps.length > 0 || isDone || isFailed;
+
                 return (
                   <div
-                    key={stepItem.key}
-                    className={`flex items-center gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-sm ${
-                      current
-                        ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10 font-medium text-[var(--text-primary)]'
-                        : done
-                          ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] text-[var(--status-correct-fg)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)]'
+                    key={item.stepKey}
+                    className={`overflow-hidden rounded-[var(--radius-md)] border transition-colors ${
+                      isFailed
+                        ? 'border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)]'
+                        : isRunning
+                          ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10'
+                          : isDone
+                            ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]'
                     }`}
                   >
-                    {done ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    ) : current ? (
-                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <span className="h-4 w-4 shrink-0 rounded-full border border-current opacity-40" />
-                    )}
-                    <span>{stepItem.label}</span>
+                    <button
+                      type="button"
+                      disabled={!canToggle}
+                      onClick={() =>
+                        setExpandedStepsOverride((prev) => ({
+                          ...prev,
+                          [item.stepKey]: !isOpen,
+                        }))
+                      }
+                      className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm ${
+                        isFailed
+                          ? 'font-medium text-[var(--status-incorrect-fg)]'
+                          : isRunning
+                            ? 'font-medium text-[var(--text-primary)]'
+                            : isDone
+                              ? 'text-[var(--status-correct-fg)]'
+                              : 'text-[var(--text-secondary)]'
+                      } ${canToggle ? 'cursor-pointer' : 'cursor-default'}`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        {isFailed ? (
+                          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        ) : isDone ? (
+                          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        ) : isRunning ? (
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <span className="h-4 w-4 shrink-0 rounded-full border border-current opacity-40" />
+                        )}
+                        <span className="truncate">{item.title}</span>
+                      </span>
+
+                      <span className="flex shrink-0 items-center gap-2">
+                        {isDone && stepData?.summary ? (
+                          <span className="hidden text-xs opacity-90 sm:inline">
+                            {stepData.summary}
+                          </span>
+                        ) : null}
+                        {canToggle ? (
+                          isOpen ? (
+                            <ChevronUp className="h-3.5 w-3.5 opacity-70" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 opacity-70" aria-hidden="true" />
+                          )
+                        ) : null}
+                      </span>
+                    </button>
+
+                    {/* Cascata com transicao suave em CSS grid-template-rows */}
+                    <div
+                      className={`grid transition-[grid-template-rows] duration-300 ease-in-out motion-reduce:transition-none ${
+                        isOpen && substeps.length > 0 ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+                      }`}
+                    >
+                      <div className="overflow-hidden">
+                        <ul className="space-y-1.5 border-t border-current/15 bg-black/[0.03] px-4 py-2.5 text-xs dark:bg-black/20">
+                          {isDone && stepData?.summary ? (
+                            <li className="font-medium sm:hidden">{stepData.summary}</li>
+                          ) : null}
+                          {substeps.map((sub, subIdx) => (
+                            <li
+                              key={`${item.stepKey}-sub-${subIdx}`}
+                              className={`flex items-start gap-2 ${
+                                sub.status === 'FAILED'
+                                  ? 'font-medium text-[var(--status-incorrect-fg)]'
+                                  : sub.status === 'RUNNING'
+                                    ? 'font-medium text-[var(--text-primary)]'
+                                    : 'text-[var(--text-secondary)]'
+                              }`}
+                            >
+                              {sub.status === 'FAILED' ? (
+                                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              ) : sub.status === 'RUNNING' ? (
+                                <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                              )}
+                              <span className="break-words">{sub.label}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
                   </div>
                 );
               })}

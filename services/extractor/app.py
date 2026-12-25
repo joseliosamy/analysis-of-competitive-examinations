@@ -173,6 +173,104 @@ def _build_context_snippets(
     return snippets
 
 
+def build_gap_windows(
+    full_clean_text: str,
+    questions: list[dict[str, Any]],
+    missing_numbers: list[int],
+    *,
+    max_window_chars: int = 3500,
+    margin_chars: int = 180,
+) -> list[dict[str, Any]]:
+    """Agrupa lacunas contíguas e recorta o texto limpo entre a questão anterior e a próxima."""
+    if not missing_numbers or not (full_clean_text or "").strip():
+        return []
+
+    sorted_missing = sorted(set(int(n) for n in missing_numbers if int(n) > 0))
+    if not sorted_missing:
+        return []
+
+    # Agrupa lacunas contiguas ou proximas sem questao extraida entre elas
+    by_n = {int(q["n"]): q for q in questions}
+    groups: list[list[int]] = []
+    cur_group: list[int] = [sorted_missing[0]]
+    for num in sorted_missing[1:]:
+        prev = cur_group[-1]
+        has_extracted_between = any(k in by_n for k in range(prev + 1, num))
+        if not has_extracted_between and (num - prev) <= 3:
+            cur_group.append(num)
+        else:
+            groups.append(cur_group)
+            cur_group = [num]
+    groups.append(cur_group)
+
+    def _find_anchor(q_data: dict[str, Any] | None, *, prefer_end: bool) -> int | None:
+        if not q_data:
+            return None
+        alts = q_data.get("a") or []
+        candidates: list[str] = []
+        if prefer_end and alts:
+            last_alt = str(alts[-1][1] or "").strip()
+            if len(last_alt) >= 12:
+                candidates.append(last_alt[-40:])
+        stem = str(q_data.get("s") or "").strip()
+        if len(stem) >= 12:
+            candidates.append(stem[-40:] if prefer_end else stem[:40])
+        if not prefer_end and alts:
+            first_alt = str(alts[0][1] or "").strip()
+            if len(first_alt) >= 12:
+                candidates.append(first_alt[:40])
+
+        for cand in candidates:
+            probe = cand.strip()
+            if len(probe) < 8:
+                continue
+            idx = full_clean_text.find(probe)
+            if idx != -1:
+                return idx + len(probe) if prefer_end else idx
+        return None
+
+    text_len = len(full_clean_text)
+    windows: list[dict[str, Any]] = []
+    for group in groups:
+        first_missing = group[0]
+        last_missing = group[-1]
+
+        prev_n = first_missing - 1
+        while prev_n >= 1 and prev_n not in by_n:
+            prev_n -= 1
+        next_n = last_missing + 1
+        max_q = max(by_n.keys(), default=last_missing)
+        while next_n <= max_q and next_n not in by_n:
+            next_n += 1
+
+        start_pos = _find_anchor(by_n.get(prev_n), prefer_end=True)
+        end_pos = _find_anchor(by_n.get(next_n), prefer_end=False)
+
+        if start_pos is None:
+            start_pos = 0
+        else:
+            start_pos = max(0, start_pos - margin_chars)
+
+        if end_pos is None or end_pos <= start_pos:
+            end_pos = min(text_len, start_pos + max_window_chars)
+        else:
+            end_pos = min(text_len, end_pos + margin_chars)
+
+        snippet = full_clean_text[start_pos:end_pos].strip()
+        if len(snippet) > max_window_chars:
+            snippet = snippet[:max_window_chars]
+
+        if snippet:
+            windows.append(
+                {
+                    "missing_numbers": group,
+                    "text_window": snippet,
+                }
+            )
+
+    return windows
+
+
 def _run_exam_extraction(
     raw: bytes,
     expected_questions: int,
@@ -418,6 +516,27 @@ def _run_exam_extraction(
         )
         context_snippets = _build_context_snippets(questions, missing_for_snippets)
 
+        # Extrai texto limpo completo para gerar gap_windows caso faltem questoes
+        full_clean_text = clean_ocr_text or ""
+        if not full_clean_text and missing_for_snippets:
+            try:
+                page_chunks: list[str] = []
+                import pdfplumber as _pdfp
+                from ocr_space import sanitize_exam_text as _sanitize_text
+
+                with _pdfp.open(effective_path) as _pdf:
+                    for _p in _pdf.pages:
+                        page_chunks.append(_sanitize_text(_p.extract_text() or ""))
+                full_clean_text = "\n".join(c for c in page_chunks if c)
+            except Exception:
+                full_clean_text = ""
+
+        gap_windows = (
+            build_gap_windows(full_clean_text, questions, missing_for_snippets)
+            if missing_for_snippets
+            else []
+        )
+
         return {
             "ok": True,
             "board": result.board,
@@ -431,6 +550,7 @@ def _run_exam_extraction(
             "metadata": metadata,
             "expected_questions_from_cover": expected_from_cover,
             "context_snippets": context_snippets,
+            "gap_windows": gap_windows,
             "questions": questions,
             "materials": materials,
             "missing_numbers": result.missing_numbers,

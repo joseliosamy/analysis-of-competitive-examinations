@@ -16,6 +16,8 @@ import {
   type OmrCropReferenceJson,
   type ProcessingJobRecord,
   type ProcessingStorageKeysJson,
+  type StepKey,
+  type StepProgressJson,
 } from '@/server/db/schema';
 import { loadCanonicalTaxonomyCatalog } from '@/server/db/seeds/canonical-taxonomy';
 import { UsageTelemetryService } from '@/modules/usage/service';
@@ -33,6 +35,11 @@ import {
 } from './classifier';
 import { runBatchedClassification } from './classifier/batch-runner';
 import { recomputeDraftValidation } from './draft-utils';
+import {
+  createGeminiGapRecoveryProvider,
+  type GapRecoveryProvider,
+  groupGapWindowsIntoBatches,
+} from './gap-recovery';
 import {
   buildCanonicalV2ExportPayload,
   findReusableExamBySha256,
@@ -168,6 +175,7 @@ export class ProcessingJobService {
   private readonly storage: StorageProvider;
   private readonly worker: ExtractorWorkerClient;
   private readonly classifier?: TaxonomyClassifier;
+  private readonly gapRecoveryProvider: GapRecoveryProvider | null;
   private readonly usage: UsageTelemetryService;
 
   constructor(
@@ -176,11 +184,16 @@ export class ProcessingJobService {
       storage?: StorageProvider;
       worker?: ExtractorWorkerClient;
       classifier?: TaxonomyClassifier;
+      gapRecoveryProvider?: GapRecoveryProvider | null;
     },
   ) {
     this.storage = deps?.storage ?? getStorageProvider();
     this.worker = deps?.worker ?? createExtractorWorkerClient();
     this.classifier = deps?.classifier;
+    this.gapRecoveryProvider =
+      deps && 'gapRecoveryProvider' in deps
+        ? (deps.gapRecoveryProvider ?? null)
+        : createGeminiGapRecoveryProvider();
     this.usage = new UsageTelemetryService(db);
   }
 
@@ -317,6 +330,48 @@ export class ProcessingJobService {
     const keys = job.storageKeysJson ?? {};
     const warnings: string[] = [...(job.warningsJson ?? [])];
     const completedSteps: string[] = [];
+    const stepsState: Record<StepKey, StepProgressJson> = {
+      EXTRACT_EXAM: { status: 'PENDING', summary: null, current_detail: null, substeps: [] },
+      EXTRACT_KEY: { status: 'PENDING', summary: null, current_detail: null, substeps: [] },
+      EXTRACT_ANSWERS: { status: 'PENDING', summary: null, current_detail: null, substeps: [] },
+      CLASSIFY: { status: 'PENDING', summary: null, current_detail: null, substeps: [] },
+    };
+
+    const setStepSubstep = (step: StepKey, label: string, markPreviousDone = true) => {
+      const s = stepsState[step];
+      s.status = 'RUNNING';
+      s.current_detail = label;
+      if (markPreviousDone) {
+        for (const sub of s.substeps) {
+          if (sub.status === 'RUNNING') sub.status = 'COMPLETED';
+        }
+      }
+      if (!s.substeps.some((sub) => sub.label === label)) {
+        s.substeps.push({ label, status: 'RUNNING' });
+      }
+    };
+
+    const completeStep = (step: StepKey, summary: string) => {
+      const s = stepsState[step];
+      for (const sub of s.substeps) {
+        if (sub.status === 'RUNNING') sub.status = 'COMPLETED';
+      }
+      s.status = 'COMPLETED';
+      s.summary = summary;
+      s.current_detail = null;
+    };
+
+    const failStep = (step: StepKey, detail: string) => {
+      const s = stepsState[step];
+      for (const sub of s.substeps) {
+        if (sub.status === 'RUNNING') sub.status = 'FAILED';
+      }
+      s.status = 'FAILED';
+      s.current_detail = detail;
+      if (!s.substeps.some((sub) => sub.status === 'FAILED')) {
+        s.substeps.push({ label: detail, status: 'FAILED' });
+      }
+    };
 
     if (!keys.examPdfKey) {
       throw new Error('Arquivo do caderno de prova não informado.');
@@ -350,6 +405,7 @@ export class ProcessingJobService {
     let examWorkerDiag: Record<string, unknown> = {};
     let examContextSnippets: Array<{ missing: number; after_question: number; excerpt: string }> =
       [];
+    let examGapWindows: Array<{ missing_numbers: number[]; text_window: string }> = [];
     let extractedReviewRequired: number[] = [];
     let extractedQuestions: Array<{
       n: number;
@@ -360,6 +416,7 @@ export class ProcessingJobService {
       materialRefs: string[];
       officialStatus: string;
       officialValue: string | null;
+      recoveredByAi?: boolean;
     }> = [];
     let extractedMaterials: Array<{
       id: string;
@@ -380,14 +437,17 @@ export class ProcessingJobService {
       }
       extractedMaterials = reused.materials;
       completedSteps.push('REUSED_EXAM_SOURCE');
+      completeStep('EXTRACT_EXAM', `${extractedQuestions.length} questões reaproveitadas`);
+      completeStep('EXTRACT_KEY', 'Gabarito reaproveitado da base');
     } else {
+      setStepSubstep('EXTRACT_EXAM', 'Verificando camada de texto do PDF...');
       await this.db
         .update(processingJobs)
         .set({
           status: 'EXTRACTING_PDF',
           examFileSha256: examSha256,
           keyFileSha256: keySha256,
-          progressJson: { stage: 'EXTRACTING_PDF', completedSteps },
+          progressJson: { stage: 'EXTRACTING_PDF', completedSteps, steps: stepsState },
           updatedAt: new Date(),
         })
         .where(eq(processingJobs.id, jobId));
@@ -404,6 +464,11 @@ export class ProcessingJobService {
             asyncMode: true,
             allowOcr: examOcrQuota.allowed,
             onProgress: async (progress) => {
+              const detail =
+                progress.status === 'RUNNING_OCR' && progress.totalPages > 0
+                  ? `Aplicando leitura OCR nas páginas escaneadas (${progress.page} de ${progress.totalPages})...`
+                  : progress.message || 'Identificando questões e metadados da prova...';
+              setStepSubstep('EXTRACT_EXAM', detail);
               await this.db
                 .update(processingJobs)
                 .set({
@@ -411,13 +476,11 @@ export class ProcessingJobService {
                   progressJson: {
                     stage: 'EXTRACTING_PDF',
                     completedSteps,
+                    steps: stepsState,
                     ocrApplied: progress.status === 'RUNNING_OCR',
                     ocrPage: progress.page || undefined,
                     ocrTotalPages: progress.totalPages || undefined,
-                    message:
-                      progress.status === 'RUNNING_OCR' && progress.totalPages > 0
-                        ? `Aplicando OCR (página ${progress.page} de ${progress.totalPages})...`
-                        : progress.message || 'Extraindo caderno...',
+                    message: detail,
                   },
                   updatedAt: new Date(),
                 })
@@ -526,6 +589,7 @@ export class ProcessingJobService {
       examOcrFallbackUsed = examRes.ocr_fallback_used ?? null;
       examWorkerDiag = examRes.diagnostics ?? {};
       examContextSnippets = examRes.context_snippets ?? [];
+      examGapWindows = examRes.gap_windows ?? [];
       if (examRes.evaluation_mode === 'SINGLE_CHOICE') {
         detectedMode = 'SINGLE_CHOICE';
       } else if (examRes.evaluation_mode === 'TRUE_FALSE') {
@@ -533,16 +597,19 @@ export class ProcessingJobService {
       }
       extractedMaterials = examRes.materials;
       extractedReviewRequired = examRes.review_required ?? [];
+      setStepSubstep('EXTRACT_EXAM', 'Identificando questões e metadados da prova...');
+      completeStep('EXTRACT_EXAM', `${examRes.questions.length} questões extraídas`);
       completedSteps.push('EXTRACTING_PDF');
       warnings.push(...examRes.warnings);
 
       const keyMap = new Map<number, { status: string; value: string | null }>();
       if (keyBytes) {
+        setStepSubstep('EXTRACT_KEY', 'Lendo tabela do gabarito oficial...');
         await this.db
           .update(processingJobs)
           .set({
             status: 'EXTRACTING_KEY',
-            progressJson: { stage: 'EXTRACTING_KEY', completedSteps },
+            progressJson: { stage: 'EXTRACTING_KEY', completedSteps, steps: stepsState },
             updatedAt: new Date(),
           })
           .where(eq(processingJobs.id, jobId));
@@ -617,8 +684,12 @@ export class ProcessingJobService {
         for (const item of keyRes.items) {
           keyMap.set(item.n, { status: item.status, value: item.value });
         }
+        setStepSubstep('EXTRACT_KEY', 'Vinculando respostas oficiais às questões...');
+        completeStep('EXTRACT_KEY', `Gabarito lido (${keyRes.items.length} itens)`);
         completedSteps.push('EXTRACTING_KEY');
         warnings.push(...keyRes.warnings);
+      } else {
+        completeStep('EXTRACT_KEY', 'Sem arquivo de gabarito');
       }
 
       extractedQuestions = examRes.questions.map((q) => {
@@ -635,22 +706,158 @@ export class ProcessingJobService {
         };
       });
 
-      // TRAVA DE COMPLETUDE (Fail-Fast antes da IA):
-      // So avanca para a classificacao Gemini se TODAS as questoes foram capturadas.
-      const maxExtractedN = extractedQuestions.reduce((acc, q) => Math.max(acc, q.n), 0);
-      const expectedTotal = Math.max(keyMap.size, expectedFromCover ?? 0, maxExtractedN);
-      const presentNumbers = new Set(extractedQuestions.map((q) => q.n));
-      const missingNumbers: number[] = [];
-      for (let n = 1; n <= expectedTotal; n += 1) {
-        if (!presentNumbers.has(n)) {
-          missingNumbers.push(n);
+      const computeMissing = () => {
+        const maxExtractedN = extractedQuestions.reduce((acc, q) => Math.max(acc, q.n), 0);
+        const expected = Math.max(keyMap.size, expectedFromCover ?? 0, maxExtractedN);
+        const present = new Set(extractedQuestions.map((q) => q.n));
+        const missing: number[] = [];
+        for (let n = 1; n <= expected; n += 1) {
+          if (!present.has(n)) missing.push(n);
+        }
+        return { expectedTotal: expected, missingNumbers: missing };
+      };
+
+      let { expectedTotal, missingNumbers } = computeMissing();
+      let recoveredByAiCount = 0;
+      const gapRecoveryWarnings: string[] = [];
+
+      // RESGATE CIRURGICO POR IA (AI Gap Recovery)
+      if (
+        expectedTotal > 0 &&
+        missingNumbers.length > 0 &&
+        examGapWindows.length > 0 &&
+        this.gapRecoveryProvider
+      ) {
+        setStepSubstep(
+          'EXTRACT_EXAM',
+          `Recuperando ${missingNumbers.length} questões faltantes com IA...`,
+        );
+        await this.db
+          .update(processingJobs)
+          .set({
+            status: 'EXTRACTING_PDF',
+            progressJson: {
+              stage: 'EXTRACTING_PDF',
+              completedSteps,
+              steps: stepsState,
+              message: `Recuperando ${missingNumbers.length} questões faltantes com IA...`,
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(processingJobs.id, jobId));
+
+        const missingSet = new Set(missingNumbers);
+        const filteredWindows = examGapWindows
+          .map((w) => ({
+            missing_numbers: w.missing_numbers.filter((n) => missingSet.has(n)),
+            text_window: w.text_window,
+          }))
+          .filter((w) => w.missing_numbers.length > 0 && w.text_window.trim().length > 0);
+
+        const batches = groupGapWindowsIntoBatches(filteredWindows, 5);
+        const existingNumbers = new Set(extractedQuestions.map((q) => q.n));
+
+        for (const batch of batches) {
+          const quota = await this.usage.checkGeminiQuota();
+          if (!quota.allowed) {
+            await this.usage.recordEvent({
+              provider: 'GEMINI',
+              operation: 'GAP_RECOVERY',
+              status: 'BLOCKED_BY_LIMIT',
+              metadata: { jobId, missingNumbers: batch.missingNumbers, reason: quota.reason },
+            });
+            gapRecoveryWarnings.push(
+              quota.reason ?? 'Resgate por IA pausado pela trava do plano gratuito.',
+            );
+            break;
+          }
+
+          const startMs = Date.now();
+          try {
+            const recovered = await this.gapRecoveryProvider.recoverGapBatch({
+              missingNumbers: batch.missingNumbers,
+              windows: batch.windows,
+              evaluationMode: detectedMode,
+            });
+            await this.usage.recordEvent({
+              provider: 'GEMINI',
+              operation: 'GAP_RECOVERY',
+              status:
+                recovered.warnings.length > 0 && recovered.questions.length === 0
+                  ? 'ERROR'
+                  : 'SUCCESS',
+              inputTokens: recovered.inputTokens,
+              outputTokens: recovered.outputTokens,
+              durationMs: Date.now() - startMs,
+              metadata: {
+                jobId,
+                model: recovered.model,
+                requested: batch.missingNumbers,
+                recoveredCount: recovered.questions.length,
+              },
+            });
+            gapRecoveryWarnings.push(...recovered.warnings);
+
+            for (const rq of recovered.questions) {
+              if (!existingNumbers.has(rq.n)) {
+                const k = keyMap.get(rq.n);
+                extractedQuestions.push({
+                  n: rq.n,
+                  questionType: rq.questionType,
+                  statement: rq.statement,
+                  alternatives: rq.alternatives,
+                  pages: [],
+                  materialRefs: [],
+                  officialStatus: k?.status ?? 'UNKNOWN',
+                  officialValue: k?.value ?? null,
+                  recoveredByAi: true,
+                });
+                existingNumbers.add(rq.n);
+                recoveredByAiCount += 1;
+              }
+            }
+          } catch (recErr) {
+            const msg = recErr instanceof Error ? recErr.message : String(recErr);
+            await this.usage.recordEvent({
+              provider: 'GEMINI',
+              operation: 'GAP_RECOVERY',
+              status: 'ERROR',
+              durationMs: Date.now() - startMs,
+              metadata: { jobId, error: msg.slice(0, 200) },
+            });
+            gapRecoveryWarnings.push(`Erro no resgate IA: ${msg}`);
+          }
+        }
+
+        if (recoveredByAiCount > 0) {
+          extractedQuestions.sort((a, b) => a.n - b.n);
+          warnings.push(
+            `${recoveredByAiCount} questão(ões) faltante(s) recuperada(s) via resgate cirúrgico com IA. Revise os enunciados antes de confirmar.`,
+          );
+          warnings.push(...gapRecoveryWarnings);
+          const recalc = computeMissing();
+          expectedTotal = recalc.expectedTotal;
+          missingNumbers = recalc.missingNumbers;
+        } else if (gapRecoveryWarnings.length > 0) {
+          warnings.push(...gapRecoveryWarnings);
         }
       }
 
+      setStepSubstep('EXTRACT_EXAM', 'Conferindo total de questões extraídas...');
+
+      // TRAVA DE COMPLETUDE (Fail-Fast antes da IA de classificação)
       if (expectedTotal > 0 && (missingNumbers.length > 0 || extractedQuestions.length < expectedTotal)) {
         const previewMissing = missingNumbers.slice(0, 20).join(', ');
         const suffix = missingNumbers.length > 20 ? `, ... (+${missingNumbers.length - 20})` : '';
-        const message = `Extração incompleta: foram capturadas ${extractedQuestions.length} de ${expectedTotal} questões (faltando: ${previewMissing || 'verifique numeração'}${suffix}). O processamento foi interrompido antes da classificação por IA para evitar consumo desnecessário.`;
+        const recoveryNote =
+          recoveredByAiCount > 0
+            ? ` (${recoveredByAiCount} foram recuperadas pela IA, mas ainda faltam ${missingNumbers.length}).`
+            : '';
+        const message = `Extração incompleta: foram capturadas ${extractedQuestions.length} de ${expectedTotal} questões (faltando: ${previewMissing || 'verifique numeração'}${suffix})${recoveryNote} O processamento foi interrompido antes da classificação por IA para evitar consumo desnecessário.`;
+        failStep(
+          'EXTRACT_EXAM',
+          `Faltam ${missingNumbers.length} questões (${extractedQuestions.length}/${expectedTotal})`,
+        );
         const incompleteDiagnostics: ExtractionDiagnosticsDto = {
           stage: 'INCOMPLETE_EXTRACTION',
           ocr_applied: examOcrApplied,
@@ -665,8 +872,10 @@ export class ProcessingJobService {
           reason: message,
           extracted_count: extractedQuestions.length,
           expected_total: expectedTotal,
+          recovered_by_ai_count: recoveredByAiCount,
           missing_question_numbers: missingNumbers,
           context_snippets: examContextSnippets,
+          ...(gapRecoveryWarnings.length > 0 ? { gap_recovery_warnings: gapRecoveryWarnings } : {}),
         };
         warnings.push(message);
         await this.db
@@ -680,6 +889,7 @@ export class ProcessingJobService {
             progressJson: {
               stage: 'FAILED',
               completedSteps,
+              steps: stepsState,
               diagnostics: incompleteDiagnostics,
               message,
             },
@@ -691,6 +901,12 @@ export class ProcessingJobService {
           statusCode: 422,
         });
       }
+      completeStep(
+        'EXTRACT_EXAM',
+        recoveredByAiCount > 0
+          ? `${extractedQuestions.length} questões (${recoveredByAiCount} recuperadas com IA)`
+          : `${extractedQuestions.length} questões extraídas`,
+      );
     }
 
     // 2. Processa a tentativa conforme answer_input_mode (OMR | TEXT | MANUAL)
@@ -699,11 +915,12 @@ export class ProcessingJobService {
     let effectiveMode: AnswerInputMode = job.answerInputMode as AnswerInputMode;
 
     if (effectiveMode === 'OMR' && keys.answerSheetKey) {
+      setStepSubstep('EXTRACT_ANSWERS', 'Lendo marcações da folha de respostas...');
       await this.db
         .update(processingJobs)
         .set({
           status: 'READING_OMR',
-          progressJson: { stage: 'READING_OMR', completedSteps },
+          progressJson: { stage: 'READING_OMR', completedSteps, steps: stepsState },
           updatedAt: new Date(),
         })
         .where(eq(processingJobs.id, jobId));
@@ -736,14 +953,17 @@ export class ProcessingJobService {
             'Não foi possível ler a folha automaticamente. Informe suas respostas via texto ou grade manual.',
         );
         effectiveMode = 'MANUAL';
+        completeStep('EXTRACT_ANSWERS', 'Grade manual preparada (fallback OMR)');
       } else {
         for (const item of omrRes.items) {
           attemptsByNumber.set(item.n, { status: item.status, value: item.value });
         }
         omrCrops.push(...omrRes.crops);
         completedSteps.push('READING_OMR');
+        completeStep('EXTRACT_ANSWERS', `${omrRes.items.length} respostas lidas via OMR`);
       }
     } else if (effectiveMode === 'TEXT' && keys.rawAnswersText) {
+      setStepSubstep('EXTRACT_ANSWERS', 'Processando respostas informadas em texto...');
       const parsed = parseAnswersText(keys.rawAnswersText, extractedQuestions.length, {
         questionType: detectedMode,
       });
@@ -752,6 +972,9 @@ export class ProcessingJobService {
       }
       warnings.push(...parsed.errors);
       completedSteps.push('TEXT_ANSWERS_PARSED');
+      completeStep('EXTRACT_ANSWERS', `${parsed.items.length} respostas lidas do texto`);
+    } else {
+      completeStep('EXTRACT_ANSWERS', 'Preparando grade manual de respostas');
     }
 
     // 3. Monta e valida rascunho canonico v2.0 com metadados deterministicos da capa/cabecalho
@@ -852,6 +1075,7 @@ export class ProcessingJobService {
     let batchesTotal: number | undefined;
 
     if (allReusedClassified) {
+      completeStep('CLASSIFY', 'Assuntos reaproveitados da base');
       await this.usage.recordEvent({
         provider: 'GEMINI',
         operation: 'CACHE_HIT',
@@ -859,6 +1083,7 @@ export class ProcessingJobService {
         metadata: { jobId, examFileSha256: examSha256 },
       });
     } else {
+      setStepSubstep('CLASSIFY', 'Preparando catálogo de matérias...');
       let activeClassifier: TaxonomyClassifier | null = null;
       try {
         activeClassifier = this.classifier ?? getTaxonomyClassifier();
@@ -873,12 +1098,27 @@ export class ProcessingJobService {
         });
         warnings.push(classifierError);
         finalMessage = `Classificação não executada: ${classifierError}`;
+        failStep('CLASSIFY', classifierError);
       }
 
       if (activeClassifier) {
         classifierProvider = activeClassifier.providerName;
         classifierModel = activeClassifier.modelName;
         completedSteps.push('CLASSIFYING');
+        await this.db
+          .update(processingJobs)
+          .set({
+            status: 'CLASSIFYING',
+            progressJson: {
+              stage: 'CLASSIFYING',
+              completedSteps,
+              steps: stepsState,
+              message: 'Preparando catálogo de matérias...',
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(processingJobs.id, jobId));
+
         const clsOutcome = await runBatchedClassification(
           this.db,
           jobId,
@@ -892,6 +1132,21 @@ export class ProcessingJobService {
         batchesDone = clsOutcome.batchesDoneTotal;
         batchesTotal = clsOutcome.batchesTotal;
         classifierError = clsOutcome.pausedReason;
+        if (clsOutcome.suggestionsCreated > 0) {
+          setStepSubstep('CLASSIFY', 'Salvando novos assuntos identificados...');
+        }
+        if (clsOutcome.completed) {
+          completeStep(
+            'CLASSIFY',
+            `${clsOutcome.classifiedCount}/${draftPayload.questions.length} questões classificadas`,
+          );
+        } else {
+          failStep(
+            'CLASSIFY',
+            clsOutcome.pausedReason ??
+              `Pausado no lote ${clsOutcome.batchesDoneTotal}/${clsOutcome.batchesTotal}`,
+          );
+        }
         finalMessage = clsOutcome.completed
           ? `Classificação concluída via ${classifierProvider} (${clsOutcome.classifiedCount}/${draftPayload.questions.length}).`
           : `Classificação pausada via ${classifierProvider} (${clsOutcome.batchesDoneTotal}/${clsOutcome.batchesTotal}): ${clsOutcome.pausedReason}`;
@@ -917,6 +1172,7 @@ export class ProcessingJobService {
         progressJson: {
           stage: finalStatus,
           completedSteps,
+          steps: stepsState,
           ...(batchesDone !== undefined ? { batchesDone } : {}),
           ...(batchesTotal !== undefined ? { batchesTotal } : {}),
           classifierProvider,
