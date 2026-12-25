@@ -179,3 +179,21 @@ def test_metadata_extractor_detects_real_ibge_2010_horizontal_10_ranges_100pts()
     assert rules[2] == {"from": 11, "to": 15, "weight": 1.5}
     assert rules[3] == {"from": 16, "to": 20, "weight": 2.5}
     assert rules[9] == {"from": 46, "to": 50, "weight": 4.0}
+
+
+def test_metadata_extractor_detects_real_ibge_2010_vertical_ocr_10_ranges_100pts() -> None:
+    cover = (
+        "IBGE\nGabarito\nProva Branca\ncenso\n2010\nRECENSEADOR\n"
+        "a) este caderno, com os enunciados das 50 questões objetivas, com a seguinte distribuição:\n"
+        "LÍNGUA\nPORTUGUESA\nQuestões\nPontos\n1 a 5\n1,0\n6 a 10\n2,0\n"
+        "MATEMÁTICA\nQuestões\nPontos\n11 a 15\n1,5\n16 a 20\n2,5\n"
+        "CONHECIMENTOS GERAIS\nQuestões\nPontos\n21 a 25\n1,0\n26 a 30\n2,0\n"
+        "CONHECIMENTOS TÉCNICOS\nQuestões\nPontos\n31 a 35\n1,0\n36 a 40\n2,0\n41 a 45\n3,0\n46 a 50\n4,0\n"
+    )
+    meta = extract_exam_metadata(cover)
+    rules = meta["weight_rules"]
+    assert len(rules) == 10
+    total_pts = sum((r["to"] - r["from"] + 1) * r["weight"] for r in rules)
+    assert total_pts == 100.0
+    assert rules[0] == {"from": 1, "to": 5, "weight": 1.0}
+    assert rules[9] == {"from": 46, "to": 50, "weight": 4.0}

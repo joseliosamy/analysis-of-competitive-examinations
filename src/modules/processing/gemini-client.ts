@@ -50,7 +50,7 @@ const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
 const FALLBACK_TRIGGER_STATUSES = new Set([429, 503]);
 const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 403, 404]);
 const MAX_RETRY_AFTER_MS = 12_000;
-const DEFAULT_BASE_DELAYS_MS = [2000, 5000, 10_000];
+const DEFAULT_BASE_DELAYS_MS = [2000, 4000, 7000];
 
 const defaultSleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)));
@@ -93,12 +93,12 @@ export function resolveGeminiFallbackModels(
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+  } else if (normalizedPrimary === 'gemini-3.5-flash-lite') {
+    candidates = ['gemini-2.5-flash-lite', 'gemini-3-flash-preview'];
   } else if (normalizedPrimary.includes('flash-lite')) {
-    candidates = ['gemini-2.5-flash'];
-  } else if (normalizedPrimary === 'gemini-2.5-flash') {
-    candidates = ['gemini-2.5-flash-lite'];
+    candidates = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
   } else {
-    candidates = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+    candidates = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
   }
 
   const seen = new Set<string>([normalizedPrimary]);
@@ -139,7 +139,7 @@ export async function callGeminiWithRetry(
   const fetchImpl = options.fetchFn ?? fetch;
   const sleep = options.sleepFn ?? defaultSleep;
   const baseDelays = options.baseDelaysMs ?? DEFAULT_BASE_DELAYS_MS;
-  const maxPrimaryAttempts = Math.max(1, options.maxRetries ?? 3);
+  const maxPrimaryAttempts = Math.max(1, options.maxRetries ?? 4);
 
   const primaryModel = options.model.trim();
   const fallbackList =
@@ -205,7 +205,14 @@ export async function callGeminiWithRetry(
         lastError = `Gemini ${options.operation} HTTP ${response.status} (modelo=${currentModel}): ${errText.slice(0, 200)}`;
         lastRetryAfterMs = parseRetryAfterHeader(response.headers.get('retry-after'));
 
-        // Nunca faz retry em erros definitivos (400, 401, 403, 404)
+        // Se um modelo de fallback retornar 404 (modelo descontinuado/indisponivel na conta),
+        // pula imediatamente para o proximo fallback da cadeia em vez de abortar tudo.
+        if (isFallback && response.status === 404) {
+          shouldTryFallback = true;
+          break;
+        }
+
+        // Nunca faz retry em erros definitivos (400, 401, 403, 404 no modelo principal)
         if (NON_RETRYABLE_HTTP_STATUSES.has(response.status)) {
           return {
             ok: false,
