@@ -302,6 +302,7 @@ export function AppShell({
           {/* Esquerda: Logo compacta */}
           <Link
             href="/provas"
+            prefetch={true}
             title="Concurso Analytics"
             className={cn(
               'flex h-11 shrink-0 items-center gap-2 rounded-full pr-3.5 pl-2 transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none lg:h-12 lg:gap-2.5 lg:pr-4 lg:pl-2.5',
@@ -353,6 +354,7 @@ export function AppShell({
                       linkRefs.current[item.href] = el;
                     }}
                     href={item.href}
+                    prefetch={true}
                     title={inMaint ? `${item.label} — Em manutenção` : item.label}
                     aria-current={active ? 'page' : undefined}
                     className={cn(
@@ -383,6 +385,7 @@ export function AppShell({
 
             <Link
               href="/provas/nova"
+              prefetch={true}
               aria-current={isAddActive ? 'page' : undefined}
               className={cn(
                 'inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-[var(--brand-primary)] px-3 text-xs font-semibold whitespace-nowrap text-white shadow-[0_6px_22px_-4px_var(--accent-prism-glow)] transition-all hover:bg-[var(--brand-primary-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none motion-reduce:transition-none lg:h-12 lg:gap-2 lg:px-4 lg:text-sm',
@@ -511,6 +514,7 @@ export function AppShell({
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={true}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   'flex flex-col items-center justify-center gap-0.5 rounded-full px-1 py-1.5 text-[10px] font-medium whitespace-nowrap transition-colors motion-reduce:transition-none',
@@ -533,6 +537,7 @@ export function AppShell({
 
           <Link
             href="/provas/nova"
+            prefetch={true}
             aria-current={isAddActive ? 'page' : undefined}
             className="flex flex-col items-center justify-center gap-0.5 rounded-full bg-[var(--brand-primary)] px-1 py-1.5 text-[10px] font-semibold whitespace-nowrap text-white shadow-[0_4px_14px_-2px_var(--accent-prism-glow)]"
           >

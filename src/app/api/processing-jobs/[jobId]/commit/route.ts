@@ -1,4 +1,10 @@
 import { NextResponse } from 'next/server';
+import {
+  invalidateAdminUsageCache,
+  invalidateTaxonomyCache,
+  invalidateTenantExamCache,
+  invalidateTenantTaxonomyCache,
+} from '@/lib/cache/tags';
 import { CommitBlockedError, ProcessingJobService } from '@/modules/processing/service';
 import { requireApiUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
@@ -20,6 +26,10 @@ export async function POST(
     const db = await getDb();
     const service = new ProcessingJobService(db);
     const result = await service.commitJob(auth.context.user.id, jobId);
+    invalidateTenantExamCache(auth.context.user.id, result.examId);
+    invalidateTenantTaxonomyCache(auth.context.user.id);
+    invalidateTaxonomyCache();
+    invalidateAdminUsageCache();
 
     return NextResponse.json(
       { ok: true, data: result },

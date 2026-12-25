@@ -2,6 +2,12 @@ import 'server-only';
 import { cache } from 'react';
 import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
+import {
+  buildGlobalCacheKey,
+  CACHE_TAGS,
+  cachedQuery,
+  invalidateMaintenanceCache,
+} from '@/lib/cache/tags';
 import { type AppDatabase, getDb } from '@/server/db';
 import { systemMaintenance } from '@/server/db/schema';
 import {
@@ -42,12 +48,21 @@ async function fetchMaintenanceConfig(db: AppDatabase): Promise<SystemMaintenanc
 }
 
 const getCachedDefaultMaintenanceConfig = cache(async (): Promise<SystemMaintenanceConfig> => {
-  try {
-    const db = await getDb();
-    return await fetchMaintenanceConfig(db);
-  } catch {
-    return createDefaultMaintenanceConfig();
-  }
+  return cachedQuery(
+    async () => {
+      try {
+        const db = await getDb();
+        return await fetchMaintenanceConfig(db);
+      } catch {
+        return createDefaultMaintenanceConfig();
+      }
+    },
+    buildGlobalCacheKey('maintenance-config'),
+    {
+      tags: [CACHE_TAGS.maintenanceConfig()],
+      revalidate: 60,
+    },
+  );
 });
 
 export async function getMaintenanceConfig(dbArg?: AppDatabase): Promise<SystemMaintenanceConfig> {
@@ -114,6 +129,7 @@ export async function updateMaintenanceConfig(
       },
     });
 
+  invalidateMaintenanceCache();
   return getMaintenanceConfig(db);
 }
 

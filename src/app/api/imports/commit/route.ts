@@ -1,3 +1,4 @@
+import { invalidateTenantExamCache, invalidateTenantTaxonomyCache } from '@/lib/cache/tags';
 import { ImportError } from '@/modules/imports/errors';
 import { ImportService } from '@/modules/imports/service';
 import { requireApiUser } from '@/server/auth/session';
@@ -31,6 +32,8 @@ export async function POST(request: Request) {
     const db = await getDb();
     const service = new ImportService(db);
     const result = await service.commitImport(auth.context.user.id, body);
+    invalidateTenantExamCache(auth.context.user.id, result.examId);
+    invalidateTenantTaxonomyCache(auth.context.user.id);
     return importOk({ result }, 201);
   } catch (err) {
     return handleImportApiError(err);

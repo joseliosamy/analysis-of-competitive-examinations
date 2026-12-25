@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { invalidateTaxonomyCache } from '@/lib/cache/tags';
 import { AdminTaxonomySuggestionsService } from '@/modules/taxonomy/admin-suggestions.service';
 import { requireApiAdmin } from '@/server/auth/session';
 import { getDb } from '@/server/db';
@@ -20,6 +21,7 @@ export async function POST(
     const db = await getDb();
     const service = new AdminTaxonomySuggestionsService(db);
     const result = await service.approve(auth.context.user.id, id);
+    invalidateTaxonomyCache();
 
     return NextResponse.json({ ok: true, data: result }, { status: 200, headers: NO_INDEX_HEADERS });
   } catch (err) {

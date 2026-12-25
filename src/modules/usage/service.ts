@@ -1,7 +1,9 @@
 import 'server-only';
 import { and, eq, gte, sql } from 'drizzle-orm';
+import { invalidateAdminUsageCache } from '@/lib/cache/tags';
 import { AuditRepository } from '@/server/audit/repository';
 import type { AppDatabase } from '@/server/db';
+import { runAfterResponse } from '@/server/runtime/after';
 import {
   exams,
   integrationLimitsConfig,
@@ -51,24 +53,26 @@ export class UsageTelemetryService {
   }
 
   /**
-   * Gravacao non-blocking: nunca derruba upload, extracao ou classificacao.
+   * Gravacao non-blocking via `after()`: nunca atrasa nem derruba upload, extracao ou classificacao.
    */
   async recordEvent(input: RecordUsageEventInput): Promise<void> {
-    try {
-      await this.db.insert(integrationUsageEvents).values({
-        provider: input.provider,
-        operation: input.operation,
-        status: input.status ?? 'SUCCESS',
-        requestsCount: input.requestsCount ?? 1,
-        inputTokens: input.inputTokens ?? null,
-        outputTokens: input.outputTokens ?? null,
-        bytesDelta: input.bytesDelta ?? null,
-        durationMs: input.durationMs ?? null,
-        metadataJson: input.metadata ?? null,
-      });
-    } catch (err) {
-      console.error('[usage-telemetry] Falha silenciosa ao gravar métrica:', err);
-    }
+    await runAfterResponse(async () => {
+      try {
+        await this.db.insert(integrationUsageEvents).values({
+          provider: input.provider,
+          operation: input.operation,
+          status: input.status ?? 'SUCCESS',
+          requestsCount: input.requestsCount ?? 1,
+          inputTokens: input.inputTokens ?? null,
+          outputTokens: input.outputTokens ?? null,
+          bytesDelta: input.bytesDelta ?? null,
+          durationMs: input.durationMs ?? null,
+          metadataJson: input.metadata ?? null,
+        });
+      } catch (err) {
+        console.error('[usage-telemetry] Falha silenciosa ao gravar métrica:', err);
+      }
+    });
   }
 
   async getLimitsConfig(): Promise<IntegrationLimitsConfigDto> {
@@ -160,12 +164,16 @@ export class UsageTelemetryService {
       });
     }
 
-    await this.auditRepo.record(adminUserId, {
-      entityType: 'USER',
-      entityId: adminUserId,
-      action: 'INTEGRATION_LIMITS_UPDATED',
-      beforeJson: before as unknown as Record<string, unknown>,
-      afterJson: { ...merged, updatedAt: now.toISOString() },
+    invalidateAdminUsageCache();
+
+    await runAfterResponse(async () => {
+      await this.auditRepo.record(adminUserId, {
+        entityType: 'USER',
+        entityId: adminUserId,
+        action: 'INTEGRATION_LIMITS_UPDATED',
+        beforeJson: before as unknown as Record<string, unknown>,
+        afterJson: { ...merged, updatedAt: now.toISOString() },
+      });
     });
 
     return { ...merged, updatedAt: now.toISOString() };

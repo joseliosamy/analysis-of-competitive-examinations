@@ -1,3 +1,4 @@
+import { invalidateTenantExamCache } from '@/lib/cache/tags';
 import { AssessmentError } from '@/modules/assessment/errors';
 import type { UpdateExamScoringInput } from '@/modules/assessment/schemas';
 import { AssessmentService } from '@/modules/assessment/service';
@@ -37,6 +38,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ examI
       examId,
       parsedBody.body as UpdateExamScoringInput,
     );
+    invalidateTenantExamCache(auth.context.user.id, examId);
     return assessmentOk({ detail });
   } catch (err) {
     return handleAssessmentApiError(err);
