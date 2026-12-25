@@ -111,6 +111,7 @@ export const exams = pgTable(
     index('exams_user_taken_at_idx').on(table.userId, table.takenAt),
     index('exams_user_archived_taken_idx').on(table.userId, table.archivedAt, table.takenAt),
     index('exams_user_board_contest_idx').on(table.userId, table.board, table.contestName),
+    index('exams_user_created_desc_idx').on(table.userId, table.createdAt.desc()),
   ],
 );
 

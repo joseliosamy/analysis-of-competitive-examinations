@@ -45,7 +45,12 @@ export async function getDb(): Promise<AppDatabase> {
   if (env.DATABASE_URL) {
     if (!globalForDb.neonDb) {
       const connectionString = requireDatabaseUrl();
-      globalForDb.neonPool = new Pool({ connectionString });
+      globalForDb.neonPool = new Pool({
+        connectionString,
+        max: 10,
+        idleTimeoutMillis: 20_000,
+        connectionTimeoutMillis: 10_000,
+      });
       globalForDb.neonDb = drizzleNeon(globalForDb.neonPool, { schema });
     }
     return globalForDb.neonDb as unknown as AppDatabase;

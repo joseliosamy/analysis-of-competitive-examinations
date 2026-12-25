@@ -63,55 +63,58 @@ export class TaxonomyService {
 
   async getTaxonomyTree(
     userId: string,
-    options: { includeInactive?: boolean } = {},
+    options: { includeInactive?: boolean; includeCounts?: boolean } = {},
   ): Promise<SubjectTreeDto[]> {
     const validUserId = assertValidUuid(userId, 'userId');
     const includeInactive = options.includeInactive ?? true;
+    const includeCounts = options.includeCounts ?? true;
 
-    const subjectRows = await this.db
-      .select({
-        id: subjects.id,
-        name: subjects.name,
-        description: subjects.description,
-        colorToken: subjects.colorToken,
-        sortOrder: subjects.sortOrder,
-        archivedAt: subjects.archivedAt,
-      })
-      .from(subjects)
-      .where(
-        includeInactive
-          ? eq(subjects.userId, validUserId)
-          : and(eq(subjects.userId, validUserId), isNull(subjects.archivedAt)),
-      )
-      .orderBy(asc(subjects.sortOrder), asc(subjects.name));
-
-    const topicRows = await this.db
-      .select({
-        id: topicNodes.id,
-        subjectId: topicNodes.subjectId,
-        parentId: topicNodes.parentId,
-        name: topicNodes.name,
-        description: topicNodes.description,
-        sortOrder: topicNodes.sortOrder,
-        archivedAt: topicNodes.archivedAt,
-      })
-      .from(topicNodes)
-      .where(
-        includeInactive
-          ? eq(topicNodes.userId, validUserId)
-          : and(eq(topicNodes.userId, validUserId), isNull(topicNodes.archivedAt)),
-      )
-      .orderBy(asc(topicNodes.sortOrder), asc(topicNodes.name));
-
-    const classificationCounts = await this.db
-      .select({
-        subjectId: questionClassifications.subjectId,
-        topicNodeId: questionClassifications.topicNodeId,
-        count: sql<number>`count(distinct ${questionClassifications.examQuestionId})::int`,
-      })
-      .from(questionClassifications)
-      .where(eq(questionClassifications.userId, validUserId))
-      .groupBy(questionClassifications.subjectId, questionClassifications.topicNodeId);
+    const [subjectRows, topicRows, classificationCounts] = await Promise.all([
+      this.db
+        .select({
+          id: subjects.id,
+          name: subjects.name,
+          description: subjects.description,
+          colorToken: subjects.colorToken,
+          sortOrder: subjects.sortOrder,
+          archivedAt: subjects.archivedAt,
+        })
+        .from(subjects)
+        .where(
+          includeInactive
+            ? eq(subjects.userId, validUserId)
+            : and(eq(subjects.userId, validUserId), isNull(subjects.archivedAt)),
+        )
+        .orderBy(asc(subjects.sortOrder), asc(subjects.name)),
+      this.db
+        .select({
+          id: topicNodes.id,
+          subjectId: topicNodes.subjectId,
+          parentId: topicNodes.parentId,
+          name: topicNodes.name,
+          description: topicNodes.description,
+          sortOrder: topicNodes.sortOrder,
+          archivedAt: topicNodes.archivedAt,
+        })
+        .from(topicNodes)
+        .where(
+          includeInactive
+            ? eq(topicNodes.userId, validUserId)
+            : and(eq(topicNodes.userId, validUserId), isNull(topicNodes.archivedAt)),
+        )
+        .orderBy(asc(topicNodes.sortOrder), asc(topicNodes.name)),
+      includeCounts
+        ? this.db
+            .select({
+              subjectId: questionClassifications.subjectId,
+              topicNodeId: questionClassifications.topicNodeId,
+              count: sql<number>`count(distinct ${questionClassifications.examQuestionId})::int`,
+            })
+            .from(questionClassifications)
+            .where(eq(questionClassifications.userId, validUserId))
+            .groupBy(questionClassifications.subjectId, questionClassifications.topicNodeId)
+        : Promise.resolve([]),
+    ]);
 
     const directSubjectQuestionCounts = new Map<string, number>();
     const directTopicQuestionCounts = new Map<string, number>();

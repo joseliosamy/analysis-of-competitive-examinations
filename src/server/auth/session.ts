@@ -1,4 +1,5 @@
 import 'server-only';
+import { cache } from 'react';
 import { eq } from 'drizzle-orm';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -36,7 +37,7 @@ export interface AuthContext {
   session: AuthenticatedSession;
 }
 
-export async function getServerAuthContext(requestHeaders?: Headers): Promise<AuthContext | null> {
+async function resolveServerAuthContext(requestHeaders?: Headers): Promise<AuthContext | null> {
   const auth = await getAuth();
   const effectiveHeaders = requestHeaders ?? (await headers());
   const result = await auth.api.getSession({ headers: effectiveHeaders });
@@ -90,6 +91,17 @@ export async function getServerAuthContext(requestHeaders?: Headers): Promise<Au
   };
 }
 
+const getCachedServerAuthContext = cache(async (): Promise<AuthContext | null> =>
+  resolveServerAuthContext(),
+);
+
+export async function getServerAuthContext(requestHeaders?: Headers): Promise<AuthContext | null> {
+  if (!requestHeaders) {
+    return getCachedServerAuthContext();
+  }
+  return resolveServerAuthContext(requestHeaders);
+}
+
 export async function requireUser(callbackPath?: string): Promise<AuthContext> {
   const context = await getServerAuthContext();
   if (!context) {
@@ -113,7 +125,10 @@ export async function requireApiUser(
   requestHeaders: Headers,
   options?: { section?: MaintenanceSectionKey; skipMaintenanceCheck?: boolean },
 ): Promise<{ ok: true; context: AuthContext } | { ok: false; response: NextResponse }> {
-  const context = await getServerAuthContext(requestHeaders);
+  const [context, maintenance] = await Promise.all([
+    getServerAuthContext(requestHeaders),
+    options?.skipMaintenanceCheck ? Promise.resolve(null) : getMaintenanceConfig(),
+  ]);
   if (!context) {
     return {
       ok: false,
@@ -136,8 +151,7 @@ export async function requireApiUser(
     };
   }
 
-  if (!options?.skipMaintenanceCheck) {
-    const maintenance = await getMaintenanceConfig();
+  if (maintenance) {
     const decision = evaluateMaintenanceAccess(maintenance, context.user.role, options?.section);
     if (decision.blocked) {
       return {

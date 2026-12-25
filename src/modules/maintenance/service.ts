@@ -1,4 +1,5 @@
 import 'server-only';
+import { cache } from 'react';
 import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { type AppDatabase, getDb } from '@/server/db';
@@ -13,27 +14,49 @@ import {
 
 const SINGLETON_ID = 'default';
 
-export async function getMaintenanceConfig(dbArg?: AppDatabase): Promise<SystemMaintenanceConfig> {
+async function fetchMaintenanceConfig(db: AppDatabase): Promise<SystemMaintenanceConfig> {
+  const rows = await db
+    .select({
+      globalMaintenance: systemMaintenance.globalMaintenance,
+      globalMessage: systemMaintenance.globalMessage,
+      sectionsMaintenance: systemMaintenance.sectionsMaintenance,
+      updatedAt: systemMaintenance.updatedAt,
+      updatedBy: systemMaintenance.updatedBy,
+    })
+    .from(systemMaintenance)
+    .where(eq(systemMaintenance.id, SINGLETON_ID))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) {
+    return createDefaultMaintenanceConfig();
+  }
+
+  return normalizeMaintenanceConfig({
+    globalMaintenance: row.globalMaintenance,
+    globalMessage: row.globalMessage,
+    sectionsMaintenance: row.sectionsMaintenance,
+    updatedAt: row.updatedAt,
+    updatedBy: row.updatedBy,
+  });
+}
+
+const getCachedDefaultMaintenanceConfig = cache(async (): Promise<SystemMaintenanceConfig> => {
   try {
-    const db = dbArg ?? (await getDb());
-    const rows = await db
-      .select()
-      .from(systemMaintenance)
-      .where(eq(systemMaintenance.id, SINGLETON_ID))
-      .limit(1);
+    const db = await getDb();
+    return await fetchMaintenanceConfig(db);
+  } catch {
+    return createDefaultMaintenanceConfig();
+  }
+});
 
-    const row = rows[0];
-    if (!row) {
-      return createDefaultMaintenanceConfig();
-    }
+export async function getMaintenanceConfig(dbArg?: AppDatabase): Promise<SystemMaintenanceConfig> {
+  if (!dbArg) {
+    return getCachedDefaultMaintenanceConfig();
+  }
 
-    return normalizeMaintenanceConfig({
-      globalMaintenance: row.globalMaintenance,
-      globalMessage: row.globalMessage,
-      sectionsMaintenance: row.sectionsMaintenance,
-      updatedAt: row.updatedAt,
-      updatedBy: row.updatedBy,
-    });
+  try {
+    return await fetchMaintenanceConfig(dbArg);
   } catch {
     return createDefaultMaintenanceConfig();
   }

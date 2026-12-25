@@ -180,24 +180,32 @@ export class QuestionBankService {
     const map = new Map<string, { subjectName: string | null; topicPath: string[] }>();
     if (legacyIds.length === 0) return map;
 
-    const [clsRows, subjRows, nodeRows] = await Promise.all([
-      this.db
-        .select({
-          examQuestionId: questionClassifications.examQuestionId,
-          subjectId: questionClassifications.subjectId,
-          topicNodeId: questionClassifications.topicNodeId,
-        })
-        .from(questionClassifications)
-        .where(
-          and(
-            eq(questionClassifications.isPrimary, true),
-            inArray(questionClassifications.examQuestionId, legacyIds),
-          ),
+    const clsRows = await this.db
+      .select({
+        examQuestionId: questionClassifications.examQuestionId,
+        subjectId: questionClassifications.subjectId,
+        topicNodeId: questionClassifications.topicNodeId,
+      })
+      .from(questionClassifications)
+      .where(
+        and(
+          eq(questionClassifications.isPrimary, true),
+          inArray(questionClassifications.examQuestionId, legacyIds),
         ),
-      this.db.select({ id: subjects.id, name: subjects.name }).from(subjects),
+      );
+
+    if (clsRows.length === 0) return map;
+
+    const subjectIds = Array.from(new Set(clsRows.map((c) => c.subjectId)));
+    const [subjRows, nodeRows] = await Promise.all([
+      this.db
+        .select({ id: subjects.id, name: subjects.name })
+        .from(subjects)
+        .where(inArray(subjects.id, subjectIds)),
       this.db
         .select({ id: topicNodes.id, parentId: topicNodes.parentId, name: topicNodes.name })
-        .from(topicNodes),
+        .from(topicNodes)
+        .where(inArray(topicNodes.subjectId, subjectIds)),
     ]);
 
     const subjMap = new Map(subjRows.map((s) => [s.id, normalizeSubjectDisplayName(s.name)]));
@@ -356,94 +364,94 @@ export class QuestionBankService {
     }
 
     const whereClause = and(...conditions);
+    const offset = (filters.page - 1) * filters.pageSize;
 
-    const countRows = await this.db
-      .select({ total: sql<number>`count(distinct ${qbQuestions.id})::int` })
-      .from(qbQuestions)
-      .innerJoin(qbQuestionOccurrences, eq(qbQuestionOccurrences.questionId, qbQuestions.id))
-      .innerJoin(
-        qbAnswerKeyVersions,
-        and(
-          eq(qbAnswerKeyVersions.examId, qbQuestionOccurrences.examId),
-          eq(qbAnswerKeyVersions.isCurrent, true),
-        ),
-      )
-      .innerJoin(
-        qbAnswerKeyItems,
-        and(
-          eq(qbAnswerKeyItems.answerKeyVersionId, qbAnswerKeyVersions.id),
-          eq(qbAnswerKeyItems.questionId, qbQuestions.id),
-        ),
-      )
-      .leftJoin(
-        userQuestionResponses,
-        and(
-          eq(userQuestionResponses.userId, userId),
-          eq(userQuestionResponses.sourceQuestionId, qbQuestionOccurrences.legacyExamQuestionId),
-        ),
-      )
-      .where(whereClause);
+    const [countRows, rows] = await Promise.all([
+      this.db
+        .select({ total: sql<number>`count(distinct ${qbQuestions.id})::int` })
+        .from(qbQuestions)
+        .innerJoin(qbQuestionOccurrences, eq(qbQuestionOccurrences.questionId, qbQuestions.id))
+        .innerJoin(
+          qbAnswerKeyVersions,
+          and(
+            eq(qbAnswerKeyVersions.examId, qbQuestionOccurrences.examId),
+            eq(qbAnswerKeyVersions.isCurrent, true),
+          ),
+        )
+        .innerJoin(
+          qbAnswerKeyItems,
+          and(
+            eq(qbAnswerKeyItems.answerKeyVersionId, qbAnswerKeyVersions.id),
+            eq(qbAnswerKeyItems.questionId, qbQuestions.id),
+          ),
+        )
+        .leftJoin(
+          userQuestionResponses,
+          and(
+            eq(userQuestionResponses.userId, userId),
+            eq(userQuestionResponses.sourceQuestionId, qbQuestionOccurrences.legacyExamQuestionId),
+          ),
+        )
+        .where(whereClause),
+      this.db
+        .select({
+          qbQuestionId: qbQuestions.id,
+          questionNumber: qbQuestionOccurrences.questionNumber,
+          questionType: qbQuestions.questionType,
+          statement: qbQuestions.statement,
+          optionsJson: qbQuestions.optionsJson,
+          complementaryJson: qbQuestions.complementaryJson,
+          board: qbQuestions.board,
+          examYear: qbQuestions.examYear,
+          contestName: qbQuestions.contestName,
+          institution: qbQuestions.institution,
+          positionName: qbQuestions.positionName,
+          sourceFileName: qbSourceDocuments.fileName,
+          legacyExamQuestionId: qbQuestionOccurrences.legacyExamQuestionId,
+          isVoid: qbAnswerKeyItems.isVoid,
+          acceptedAnswerJson: qbAnswerKeyItems.acceptedAnswerJson,
+          responseState: userQuestionResponses.answerState,
+          responseSelected: userQuestionResponses.selectedAnswer,
+          responseOutcome: userQuestionResponses.outcome,
+          responseAttempts: userQuestionResponses.attemptsCount,
+          responseCorrect: userQuestionResponses.correctCount,
+          responseIncorrect: userQuestionResponses.incorrectCount,
+          responseAnsweredAt: userQuestionResponses.answeredAt,
+        })
+        .from(qbQuestions)
+        .innerJoin(qbQuestionOccurrences, eq(qbQuestionOccurrences.questionId, qbQuestions.id))
+        .innerJoin(
+          qbAnswerKeyVersions,
+          and(
+            eq(qbAnswerKeyVersions.examId, qbQuestionOccurrences.examId),
+            eq(qbAnswerKeyVersions.isCurrent, true),
+          ),
+        )
+        .innerJoin(
+          qbAnswerKeyItems,
+          and(
+            eq(qbAnswerKeyItems.answerKeyVersionId, qbAnswerKeyVersions.id),
+            eq(qbAnswerKeyItems.questionId, qbQuestions.id),
+          ),
+        )
+        .leftJoin(qbSourceDocuments, eq(qbSourceDocuments.id, qbQuestionOccurrences.sourceDocumentId))
+        .leftJoin(
+          userQuestionResponses,
+          and(
+            eq(userQuestionResponses.userId, userId),
+            eq(userQuestionResponses.sourceQuestionId, qbQuestionOccurrences.legacyExamQuestionId),
+          ),
+        )
+        .where(whereClause)
+        .orderBy(asc(qbQuestions.examYear), asc(qbQuestionOccurrences.questionNumber), asc(qbQuestions.id))
+        .limit(filters.pageSize)
+        .offset(offset),
+    ]);
 
     const totalCount = Number(countRows[0]?.total ?? 0);
     if (totalCount === 0) {
       return { rows: [], totalCount: 0 };
     }
-
-    const offset = (filters.page - 1) * filters.pageSize;
-
-    const rows = await this.db
-      .select({
-        qbQuestionId: qbQuestions.id,
-        questionNumber: qbQuestionOccurrences.questionNumber,
-        questionType: qbQuestions.questionType,
-        statement: qbQuestions.statement,
-        optionsJson: qbQuestions.optionsJson,
-        complementaryJson: qbQuestions.complementaryJson,
-        board: qbQuestions.board,
-        examYear: qbQuestions.examYear,
-        contestName: qbQuestions.contestName,
-        institution: qbQuestions.institution,
-        positionName: qbQuestions.positionName,
-        sourceFileName: qbSourceDocuments.fileName,
-        legacyExamQuestionId: qbQuestionOccurrences.legacyExamQuestionId,
-        isVoid: qbAnswerKeyItems.isVoid,
-        acceptedAnswerJson: qbAnswerKeyItems.acceptedAnswerJson,
-        responseState: userQuestionResponses.answerState,
-        responseSelected: userQuestionResponses.selectedAnswer,
-        responseOutcome: userQuestionResponses.outcome,
-        responseAttempts: userQuestionResponses.attemptsCount,
-        responseCorrect: userQuestionResponses.correctCount,
-        responseIncorrect: userQuestionResponses.incorrectCount,
-        responseAnsweredAt: userQuestionResponses.answeredAt,
-      })
-      .from(qbQuestions)
-      .innerJoin(qbQuestionOccurrences, eq(qbQuestionOccurrences.questionId, qbQuestions.id))
-      .innerJoin(
-        qbAnswerKeyVersions,
-        and(
-          eq(qbAnswerKeyVersions.examId, qbQuestionOccurrences.examId),
-          eq(qbAnswerKeyVersions.isCurrent, true),
-        ),
-      )
-      .innerJoin(
-        qbAnswerKeyItems,
-        and(
-          eq(qbAnswerKeyItems.answerKeyVersionId, qbAnswerKeyVersions.id),
-          eq(qbAnswerKeyItems.questionId, qbQuestions.id),
-        ),
-      )
-      .leftJoin(qbSourceDocuments, eq(qbSourceDocuments.id, qbQuestionOccurrences.sourceDocumentId))
-      .leftJoin(
-        userQuestionResponses,
-        and(
-          eq(userQuestionResponses.userId, userId),
-          eq(userQuestionResponses.sourceQuestionId, qbQuestionOccurrences.legacyExamQuestionId),
-        ),
-      )
-      .where(whereClause)
-      .orderBy(asc(qbQuestions.examYear), asc(qbQuestionOccurrences.questionNumber), asc(qbQuestions.id))
-      .limit(filters.pageSize)
-      .offset(offset);
 
     return { rows, totalCount };
   }
@@ -453,12 +461,12 @@ export class QuestionBankService {
     rawFilters: Partial<QuestionBankFilterInput>,
   ): Promise<QuestionBankListResultDto> {
     const filters = questionBankFilterSchema.parse(rawFilters);
-    const [qbCountRows, userStats] = await Promise.all([
-      this.db.select({ total: sql<number>`count(*)::int` }).from(qbQuestions),
+    const [qbSampleRows, userStats] = await Promise.all([
+      this.db.select({ id: qbQuestions.id }).from(qbQuestions).limit(1),
       this.loadUserStats(userId),
     ]);
 
-    const hasQbData = Number(qbCountRows[0]?.total ?? 0) > 0;
+    const hasQbData = qbSampleRows.length > 0;
     if (!hasQbData) {
       // Fallback temporario caso o ambiente ainda nao tenha rodado scripts/backfill-qb-from-exams.ts
       return this.listFromLegacyExamQuestions(userId, filters, userStats);
@@ -472,7 +480,6 @@ export class QuestionBankService {
     const legacyIds = rows
       .map((r) => r.legacyExamQuestionId)
       .filter((id): id is string => Boolean(id));
-    const taxMetaMap = await this.loadTaxonomyMetaByLegacyQuestionIds(legacyIds);
 
     // Preserva compatibilidade com user_question_responses.question_key
     const keysForPage = rows.map((row) =>
@@ -485,28 +492,42 @@ export class QuestionBankService {
         isVoid: row.isVoid,
       }),
     );
+
+    const [taxMetaMap, respRows] = await Promise.all([
+      this.loadTaxonomyMetaByLegacyQuestionIds(legacyIds),
+      keysForPage.length > 0
+        ? this.db
+            .select({
+              questionKey: userQuestionResponses.questionKey,
+              attemptsCount: userQuestionResponses.attemptsCount,
+              correctCount: userQuestionResponses.correctCount,
+              incorrectCount: userQuestionResponses.incorrectCount,
+              answerState: userQuestionResponses.answerState,
+              selectedAnswer: userQuestionResponses.selectedAnswer,
+              outcome: userQuestionResponses.outcome,
+              answeredAt: userQuestionResponses.answeredAt,
+            })
+            .from(userQuestionResponses)
+            .where(
+              and(
+                eq(userQuestionResponses.userId, userId),
+                inArray(userQuestionResponses.questionKey, keysForPage),
+              ),
+            )
+        : Promise.resolve([]),
+    ]);
+
     const responsesByKey = new Map<string, UserPracticeStateDto>();
-    if (keysForPage.length > 0) {
-      const respRows = await this.db
-        .select()
-        .from(userQuestionResponses)
-        .where(
-          and(
-            eq(userQuestionResponses.userId, userId),
-            inArray(userQuestionResponses.questionKey, keysForPage),
-          ),
-        );
-      for (const r of respRows) {
-        responsesByKey.set(r.questionKey, {
-          attemptsCount: r.attemptsCount,
-          correctCount: r.correctCount,
-          incorrectCount: r.incorrectCount,
-          lastAnswerState: r.answerState as 'ANSWERED' | 'BLANK',
-          lastSelectedAnswer: r.selectedAnswer,
-          lastOutcome: r.outcome as PracticeOutcome,
-          lastAnsweredAt: r.answeredAt.toISOString(),
-        });
-      }
+    for (const r of respRows) {
+      responsesByKey.set(r.questionKey, {
+        attemptsCount: r.attemptsCount,
+        correctCount: r.correctCount,
+        incorrectCount: r.incorrectCount,
+        lastAnswerState: r.answerState as 'ANSWERED' | 'BLANK',
+        lastSelectedAnswer: r.selectedAnswer,
+        lastOutcome: r.outcome as PracticeOutcome,
+        lastAnsweredAt: r.answeredAt.toISOString(),
+      });
     }
 
     const items: SharedQuestionItemDto[] = rows.map((row, idx) => {
@@ -677,7 +698,113 @@ export class QuestionBankService {
     isVoid: boolean;
     sourceQuestionId: string | null;
   } | null> {
-    // 1) Busca em qb_questions + gabarito vigente
+    // Fast-path indexado via user_question_responses.question_key -> source_question_id
+    const [knownRef] = await this.db
+      .select({ sourceQuestionId: userQuestionResponses.sourceQuestionId })
+      .from(userQuestionResponses)
+      .where(
+        and(
+          eq(userQuestionResponses.questionKey, questionKey),
+          isNotNull(userQuestionResponses.sourceQuestionId),
+        ),
+      )
+      .limit(1);
+
+    if (knownRef?.sourceQuestionId) {
+      const [qbDirect] = await this.db
+        .select({
+          questionType: qbQuestions.questionType,
+          statement: qbQuestions.statement,
+          board: qbQuestions.board,
+          examYear: qbQuestions.examYear,
+          isVoid: qbAnswerKeyItems.isVoid,
+          acceptedAnswerJson: qbAnswerKeyItems.acceptedAnswerJson,
+          legacyExamQuestionId: qbQuestionOccurrences.legacyExamQuestionId,
+        })
+        .from(qbQuestionOccurrences)
+        .innerJoin(qbQuestions, eq(qbQuestions.id, qbQuestionOccurrences.questionId))
+        .innerJoin(
+          qbAnswerKeyVersions,
+          and(
+            eq(qbAnswerKeyVersions.examId, qbQuestionOccurrences.examId),
+            eq(qbAnswerKeyVersions.isCurrent, true),
+          ),
+        )
+        .innerJoin(
+          qbAnswerKeyItems,
+          and(
+            eq(qbAnswerKeyItems.answerKeyVersionId, qbAnswerKeyVersions.id),
+            eq(qbAnswerKeyItems.questionId, qbQuestions.id),
+          ),
+        )
+        .where(eq(qbQuestionOccurrences.legacyExamQuestionId, knownRef.sourceQuestionId))
+        .limit(1);
+
+      if (qbDirect) {
+        const qt = normalizeQuestionType(qbDirect.questionType);
+        const oa = extractOfficialAnswerValue(qbDirect.acceptedAnswerJson);
+        const k = computeSharedQuestionKey({
+          questionType: qt,
+          statement: qbDirect.statement,
+          board: qbDirect.board,
+          examYear: qbDirect.examYear,
+          officialAnswer: oa,
+          isVoid: qbDirect.isVoid,
+        });
+        if (k === questionKey) {
+          return {
+            questionType: qt,
+            officialAnswer: oa,
+            isVoid: qbDirect.isVoid,
+            sourceQuestionId: qbDirect.legacyExamQuestionId,
+          };
+        }
+      }
+
+      const [eqDirect] = await this.db
+        .select({
+          id: examQuestions.id,
+          questionType: examQuestions.questionType,
+          statement: examQuestions.statement,
+          officialAnswer: examQuestions.officialAnswer,
+          isVoid: examQuestions.isVoid,
+          board: exams.board,
+          examYear: exams.examYear,
+        })
+        .from(examQuestions)
+        .innerJoin(exams, eq(examQuestions.examId, exams.id))
+        .where(
+          and(
+            eq(examQuestions.id, knownRef.sourceQuestionId),
+            isNull(exams.archivedAt),
+            isNotNull(examQuestions.statement),
+          ),
+        )
+        .limit(1);
+
+      if (eqDirect) {
+        const qt = normalizeQuestionType(eqDirect.questionType);
+        const oa = eqDirect.officialAnswer?.trim().toUpperCase() || null;
+        const k = computeSharedQuestionKey({
+          questionType: qt,
+          statement: eqDirect.statement ?? '',
+          board: eqDirect.board,
+          examYear: eqDirect.examYear,
+          officialAnswer: oa,
+          isVoid: eqDirect.isVoid,
+        });
+        if (k === questionKey) {
+          return {
+            questionType: qt,
+            officialAnswer: oa,
+            isVoid: eqDirect.isVoid,
+            sourceQuestionId: eqDirect.id,
+          };
+        }
+      }
+    }
+
+    // 1) Busca em qb_questions + gabarito vigente (fallback para 1a resposta global)
     const qbRows = await this.db
       .select({
         questionType: qbQuestions.questionType,

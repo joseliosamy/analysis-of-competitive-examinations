@@ -182,6 +182,7 @@ export const processingJobs = pgTable(
     ),
     check('processing_jobs_retry_non_negative_check', sql`${table.retryCount} >= 0`),
     index('processing_jobs_user_created_idx').on(table.userId, table.createdAt),
+    index('processing_jobs_user_created_desc_idx').on(table.userId, table.createdAt.desc()),
     index('processing_jobs_user_status_idx').on(table.userId, table.status),
     index('processing_jobs_exam_sha_idx').on(table.examFileSha256),
   ],
@@ -254,6 +255,7 @@ export const taxonomySuggestions = pgTable(
     ),
     index('taxonomy_suggestions_job_idx').on(table.jobId, table.questionNumber),
     index('taxonomy_suggestions_status_idx').on(table.status),
+    index('taxonomy_suggestions_status_created_desc_idx').on(table.status, table.createdAt.desc()),
   ],
 );
 

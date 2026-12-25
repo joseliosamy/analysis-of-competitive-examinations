@@ -821,74 +821,157 @@ export class CutoffSimulatorService {
     if (contests.length === 0) return [];
     const contestIds = contests.map((c) => c.id);
 
-    const [roles, localities, modalities, obs, events, dists, sources] = await Promise.all([
-      this.db
-        .select()
-        .from(contestRoles)
-        .where(
-          and(eq(contestRoles.userId, validUserId), inArray(contestRoles.contestId, contestIds)),
-        ),
-      this.db
-        .select()
-        .from(contestLocalities)
-        .where(
-          and(
-            eq(contestLocalities.userId, validUserId),
-            inArray(contestLocalities.contestId, contestIds),
+    const [roles, localities, modalities, obsCounts, eventCounts, distCounts, sourceCounts] =
+      await Promise.all([
+        this.db
+          .select({
+            id: contestRoles.id,
+            contestId: contestRoles.contestId,
+            name: contestRoles.name,
+            specialty: contestRoles.specialty,
+            code: contestRoles.code,
+          })
+          .from(contestRoles)
+          .where(
+            and(eq(contestRoles.userId, validUserId), inArray(contestRoles.contestId, contestIds)),
           ),
-        ),
-      this.db
-        .select()
-        .from(contestModalities)
-        .where(
-          and(
-            eq(contestModalities.userId, validUserId),
-            inArray(contestModalities.contestId, contestIds),
+        this.db
+          .select({
+            id: contestLocalities.id,
+            contestId: contestLocalities.contestId,
+            name: contestLocalities.name,
+            scopeLevel: contestLocalities.scopeLevel,
+            stateCode: contestLocalities.stateCode,
+            applicationCitiesNote: contestLocalities.applicationCitiesNote,
+          })
+          .from(contestLocalities)
+          .where(
+            and(
+              eq(contestLocalities.userId, validUserId),
+              inArray(contestLocalities.contestId, contestIds),
+            ),
           ),
-        ),
-      this.db
-        .select({
-          contestId: contestCutoffObservations.contestId,
-          isCurrent: contestCutoffObservations.isCurrent,
-        })
-        .from(contestCutoffObservations)
-        .where(
-          and(
-            eq(contestCutoffObservations.userId, validUserId),
-            inArray(contestCutoffObservations.contestId, contestIds),
+        this.db
+          .select({
+            id: contestModalities.id,
+            contestId: contestModalities.contestId,
+            code: contestModalities.code,
+            name: contestModalities.name,
+            isDefaultWideCompetition: contestModalities.isDefaultWideCompetition,
+            alternationRulesNote: contestModalities.alternationRulesNote,
+          })
+          .from(contestModalities)
+          .where(
+            and(
+              eq(contestModalities.userId, validUserId),
+              inArray(contestModalities.contestId, contestIds),
+            ),
           ),
-        ),
-      this.db
-        .select({ contestId: contestSummonsEvents.contestId })
-        .from(contestSummonsEvents)
-        .where(
-          and(
-            eq(contestSummonsEvents.userId, validUserId),
-            inArray(contestSummonsEvents.contestId, contestIds),
-          ),
-        ),
-      this.db
-        .select({ contestId: contestScoreDistributions.contestId })
-        .from(contestScoreDistributions)
-        .where(
-          and(
-            eq(contestScoreDistributions.userId, validUserId),
-            inArray(contestScoreDistributions.contestId, contestIds),
-          ),
-        ),
-      this.db
-        .select({ contestId: contestSources.contestId })
-        .from(contestSources)
-        .where(
-          and(
-            eq(contestSources.userId, validUserId),
-            inArray(contestSources.contestId, contestIds),
-          ),
-        ),
-    ]);
+        this.db
+          .select({
+            contestId: contestCutoffObservations.contestId,
+            currentCount: sql<number>`count(*) filter (where ${contestCutoffObservations.isCurrent} = true)::int`,
+            supersededCount: sql<number>`count(*) filter (where ${contestCutoffObservations.isCurrent} = false)::int`,
+          })
+          .from(contestCutoffObservations)
+          .where(
+            and(
+              eq(contestCutoffObservations.userId, validUserId),
+              inArray(contestCutoffObservations.contestId, contestIds),
+            ),
+          )
+          .groupBy(contestCutoffObservations.contestId),
+        this.db
+          .select({
+            contestId: contestSummonsEvents.contestId,
+            total: sql<number>`count(*)::int`,
+          })
+          .from(contestSummonsEvents)
+          .where(
+            and(
+              eq(contestSummonsEvents.userId, validUserId),
+              inArray(contestSummonsEvents.contestId, contestIds),
+            ),
+          )
+          .groupBy(contestSummonsEvents.contestId),
+        this.db
+          .select({
+            contestId: contestScoreDistributions.contestId,
+            total: sql<number>`count(*)::int`,
+          })
+          .from(contestScoreDistributions)
+          .where(
+            and(
+              eq(contestScoreDistributions.userId, validUserId),
+              inArray(contestScoreDistributions.contestId, contestIds),
+            ),
+          )
+          .groupBy(contestScoreDistributions.contestId),
+        this.db
+          .select({
+            contestId: contestSources.contestId,
+            total: sql<number>`count(*)::int`,
+          })
+          .from(contestSources)
+          .where(
+            and(
+              eq(contestSources.userId, validUserId),
+              inArray(contestSources.contestId, contestIds),
+            ),
+          )
+          .groupBy(contestSources.contestId),
+      ]);
+
+    const rolesByContest = new Map<string, HistoricalContestCatalogItemDto['roles']>();
+    for (const r of roles) {
+      const list = rolesByContest.get(r.contestId) ?? [];
+      list.push({ id: r.id, name: r.name, specialty: r.specialty, code: r.code });
+      rolesByContest.set(r.contestId, list);
+    }
+
+    const localitiesByContest = new Map<string, HistoricalContestCatalogItemDto['localities']>();
+    for (const l of localities) {
+      const list = localitiesByContest.get(l.contestId) ?? [];
+      list.push({
+        id: l.id,
+        name: l.name,
+        scopeLevel: l.scopeLevel,
+        stateCode: l.stateCode,
+        applicationCitiesNote: l.applicationCitiesNote,
+      });
+      localitiesByContest.set(l.contestId, list);
+    }
+
+    const modalitiesByContest = new Map<string, HistoricalContestCatalogItemDto['modalities']>();
+    for (const m of modalities) {
+      const list = modalitiesByContest.get(m.contestId) ?? [];
+      list.push({
+        id: m.id,
+        code: m.code,
+        name: m.name,
+        isDefaultWideCompetition: m.isDefaultWideCompetition,
+        alternationRulesNote: m.alternationRulesNote,
+      });
+      modalitiesByContest.set(m.contestId, list);
+    }
+
+    const obsCountByContest = new Map(
+      obsCounts.map((o) => [
+        o.contestId,
+        {
+          current: Number(o.currentCount ?? 0),
+          superseded: Number(o.supersededCount ?? 0),
+        },
+      ]),
+    );
+    const eventCountByContest = new Map(eventCounts.map((e) => [e.contestId, Number(e.total ?? 0)]));
+    const distCountByContest = new Map(distCounts.map((d) => [d.contestId, Number(d.total ?? 0)]));
+    const sourceCountByContest = new Map(
+      sourceCounts.map((s) => [s.contestId, Number(s.total ?? 0)]),
+    );
 
     return contests.map((c) => {
-      const cObs = obs.filter((o) => o.contestId === c.id);
+      const obsStat = obsCountByContest.get(c.id);
       return {
         id: c.id,
         name: c.name,
@@ -904,33 +987,15 @@ export class CutoffSimulatorService {
         validityMonths: c.validityMonths,
         extensionDate: c.extensionDate,
         originalEditalUrl: c.originalEditalUrl,
-        roles: roles
-          .filter((r) => r.contestId === c.id)
-          .map((r) => ({ id: r.id, name: r.name, specialty: r.specialty, code: r.code })),
-        localities: localities
-          .filter((l) => l.contestId === c.id)
-          .map((l) => ({
-            id: l.id,
-            name: l.name,
-            scopeLevel: l.scopeLevel,
-            stateCode: l.stateCode,
-            applicationCitiesNote: l.applicationCitiesNote,
-          })),
-        modalities: modalities
-          .filter((m) => m.contestId === c.id)
-          .map((m) => ({
-            id: m.id,
-            code: m.code,
-            name: m.name,
-            isDefaultWideCompetition: m.isDefaultWideCompetition,
-            alternationRulesNote: m.alternationRulesNote,
-          })),
+        roles: rolesByContest.get(c.id) ?? [],
+        localities: localitiesByContest.get(c.id) ?? [],
+        modalities: modalitiesByContest.get(c.id) ?? [],
         counts: {
-          observations: cObs.filter((o) => o.isCurrent).length,
-          supersededObservations: cObs.filter((o) => !o.isCurrent).length,
-          summonsEvents: events.filter((e) => e.contestId === c.id).length,
-          distributionPoints: dists.filter((d) => d.contestId === c.id).length,
-          sources: sources.filter((s) => s.contestId === c.id).length,
+          observations: obsStat?.current ?? 0,
+          supersededObservations: obsStat?.superseded ?? 0,
+          summonsEvents: eventCountByContest.get(c.id) ?? 0,
+          distributionPoints: distCountByContest.get(c.id) ?? 0,
+          sources: sourceCountByContest.get(c.id) ?? 0,
         },
       };
     });
@@ -1007,24 +1072,30 @@ export class CutoffSimulatorService {
     } | null = null;
     let autoMatchWarning: string | null = null;
 
-    if (input.sourceExamId) {
-      const detail = await new AssessmentService(this.db).getExamAssessmentDetail(
-        validUserId,
-        input.sourceExamId,
-      );
+    const [sourceExamResult, contests] = await Promise.all([
+      input.sourceExamId
+        ? new AssessmentService(this.db).getExamSummaryOnly(validUserId, input.sourceExamId)
+        : Promise.resolve(null),
+      this.db
+        .select()
+        .from(historicalContests)
+        .where(eq(historicalContests.userId, validUserId)),
+    ]);
+
+    if (sourceExamResult) {
       scoreSource = 'USER_EXAM';
-      userScore = detail.summary.netScore;
-      userMaxScore = detail.summary.maxPossibleScore;
+      userScore = sourceExamResult.summary.netScore;
+      userMaxScore = sourceExamResult.summary.maxPossibleScore;
       sourceExamMeta = {
-        id: detail.exam.id,
-        name: detail.exam.name,
-        contestName: detail.exam.contestName,
-        board: detail.exam.board,
-        originType: detail.exam.originType,
+        id: sourceExamResult.exam.id,
+        name: sourceExamResult.exam.name,
+        contestName: sourceExamResult.exam.contestName,
+        board: sourceExamResult.exam.board,
+        originType: sourceExamResult.exam.originType,
       };
       if (
-        (detail.exam.originType === 'OWN_SIMULATED' ||
-          detail.exam.originType === 'THIRD_PARTY_SIMULATED') &&
+        (sourceExamResult.exam.originType === 'OWN_SIMULATED' ||
+          sourceExamResult.exam.originType === 'THIRD_PARTY_SIMULATED') &&
         !input.contestId
       ) {
         autoMatchWarning =
@@ -1033,11 +1104,6 @@ export class CutoffSimulatorService {
     } else {
       userScore = input.manualScore!;
     }
-
-    const contests = await this.db
-      .select()
-      .from(historicalContests)
-      .where(eq(historicalContests.userId, validUserId));
 
     const emptyRank = estimateRankRangeFromDistribution(userScore, []);
     const emptySummons = analyzeSummonsScenario({

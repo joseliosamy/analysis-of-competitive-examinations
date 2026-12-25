@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   ASSESSMENT_ENGINE_VERSION,
   type AssessmentSummary,
@@ -15,8 +15,10 @@ import {
   AssessmentService,
   type EvaluationSnapshotDetailsDto,
   type ExamAssessmentDetailDto,
+  type ExamListItemAssessmentDto,
   type ExamScoringDto,
 } from '@/modules/assessment/service';
+import type { SubjectTreeDto } from '@/modules/taxonomy/normalize';
 import { TaxonomyService } from '@/modules/taxonomy/service';
 import { AuditRepository } from '@/server/audit/repository';
 import { type AppDatabase, withTransaction } from '@/server/db';
@@ -247,6 +249,7 @@ export class HistoryService {
     validUserId: string,
     examRows: Array<typeof exams.$inferSelect>,
     subjectFilterId?: string,
+    prefetchedTaxonomyTree?: SubjectTreeDto[],
   ): Promise<{
     contexts: Array<EvaluatedExamContext & { version: number; examTotalQuestions: number }>;
     fullExamSummaries: Map<
@@ -254,23 +257,44 @@ export class HistoryService {
       { totalQuestions: number; overallAccuracyPct: number | null; visualState: HistoryVisualState }
     >;
   }> {
-    const taxonomyTree = await new TaxonomyService(this.db).getTaxonomyTree(validUserId, {
-      includeInactive: true,
-    });
-
     if (examRows.length === 0) {
       return { contexts: [], fullExamSummaries: new Map() };
     }
 
     const examIds = examRows.map((e) => e.id);
 
-    const [qRows, weightRows, classifRows, evalRows] = await Promise.all([
+    const [taxonomyTree, qRows, weightRows, classifRows, evalRows] = await Promise.all([
+      prefetchedTaxonomyTree
+        ? Promise.resolve(prefetchedTaxonomyTree)
+        : new TaxonomyService(this.db).getTaxonomyTree(validUserId, {
+            includeInactive: true,
+            includeCounts: false,
+          }),
       this.db
-        .select()
+        .select({
+          id: examQuestions.id,
+          examId: examQuestions.examId,
+          questionNumber: examQuestions.questionNumber,
+          questionType: examQuestions.questionType,
+          optionsJson: examQuestions.optionsJson,
+          answerState: examQuestions.answerState,
+          selectedAnswer: examQuestions.selectedAnswer,
+          officialAnswer: examQuestions.officialAnswer,
+          isVoid: examQuestions.isVoid,
+          voidCustomPoints: examQuestions.voidCustomPoints,
+          weight: examQuestions.weight,
+        })
         .from(examQuestions)
         .where(and(eq(examQuestions.userId, validUserId), inArray(examQuestions.examId, examIds)))
         .orderBy(asc(examQuestions.questionNumber)),
-      this.db.select().from(examSubjectWeights).where(inArray(examSubjectWeights.examId, examIds)),
+      this.db
+        .select({
+          examId: examSubjectWeights.examId,
+          subjectId: examSubjectWeights.subjectId,
+          weight: examSubjectWeights.weight,
+        })
+        .from(examSubjectWeights)
+        .where(inArray(examSubjectWeights.examId, examIds)),
       this.db
         .select({
           examQuestionId: questionClassifications.examQuestionId,
@@ -449,6 +473,219 @@ export class HistoryService {
     return { contexts, fullExamSummaries };
   }
 
+  /**
+   * Consulta unificada leve para /provas: retorna a lista de provas e a serie de evolucao
+   * em uma unica passagem pelo banco (sem duplicar queries e sem carregar taxonomyTree/enunciados).
+   */
+  async getProvasListAndEvolution(userId: string): Promise<{
+    exams: ExamListItemAssessmentDto[];
+    evolution: EvolutionSeriesDto;
+  }> {
+    const validUserId = assertValidUuid(userId, 'userId');
+
+    const examRows = await this.db
+      .select({
+        id: exams.id,
+        name: exams.name,
+        contestName: exams.contestName,
+        board: exams.board,
+        institution: exams.institution,
+        examYear: exams.examYear,
+        takenAt: exams.takenAt,
+        originType: exams.originType,
+        evaluationMode: exams.evaluationMode,
+        status: exams.status,
+        expectedQuestionCount: exams.expectedQuestionCount,
+        version: exams.version,
+        pointsPerCorrect: exams.pointsPerCorrect,
+        pointsPerWrong: exams.pointsPerWrong,
+        pointsPerBlank: exams.pointsPerBlank,
+        voidPolicy: exams.voidPolicy,
+        allowNegativeScore: exams.allowNegativeScore,
+        createdAt: exams.createdAt,
+      })
+      .from(exams)
+      .where(and(eq(exams.userId, validUserId), isNull(exams.archivedAt)))
+      .orderBy(desc(exams.takenAt), desc(exams.createdAt));
+
+    if (examRows.length === 0) {
+      return {
+        exams: [],
+        evolution: buildEvolutionSeries([]),
+      };
+    }
+
+    const examIds = examRows.map((e) => e.id);
+
+    const [qRows, weightRows, classifRows, evalRows] = await Promise.all([
+      this.db
+        .select({
+          id: examQuestions.id,
+          examId: examQuestions.examId,
+          questionNumber: examQuestions.questionNumber,
+          questionType: examQuestions.questionType,
+          optionsJson: examQuestions.optionsJson,
+          answerState: examQuestions.answerState,
+          selectedAnswer: examQuestions.selectedAnswer,
+          officialAnswer: examQuestions.officialAnswer,
+          isVoid: examQuestions.isVoid,
+          voidCustomPoints: examQuestions.voidCustomPoints,
+          weight: examQuestions.weight,
+        })
+        .from(examQuestions)
+        .where(and(eq(examQuestions.userId, validUserId), inArray(examQuestions.examId, examIds)))
+        .orderBy(asc(examQuestions.questionNumber)),
+      this.db
+        .select({
+          examId: examSubjectWeights.examId,
+          subjectId: examSubjectWeights.subjectId,
+          weight: examSubjectWeights.weight,
+        })
+        .from(examSubjectWeights)
+        .where(inArray(examSubjectWeights.examId, examIds)),
+      this.db
+        .select({
+          examQuestionId: questionClassifications.examQuestionId,
+          subjectId: questionClassifications.subjectId,
+        })
+        .from(questionClassifications)
+        .where(
+          and(
+            eq(questionClassifications.userId, validUserId),
+            eq(questionClassifications.isPrimary, true),
+          ),
+        ),
+      this.db
+        .select({
+          examId: examEvaluations.examId,
+          evaluatedAt: examEvaluations.evaluatedAt,
+        })
+        .from(examEvaluations)
+        .where(
+          and(eq(examEvaluations.userId, validUserId), inArray(examEvaluations.examId, examIds)),
+        )
+        .orderBy(desc(examEvaluations.evaluatedAt)),
+    ]);
+
+    const latestEvaluatedAtByExam = new Map<string, string>();
+    for (const ev of evalRows) {
+      if (!latestEvaluatedAtByExam.has(ev.examId)) {
+        latestEvaluatedAtByExam.set(ev.examId, ev.evaluatedAt.toISOString());
+      }
+    }
+
+    const subjectByQuestionId = new Map<string, string>();
+    for (const c of classifRows) {
+      subjectByQuestionId.set(c.examQuestionId, c.subjectId);
+    }
+
+    const weightsByExam = new Map<string, Map<string, string>>();
+    for (const w of weightRows) {
+      const m = weightsByExam.get(w.examId) ?? new Map<string, string>();
+      m.set(w.subjectId, w.weight);
+      weightsByExam.set(w.examId, m);
+    }
+
+    const questionsByExam = new Map<string, typeof qRows>();
+    for (const q of qRows) {
+      const arr = questionsByExam.get(q.examId) ?? [];
+      arr.push(q);
+      questionsByExam.set(q.examId, arr);
+    }
+
+    const examItems: ExamListItemAssessmentDto[] = [];
+    const evolutionContexts: EvaluatedExamContext[] = [];
+
+    for (const examRow of examRows) {
+      const rawQs = questionsByExam.get(examRow.id) ?? [];
+      const subjectWeightsMap = weightsByExam.get(examRow.id) ?? new Map<string, string>();
+      const rule: ScoringRuleConfig = {
+        pointsPerCorrect: examRow.pointsPerCorrect,
+        pointsPerWrong: examRow.pointsPerWrong,
+        pointsPerBlank: examRow.pointsPerBlank,
+        voidPolicy: examRow.voidPolicy as VoidPolicy,
+        allowNegativeScore: examRow.allowNegativeScore,
+      };
+
+      const evalInputs: QuestionEvaluationInput[] = rawQs.map((q) => {
+        const opts = extractOptions(q.questionType, q.optionsJson);
+        return {
+          id: q.id,
+          questionNumber: q.questionNumber,
+          questionType: q.questionType as QuestionType,
+          validOptionKeys: opts.map((o) => o.key),
+          answerState: q.answerState as UserAnswerState,
+          selectedAnswer: q.selectedAnswer,
+          officialAnswer: q.officialAnswer,
+          isVoid: q.isVoid,
+          voidCustomPoints: q.voidCustomPoints,
+          weight: q.weight,
+          subjectId: subjectByQuestionId.get(q.id) ?? null,
+        };
+      });
+
+      const evaluated = evaluateExamQuestions(evalInputs, rule, subjectWeightsMap);
+      const scoringDto: ExamScoringDto = {
+        pointsPerCorrect: Number(examRow.pointsPerCorrect),
+        pointsPerWrong: Number(examRow.pointsPerWrong),
+        pointsPerBlank: Number(examRow.pointsPerBlank),
+        voidPolicy: examRow.voidPolicy as VoidPolicy,
+        allowNegativeScore: examRow.allowNegativeScore,
+      };
+
+      examItems.push({
+        id: examRow.id,
+        name: examRow.name,
+        contestName: examRow.contestName,
+        board: examRow.board,
+        takenAt: examRow.takenAt,
+        originType: examRow.originType,
+        evaluationMode: examRow.evaluationMode,
+        status: examRow.status,
+        expectedQuestionCount: examRow.expectedQuestionCount,
+        version: examRow.version,
+        scoring: scoringDto,
+        summary: evaluated.summary,
+      });
+
+      const isCompletedStatus = examRow.status === 'ANALYZED' || examRow.status === 'CORRECTED';
+      evolutionContexts.push({
+        examId: examRow.id,
+        examName: examRow.name,
+        contestName: examRow.contestName,
+        board: examRow.board,
+        institution: examRow.institution,
+        examYear: examRow.examYear,
+        takenAt: examRow.takenAt,
+        createdAtIso: examRow.createdAt.toISOString(),
+        completedAt: isCompletedStatus ? (latestEvaluatedAtByExam.get(examRow.id) ?? null) : null,
+        originType: examRow.originType,
+        evaluationMode: examRow.evaluationMode,
+        examStatus: examRow.status,
+        visualState: resolveHistoryVisualState(examRow.status, evaluated.summary),
+        archivedAt: null,
+        scoringSignature: buildScoringSignature(examRow),
+        weightsSignature: buildWeightsSignature(subjectWeightsMap, rawQs),
+        ruleLabel: formatExamRuleLabel(examRow),
+        scoring: scoringDto,
+        summary: evaluated.summary,
+        taxonomyRollup: {
+          subjects: [],
+          unclassified: {
+            questionIds: [],
+            questionNumbers: [],
+            summary: evaluated.summary,
+          },
+        },
+      });
+    }
+
+    return {
+      exams: examItems,
+      evolution: buildEvolutionSeries(evolutionContexts),
+    };
+  }
+
   async getHistoryOverview(
     userId: string,
     rawFilters: Partial<HistoryFilterInput> = {},
@@ -491,7 +728,10 @@ export class HistoryService {
         .from(exams)
         .where(eq(exams.userId, validUserId))
         .orderBy(desc(exams.takenAt), desc(exams.createdAt)),
-      new TaxonomyService(this.db).getTaxonomyTree(validUserId, { includeInactive: true }),
+      new TaxonomyService(this.db).getTaxonomyTree(validUserId, {
+        includeInactive: true,
+        includeCounts: false,
+      }),
     ]);
 
     const totalArchivedCount = allUserExams.filter((e) => e.archivedAt !== null).length;
@@ -525,7 +765,12 @@ export class HistoryService {
     );
 
     const { contexts: allLoadedContexts, fullExamSummaries } =
-      await this.loadEvaluatedContextsForExams(validUserId, allUserExams, filters.subjectId);
+      await this.loadEvaluatedContextsForExams(
+        validUserId,
+        allUserExams,
+        filters.subjectId,
+        taxonomyTree,
+      );
 
     // Lista leve de todas as provas selecionaveis para comparacao (mesmo fora da pagina atual)
     const selectableExams: HistorySelectableExamDto[] = allUserExams
@@ -828,7 +1073,10 @@ export class HistoryService {
         .from(exams)
         .where(eq(exams.userId, validUserId))
         .orderBy(desc(exams.takenAt), desc(exams.createdAt)),
-      new TaxonomyService(this.db).getTaxonomyTree(validUserId, { includeInactive: true }),
+      new TaxonomyService(this.db).getTaxonomyTree(validUserId, {
+        includeInactive: true,
+        includeCounts: false,
+      }),
     ]);
 
     const examById = new Map(allUserExams.map((e) => [e.id, e]));

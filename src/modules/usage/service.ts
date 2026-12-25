@@ -348,35 +348,51 @@ export class UsageTelemetryService {
     periodDays: 1 | 7 | 30 = 30,
     now: Date = new Date(),
   ): Promise<UsageDashboardSummaryDto> {
-    const limits = await this.getLimitsConfig();
     const todayStart = startOfUtcDay(now);
     const monthStart = startOfUtcMonth(now);
     const periodStart = new Date(todayStart.getTime() - (periodDays - 1) * 24 * 60 * 60 * 1000);
     const earliestFetch = periodStart < monthStart ? periodStart : monthStart;
 
-    const [events, neonSizeMb, qbCountRows, examCountRows, jobCountRows, jobsInPeriodRows] =
-      await Promise.all([
-        this.db
-          .select()
-          .from(integrationUsageEvents)
-          .where(gte(integrationUsageEvents.createdAt, earliestFetch)),
-        this.queryNeonSizeMb(),
-        this.db.select({ total: sql<number>`count(*)::int` }).from(qbQuestions),
-        this.db.select({ total: sql<number>`count(*)::int` }).from(exams),
-        this.db.select({ total: sql<number>`count(*)::int` }).from(processingJobs),
-        this.db
-          .select({ total: sql<number>`count(*)::int` })
-          .from(processingJobs)
-          .where(gte(processingJobs.createdAt, periodStart)),
-      ]);
+    const [
+      limits,
+      events,
+      r2DeltaRows,
+      neonSizeMb,
+      qbCountRows,
+      examCountRows,
+      jobCountRows,
+      jobsInPeriodRows,
+    ] = await Promise.all([
+      this.getLimitsConfig(),
+      this.db
+        .select({
+          provider: integrationUsageEvents.provider,
+          operation: integrationUsageEvents.operation,
+          status: integrationUsageEvents.status,
+          requestsCount: integrationUsageEvents.requestsCount,
+          inputTokens: integrationUsageEvents.inputTokens,
+          outputTokens: integrationUsageEvents.outputTokens,
+          durationMs: integrationUsageEvents.durationMs,
+          createdAt: integrationUsageEvents.createdAt,
+        })
+        .from(integrationUsageEvents)
+        .where(gte(integrationUsageEvents.createdAt, earliestFetch)),
+      this.db
+        .select({
+          bytes: sql<number>`coalesce(sum(${integrationUsageEvents.bytesDelta}), 0)::bigint`,
+        })
+        .from(integrationUsageEvents)
+        .where(eq(integrationUsageEvents.provider, 'R2')),
+      this.queryNeonSizeMb(),
+      this.db.select({ total: sql<number>`count(*)::int` }).from(qbQuestions),
+      this.db.select({ total: sql<number>`count(*)::int` }).from(exams),
+      this.db.select({ total: sql<number>`count(*)::int` }).from(processingJobs),
+      this.db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(processingJobs)
+        .where(gte(processingJobs.createdAt, periodStart)),
+    ]);
 
-    // R2 storage total (all time delta clamped >= 0)
-    const r2DeltaRows = await this.db
-      .select({
-        bytes: sql<number>`coalesce(sum(${integrationUsageEvents.bytesDelta}), 0)::bigint`,
-      })
-      .from(integrationUsageEvents)
-      .where(eq(integrationUsageEvents.provider, 'R2'));
     const r2TotalBytes = Math.max(0, Number(r2DeltaRows[0]?.bytes ?? 0));
     const r2StorageUsedMb = Math.round((r2TotalBytes / (1024 * 1024)) * 100) / 100;
 

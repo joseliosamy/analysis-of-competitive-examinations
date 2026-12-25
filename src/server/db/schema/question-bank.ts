@@ -202,6 +202,7 @@ export const qbQuestionOccurrences = pgTable(
   (table) => [
     check('qb_question_occurrences_number_positive_check', sql`${table.questionNumber} > 0`),
     index('qb_question_occurrences_exam_idx').on(table.userId, table.examId, table.questionNumber),
+    index('qb_question_occurrences_exam_number_idx').on(table.examId, table.questionNumber),
     index('qb_question_occurrences_question_idx').on(table.userId, table.questionId),
     index('qb_question_occurrences_question_only_idx').on(table.questionId),
     index('qb_question_occurrences_legacy_q_idx').on(table.legacyExamQuestionId),
@@ -230,6 +231,7 @@ export const qbAnswerKeyVersions = pgTable(
       sql`${table.versionType} IN ('PRELIMINARY', 'DEFINITIVE', 'RECTIFIED', 'FINAL')`,
     ),
     index('qb_answer_key_versions_exam_idx').on(table.userId, table.examId, table.isCurrent),
+    index('qb_answer_key_versions_exam_current_idx').on(table.examId, table.isCurrent),
   ],
 );
 
@@ -282,6 +284,7 @@ export const qbUserAttempts = pgTable(
       sql`${table.status} IN ('IN_PROGRESS', 'COMPLETED', 'ARCHIVED')`,
     ),
     index('qb_user_attempts_user_exam_idx').on(table.userId, table.examId),
+    index('qb_user_attempts_user_started_desc_idx').on(table.userId, table.startedAt.desc()),
   ],
 );
 
@@ -343,6 +346,8 @@ export const userQuestionResponses = pgTable(
     ),
     index('user_question_responses_user_outcome_idx').on(table.userId, table.outcome),
     index('user_question_responses_user_updated_idx').on(table.userId, table.updatedAt),
+    index('user_question_responses_question_key_idx').on(table.questionKey),
+    index('user_question_responses_user_source_q_idx').on(table.userId, table.sourceQuestionId),
   ],
 );
 
