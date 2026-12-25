@@ -1509,11 +1509,8 @@ export class ProcessingJobService {
       extractedMetadata.titulo ||
       keys.examFileName?.replace(/\.pdf$/i, '') ||
       'Prova processada';
-    const detectedWeightRules = Array.isArray(extractedMetadata.weight_rules)
-      ? extractedMetadata.weight_rules.filter(
-          (r) => r && typeof r.from === 'number' && typeof r.to === 'number' && r.weight > 0,
-        )
-      : [];
+    // Por padrão, todas as provas começam com peso uniforme (1 pt/questão).
+    // O usuário pode ativar "Usar pesos por faixa de questões" manualmente na revisão quando desejar.
     const defaultScoring =
       detectedMode === 'SINGLE_CHOICE'
         ? {
@@ -1522,7 +1519,6 @@ export class ProcessingJobService {
             blank: 0,
             void_policy: 'EXCLUDE_FROM_TOTAL',
             allow_negative: false,
-            ...(detectedWeightRules.length > 0 ? { weight_rules: detectedWeightRules } : {}),
           }
         : {
             correct: 1,
@@ -1530,13 +1526,7 @@ export class ProcessingJobService {
             blank: 0,
             void_policy: 'AWARD_TO_ALL',
             allow_negative: true,
-            ...(detectedWeightRules.length > 0 ? { weight_rules: detectedWeightRules } : {}),
           };
-
-    const questionsWithWeights = extractedQuestions.map((q) => {
-      const matched = detectedWeightRules.find((r) => q.n >= r.from && q.n <= r.to);
-      return matched ? { ...q, w: matched.weight } : q;
-    });
 
     const draftPayload = buildCanonicalV2ExportPayload({
       exam: {
@@ -1557,7 +1547,7 @@ export class ProcessingJobService {
       answerKeyFileName: keys.answerKeyFileName ?? null,
       answerSheetFileName: keys.answerSheetFileName ?? null,
       materials: extractedMaterials,
-      questions: questionsWithWeights,
+      questions: extractedQuestions,
       attemptsByNumber,
       reviewRequired: extractedReviewRequired,
     });
@@ -1841,7 +1831,9 @@ export class ProcessingJobService {
                     current.exam.scoring?.allow_negative ??
                     true,
                   ...(patch.exam.scoring.weight_rules !== undefined
-                    ? { weight_rules: patch.exam.scoring.weight_rules }
+                    ? patch.exam.scoring.weight_rules.length > 0
+                      ? { weight_rules: patch.exam.scoring.weight_rules }
+                      : {}
                     : current.exam.scoring?.weight_rules !== undefined
                       ? { weight_rules: current.exam.scoring.weight_rules }
                       : {}),
@@ -1878,7 +1870,7 @@ export class ProcessingJobService {
         ...q,
         ...(qp.s !== undefined ? { s: qp.s } : {}),
         ...(qp.a !== undefined ? { a: qp.a } : {}),
-        ...(qp.w !== undefined ? { w: qp.w } : {}),
+        ...(qp.w !== undefined ? { w: qp.w === null ? undefined : qp.w } : {}),
         ...(qp.u !== undefined ? { u: qp.u } : {}),
         ...(qp.g !== undefined ? { g: qp.g } : {}),
         ...(qp.c !== undefined ? { c: qp.c } : {}),
