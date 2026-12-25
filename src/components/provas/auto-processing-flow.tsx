@@ -5,7 +5,11 @@ import {
   AlertCircle,
   AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   FileText,
   Grid,
   Loader2,
@@ -19,7 +23,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { parseAnswersText } from '@/modules/processing/answer-text-parser';
-import type { AnswerInputMode } from '@/server/db/schema/processing';
+import type { AnswerInputMode, ExtractionDiagnosticsJson } from '@/server/db/schema/processing';
 import { ProcessingReviewWorkspace } from './processing-review-workspace';
 import type {
   CanonicalCatalogItemDto,
@@ -81,6 +85,10 @@ export function AutoProcessingFlow() {
 
   const [isStarting, setIsStarting] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [errorDiagnostics, setErrorDiagnostics] =
+    React.useState<ExtractionDiagnosticsJson | null>(null);
+  const [showTechDetails, setShowTechDetails] = React.useState(false);
+  const [copiedDiag, setCopiedDiag] = React.useState(false);
 
   // Passo 2 & 3: job em andamento / revisao
   const [job, setJob] = React.useState<ProcessingJobDto | null>(null);
@@ -159,6 +167,9 @@ export function AutoProcessingFlow() {
   async function handleStartProcessing(event: React.FormEvent) {
     event.preventDefault();
     setErrorMessage(null);
+    setErrorDiagnostics(null);
+    setShowTechDetails(false);
+    setCopiedDiag(false);
 
     if (!examFile) {
       setErrorMessage('Selecione o PDF do caderno de prova para começar.');
@@ -245,11 +256,30 @@ export function AutoProcessingFlow() {
       const started = (await startRes.json()) as {
         ok: boolean;
         data?: { job: ProcessingJobDto };
-        error?: { message: string };
+        error?: { message: string; diagnostics?: ExtractionDiagnosticsJson };
       };
 
       if (!startRes.ok || !started.ok || !started.data?.job) {
         setErrorMessage(started.error?.message ?? 'Falha ao executar o processamento da prova.');
+        setErrorDiagnostics(started.error?.diagnostics ?? null);
+        // Atualiza o job para refletir status FAILED no stepper
+        try {
+          const refreshed = await fetch(`/api/processing-jobs/${created.data.job.id}`, {
+            cache: 'no-store',
+          });
+          const refreshedJson = (await refreshed.json()) as {
+            ok: boolean;
+            data?: { job: ProcessingJobDto; diagnostics?: ExtractionDiagnosticsJson | null };
+          };
+          if (refreshed.ok && refreshedJson.ok && refreshedJson.data?.job) {
+            setJob(refreshedJson.data.job);
+            if (!started.error?.diagnostics && refreshedJson.data.diagnostics) {
+              setErrorDiagnostics(refreshedJson.data.diagnostics);
+            }
+          }
+        } catch {
+          // ignore refresh failure
+        }
         return;
       }
 
@@ -321,12 +351,126 @@ export function AutoProcessingFlow() {
     );
   }
 
+  const activeDiagnostics = errorDiagnostics ?? job?.progressJson?.diagnostics ?? null;
+
+  async function handleCopyDiagnostics() {
+    if (!activeDiagnostics) return;
+    const payload = JSON.stringify(
+      {
+        error: errorMessage,
+        diagnostics: activeDiagnostics,
+      },
+      null,
+      2,
+    );
+    try {
+      await navigator.clipboard.writeText(payload);
+      setCopiedDiag(true);
+      setTimeout(() => setCopiedDiag(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
   return (
     <div className="space-y-5">
       {errorMessage ? (
-        <Alert variant="error" role="alert" className="flex items-start gap-2">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{errorMessage}</span>
+        <Alert variant="error" role="alert" className="space-y-2.5">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="break-words">{errorMessage}</span>
+          </div>
+
+          {activeDiagnostics ? (
+            <div className="border-t border-current/15 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTechDetails((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-xs font-medium underline underline-offset-2 opacity-90 hover:opacity-100"
+                >
+                  {showTechDetails ? (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {showTechDetails ? 'Ocultar detalhes técnicos' : 'Ver detalhes técnicos'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyDiagnostics()}
+                  className="inline-flex items-center gap-1 rounded border border-current/25 px-2 py-0.5 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                >
+                  {copiedDiag ? (
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  {copiedDiag ? 'Diagnóstico copiado' : 'Copiar diagnóstico'}
+                </button>
+              </div>
+
+              {showTechDetails ? (
+                <div className="mt-2.5 space-y-2 rounded bg-black/5 p-3 text-xs dark:bg-black/30">
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    <div>
+                      <span className="opacity-70">Etapa da falha: </span>
+                      <span className="font-mono font-semibold">{activeDiagnostics.stage}</span>
+                    </div>
+                    <div>
+                      <span className="opacity-70">Banca detectada: </span>
+                      <span className="font-mono font-semibold">
+                        {activeDiagnostics.detected_board}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="opacity-70">Páginas no PDF: </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {activeDiagnostics.pages_total}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="opacity-70">OCR aplicado: </span>
+                      <span className="font-mono font-semibold">
+                        {activeDiagnostics.ocr_applied
+                          ? `Sim (${activeDiagnostics.ocr_provider ?? 'ocr_space'}${activeDiagnostics.ocr_fallback_used ? ` · fallback: ${activeDiagnostics.ocr_fallback_used}` : ''})`
+                          : 'Não'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="opacity-70">Caracteres antes do OCR: </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {activeDiagnostics.chars_before_ocr.toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="opacity-70">Caracteres após o OCR: </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {activeDiagnostics.chars_after_ocr.toLocaleString('pt-BR')}
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <span className="opacity-70">Status dos chunks: </span>
+                    <span className="font-mono break-words">{activeDiagnostics.chunks_summary}</span>
+                  </div>
+                  <div>
+                    <span className="opacity-70">Motivo: </span>
+                    <span className="break-words">{activeDiagnostics.reason}</span>
+                  </div>
+                  {activeDiagnostics.text_sample ? (
+                    <div className="space-y-1">
+                      <span className="block opacity-70">Prévia do texto extraído (400 chars):</span>
+                      <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-current/15 bg-black/5 p-2 font-mono text-[11px] leading-relaxed dark:bg-black/40">
+                        {activeDiagnostics.text_sample}
+                      </pre>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </Alert>
       ) : null}
 

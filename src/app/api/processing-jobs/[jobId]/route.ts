@@ -41,5 +41,14 @@ export async function GET(
     );
   }
 
-  return NextResponse.json({ ok: true, data: { job } }, { status: 200, headers: NO_INDEX_HEADERS });
+  return NextResponse.json(
+    {
+      ok: true,
+      data: {
+        job,
+        diagnostics: job.progressJson?.diagnostics ?? null,
+      },
+    },
+    { status: 200, headers: NO_INDEX_HEADERS },
+  );
 }

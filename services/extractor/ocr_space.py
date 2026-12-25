@@ -3,9 +3,13 @@
 - PDFs que já possuem camada de texto válida NÃO chamam a API.
 - Divide o PDF em chunks de até 3 páginas (limite do plano grátis da OCR.space).
 - Se algum chunk ultrapassar ~950 KB (limite de 1 MB), reduz automaticamente para 2 ou 1 página.
+- Se 1 página ainda exceder 950 KB, tenta compressão leve; se continuar acima do limite, retorna
+  erro explícito com diagnóstico técnico ("Chunk excedeu 1 MB (tamanho: X KB)").
 - Envia chunks em paralelo controlado (ThreadPoolExecutor(max_workers=3)) para
   POST https://api.ocr.space/parse/image com OCREngine=2 e language=por.
-- Baixa cada PDF pesquisável retornado em SearchablePDFURL e une na ordem exata via pypdf.
+- Guarda também o `ParsedText` de cada página do JSON retornado pela OCR.space.
+- Se o PDF pesquisável devolvido resultar em < 50 caracteres lidos pelo `pdfplumber`, usa
+  automaticamente o `ParsedText` como fallback (`ocr_fallback_used="parsed_text"`).
 """
 
 from __future__ import annotations
@@ -20,17 +24,35 @@ from typing import Any, Callable
 import httpx
 import pdfplumber
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 OCR_SPACE_API_URL = "https://api.ocr.space/parse/image"
 MAX_PAGES_PER_CHUNK = 3
 MAX_CHUNK_BYTES = 950 * 1024  # ~950 KB (margem segura abaixo de 1 MB do free tier)
 MIN_AVG_CHARS_PER_PAGE = 40.0
 MIN_PAGE_TEXT_CHARS = 15
+MIN_CHARS_AFTER_OCR = 50
 MAX_EMPTY_PAGE_RATIO = 0.5
 GARBAGE_LETTER_RATIO_THRESHOLD = 0.40
 GARBAGE_SYMBOL_RATIO_THRESHOLD = 0.25
+TEXT_SAMPLE_LENGTH = 400
 
 _NORMAL_PUNCT = set(".,;:()-/\"'?![]{}\u2013\u2014\u201c\u201d\u2018\u2019\u00ba\u00aa\u00b0%+")
+
+
+class ExtractionDiagnosticError(RuntimeError):
+    """Erro estruturado carregando `status_code` e objeto técnico `diagnostics`."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 422,
+        diagnostics: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.diagnostics = diagnostics or {}
 
 
 def _is_garbled_text(text: str) -> bool:
@@ -51,22 +73,38 @@ def _is_garbled_text(text: str) -> bool:
     )
 
 
-def needs_ocr(pdf_path: str | Path, sample_pages: int = 10) -> bool:
-    """Retorna True se o PDF não possuir camada de texto utilizável (escaneado ou corrompido)."""
+def inspect_pdf_text_stats(
+    pdf_path: str | Path,
+    sample_pages: int | None = None,
+) -> dict[str, Any]:
+    """Lê contagem total de páginas, caracteres extraíveis e amostra de texto via pdfplumber."""
     path = Path(pdf_path)
     if not path.exists():
         raise FileNotFoundError(f"PDF não encontrado: {path}")
 
+    total_pages = 0
     total_chars = 0
     empty_pages = 0
     checked_pages = 0
-    sample_texts: list[str] = []
+    collected_texts: list[str] = []
 
     with pdfplumber.open(str(path)) as pdf:
-        if not pdf.pages:
-            return True
-        limit = min(len(pdf.pages), sample_pages) if sample_pages > 0 else len(pdf.pages)
-        for page in pdf.pages[:limit]:
+        total_pages = len(pdf.pages)
+        if total_pages == 0:
+            return {
+                "pages_total": 0,
+                "total_chars": 0,
+                "avg_chars": 0.0,
+                "empty_ratio": 1.0,
+                "garbled": False,
+                "text_sample": "",
+            }
+        pages_to_scan = (
+            pdf.pages[: min(total_pages, sample_pages)]
+            if sample_pages and sample_pages > 0
+            else pdf.pages
+        )
+        for page in pages_to_scan:
             checked_pages += 1
             text = (page.extract_text() or "").strip()
             char_count = len(text)
@@ -74,30 +112,127 @@ def needs_ocr(pdf_path: str | Path, sample_pages: int = 10) -> bool:
             if char_count < MIN_PAGE_TEXT_CHARS:
                 empty_pages += 1
             if text:
-                sample_texts.append(text)
+                collected_texts.append(text)
 
-    if checked_pages == 0:
+    combined = "\n".join(collected_texts)
+    avg_chars = total_chars / checked_pages if checked_pages > 0 else 0.0
+    empty_ratio = empty_pages / checked_pages if checked_pages > 0 else 1.0
+    garbled = _is_garbled_text("\n".join(collected_texts[:5]))
+
+    return {
+        "pages_total": total_pages,
+        "total_chars": total_chars,
+        "avg_chars": avg_chars,
+        "empty_ratio": empty_ratio,
+        "garbled": garbled,
+        "text_sample": combined[:TEXT_SAMPLE_LENGTH],
+    }
+
+
+def needs_ocr(pdf_path: str | Path, sample_pages: int = 10) -> bool:
+    """Retorna True se o PDF não possuir camada de texto utilizável (escaneado ou corrompido)."""
+    stats = inspect_pdf_text_stats(pdf_path, sample_pages=sample_pages)
+    if stats["pages_total"] == 0:
         return True
-
-    combined_sample = "\n".join(sample_texts[:5])
-    if _is_garbled_text(combined_sample):
+    if stats["garbled"]:
         return True
-
-    avg_chars = total_chars / checked_pages
-    empty_ratio = empty_pages / checked_pages
-    if avg_chars < MIN_AVG_CHARS_PER_PAGE or empty_ratio > MAX_EMPTY_PAGE_RATIO:
+    if stats["avg_chars"] < MIN_AVG_CHARS_PER_PAGE or stats["empty_ratio"] > MAX_EMPTY_PAGE_RATIO:
         return True
-
     return False
 
 
-def _render_pages_bytes(reader: PdfReader, start: int, end: int) -> bytes:
+def _render_pages_bytes(reader: PdfReader, start: int, end: int, *, compress: bool = False) -> bytes:
     writer = PdfWriter()
     for idx in range(start, end):
-        writer.add_page(reader.pages[idx])
+        page = writer.add_page(reader.pages[idx])
+        if compress:
+            try:
+                page.compress_content_streams()
+            except Exception:
+                pass
+    if compress:
+        try:
+            writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+        except Exception:
+            pass
     buf = io.BytesIO()
     writer.write(buf)
     return buf.getvalue()
+
+
+def _escape_pdf_text(raw: str) -> bytes:
+    replacements = {
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2026": "...",
+        "\u00a0": " ",
+    }
+    for src, dst in replacements.items():
+        if src in raw:
+            raw = raw.replace(src, dst)
+    encoded = raw.encode("cp1252", errors="replace")
+    return (
+        encoded.replace(b"\\", b"\\\\")
+        .replace(b"(", b"\\(")
+        .replace(b")", b"\\)")
+    )
+
+
+def build_text_fallback_pdf(pages_text: list[str], output_pdf_path: str | Path) -> None:
+    """Gera um PDF de texto puro (sem dependências extras) a partir de ParsedText para leitura pelo pdfplumber."""
+    writer = PdfWriter()
+    font_dict = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+        }
+    )
+
+    page_width = 595
+    page_height = 842
+    margin_x = 36
+    top_y = 800
+    line_height = 11
+
+    for raw_page_text in pages_text:
+        lines = [ln.rstrip() for ln in (raw_page_text or "").splitlines()]
+        # Quebra em subpaginas se houver muitas linhas para nao sair da pagina
+        max_lines = max(1, int((top_y - 36) / line_height))
+        slices = [lines[i : i + max_lines] for i in range(0, len(lines), max_lines)] or [[""]]
+
+        for line_slice in slices:
+            page = writer.add_blank_page(width=page_width, height=page_height)
+            font_ref = writer._add_object(font_dict)
+            page[NameObject("/Resources")] = DictionaryObject(
+                {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})}
+            )
+
+            commands: list[bytes] = [b"BT", b"/F1 9 Tf"]
+            y = top_y
+            for line in line_slice:
+                if line:
+                    commands.append(
+                        f"1 0 0 1 {margin_x} {y} Tm (".encode("ascii")
+                        + _escape_pdf_text(line)
+                        + b") Tj"
+                    )
+                y -= line_height
+            commands.append(b"ET")
+
+            stream = DecodedStreamObject()
+            stream.set_data(b"\n".join(commands))
+            page[NameObject("/Contents")] = writer._add_object(stream)
+
+    out_path = Path(output_pdf_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("wb") as fh:
+        writer.write(fh)
 
 
 def split_pdf_chunks(
@@ -126,9 +261,13 @@ def split_pdf_chunks(
             chunk_bytes = _render_pages_bytes(reader, cursor, cursor + span)
 
         if len(chunk_bytes) > max_bytes and span == 1:
+            chunk_bytes = _render_pages_bytes(reader, cursor, cursor + 1, compress=True)
+
+        if len(chunk_bytes) > max_bytes and span == 1:
+            size_kb = max(1, round(len(chunk_bytes) / 1024))
             raise ValueError(
-                f"A página {cursor + 1} excede o limite de 1 MB por arquivo do plano gratuito "
-                f"da OCR.space ({len(chunk_bytes) // 1024} KB)."
+                f"Chunk excedeu 1 MB (tamanho: {size_kb} KB) na página {cursor + 1} "
+                f"(limite do plano gratuito da OCR.space)."
             )
 
         chunks.append((cursor, cursor + span, chunk_bytes))
@@ -160,8 +299,8 @@ def _process_chunk_ocr_space(
     api_key: str,
     *,
     timeout: float = 90.0,
-) -> bytes:
-    """Envia um chunk PDF para OCR.space e baixa o PDF pesquisável gerado."""
+) -> tuple[bytes | None, list[str]]:
+    """Envia um chunk PDF para OCR.space; retorna `(searchable_pdf_bytes, parsed_texts)`."""
     response = httpx.post(
         OCR_SPACE_API_URL,
         headers={"apikey": api_key},
@@ -188,18 +327,29 @@ def _process_chunk_ocr_space(
     if is_errored or exit_code not in (1, 2):
         raise RuntimeError(_format_error_message(body))
 
+    parsed_results = body.get("ParsedResults") or []
+    parsed_texts: list[str] = []
+    if isinstance(parsed_results, list):
+        for item in parsed_results:
+            if isinstance(item, dict):
+                parsed_texts.append(str(item.get("ParsedText") or ""))
+
     pdf_url = str(body.get("SearchablePDFURL") or "").strip()
-    if not pdf_url:
+    searchable_bytes: bytes | None = None
+    if pdf_url:
+        download = httpx.get(pdf_url, timeout=timeout, follow_redirects=True)
+        if download.status_code < 400 and download.content:
+            searchable_bytes = download.content
+        elif not any(t.strip() for t in parsed_texts):
+            raise RuntimeError(
+                f"Falha ao baixar PDF pesquisável da OCR.space (HTTP {download.status_code})."
+            )
+    elif not any(t.strip() for t in parsed_texts):
         raise RuntimeError(
-            "OCR.space API não retornou SearchablePDFURL para gerar o PDF pesquisável."
+            "OCR.space API não retornou SearchablePDFURL nem ParsedText."
         )
 
-    download = httpx.get(pdf_url, timeout=timeout, follow_redirects=True)
-    if download.status_code >= 400 or not download.content:
-        raise RuntimeError(
-            f"Falha ao baixar PDF pesquisável da OCR.space (HTTP {download.status_code})."
-        )
-    return download.content
+    return searchable_bytes, parsed_texts
 
 
 def ocr_pdf_with_ocr_space(
@@ -208,29 +358,96 @@ def ocr_pdf_with_ocr_space(
     *,
     api_key: str | None = None,
     max_workers: int = 3,
+    chars_before_ocr: int = 0,
+    pages_total: int = 0,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
-    """Executa OCR via OCR.space API e remonta um único PDF pesquisável em ordem."""
-    resolved_key = (api_key if api_key is not None else os.environ.get("OCR_SPACE_API_KEY", "")).strip()
+    """Executa OCR via OCR.space API e remonta um único PDF pesquisável (com fallback ParsedText)."""
+    resolved_key = (
+        api_key if api_key is not None else os.environ.get("OCR_SPACE_API_KEY", "")
+    ).strip()
     if not resolved_key:
-        raise RuntimeError(
+        msg = (
             "OCR em nuvem (OCR.space) não está configurado no servidor "
             "(defina a variável de ambiente OCR_SPACE_API_KEY)."
+        )
+        raise ExtractionDiagnosticError(
+            msg,
+            status_code=500,
+            diagnostics={
+                "stage": "OCR_API",
+                "ocr_applied": False,
+                "ocr_provider": None,
+                "ocr_fallback_used": None,
+                "pages_total": pages_total,
+                "chars_before_ocr": chars_before_ocr,
+                "chars_after_ocr": 0,
+                "detected_board": "UNKNOWN",
+                "chunks_summary": "0 enviados (chave ausente)",
+                "text_sample": "",
+                "reason": msg,
+            },
         )
 
     in_path = Path(input_pdf_path)
     out_path = Path(output_pdf_path)
     start_ts = time.monotonic()
 
-    chunks = split_pdf_chunks(in_path, max_pages=MAX_PAGES_PER_CHUNK, max_bytes=MAX_CHUNK_BYTES)
+    try:
+        chunks = split_pdf_chunks(
+            in_path,
+            max_pages=MAX_PAGES_PER_CHUNK,
+            max_bytes=MAX_CHUNK_BYTES,
+        )
+    except Exception as exc:
+        msg = str(exc)
+        raise ExtractionDiagnosticError(
+            msg,
+            status_code=422,
+            diagnostics={
+                "stage": "OCR_API",
+                "ocr_applied": False,
+                "ocr_provider": "ocr_space",
+                "ocr_fallback_used": None,
+                "pages_total": pages_total,
+                "chars_before_ocr": chars_before_ocr,
+                "chars_after_ocr": 0,
+                "detected_board": "UNKNOWN",
+                "chunks_summary": msg,
+                "text_sample": "",
+                "reason": msg,
+            },
+        ) from exc
+
     if not chunks:
-        raise ValueError("Não foi possível determinar o número de páginas do PDF para OCR.")
+        msg = "Não foi possível determinar o número de páginas do PDF para OCR."
+        raise ExtractionDiagnosticError(
+            msg,
+            status_code=422,
+            diagnostics={
+                "stage": "PDF_READ",
+                "ocr_applied": False,
+                "ocr_provider": None,
+                "ocr_fallback_used": None,
+                "pages_total": 0,
+                "chars_before_ocr": chars_before_ocr,
+                "chars_after_ocr": 0,
+                "detected_board": "UNKNOWN",
+                "chunks_summary": "0 enviados",
+                "text_sample": "",
+                "reason": msg,
+            },
+        )
 
     total_pages = chunks[-1][1]
-    downloaded_by_order: dict[int, bytes] = {}
+    total_chunks = len(chunks)
+    pdf_by_order: dict[int, bytes | None] = {}
+    texts_by_order: dict[int, list[str]] = {}
+    chunks_ok = 0
+    chunk_errors: list[str] = []
     pages_done = 0
 
-    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(chunks)))) as executor:
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, total_chunks))) as executor:
         future_to_meta = {
             executor.submit(
                 _process_chunk_ocr_space,
@@ -242,27 +459,103 @@ def ocr_pdf_with_ocr_space(
         }
         for future in as_completed(future_to_meta):
             idx, start, end = future_to_meta[future]
-            searchable_bytes = future.result()
-            downloaded_by_order[idx] = searchable_bytes
+            try:
+                searchable_bytes, parsed_texts = future.result()
+                pdf_by_order[idx] = searchable_bytes
+                texts_by_order[idx] = parsed_texts
+                chunks_ok += 1
+            except Exception as exc:
+                chunk_errors.append(f"chunk {idx + 1}: {exc}")
             pages_done += end - start
             if on_progress is not None:
                 on_progress(min(pages_done, total_pages), total_pages)
 
-    writer = PdfWriter()
-    for idx in range(len(chunks)):
-        chunk_reader = PdfReader(io.BytesIO(downloaded_by_order[idx]))
-        for page in chunk_reader.pages:
-            writer.add_page(page)
+    if chunk_errors:
+        chunks_summary = (
+            f"{total_chunks} enviados, {chunks_ok} OK, "
+            f"{len(chunk_errors)} falha(s): {'; '.join(chunk_errors)}"
+        )
+        msg = f"Falha no OCR.space: {'; '.join(chunk_errors)}"
+        raise ExtractionDiagnosticError(
+            msg,
+            status_code=422,
+            diagnostics={
+                "stage": "OCR_API",
+                "ocr_applied": True,
+                "ocr_provider": "ocr_space",
+                "ocr_fallback_used": None,
+                "pages_total": total_pages,
+                "chars_before_ocr": chars_before_ocr,
+                "chars_after_ocr": 0,
+                "detected_board": "UNKNOWN",
+                "chunks_summary": chunks_summary,
+                "text_sample": "",
+                "reason": msg,
+            },
+        )
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with out_path.open("wb") as fh:
-        writer.write(fh)
+    chunks_summary = f"{total_chunks} enviados, {chunks_ok} OK"
+    all_parsed_texts: list[str] = []
+    for idx in range(total_chunks):
+        all_parsed_texts.extend(texts_by_order.get(idx, []))
+
+    has_all_pdfs = all(pdf_by_order.get(idx) for idx in range(total_chunks))
+    ocr_fallback_used: str | None = None
+    chars_after_ocr = 0
+    text_sample = ""
+
+    if has_all_pdfs:
+        writer = PdfWriter()
+        for idx in range(total_chunks):
+            chunk_reader = PdfReader(io.BytesIO(pdf_by_order[idx]))  # type: ignore[arg-type]
+            for page in chunk_reader.pages:
+                writer.add_page(page)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("wb") as fh:
+            writer.write(fh)
+
+        after_stats = inspect_pdf_text_stats(out_path)
+        chars_after_ocr = int(after_stats["total_chars"])
+        text_sample = str(after_stats["text_sample"])
+
+    combined_parsed_text = "\n".join(t for t in all_parsed_texts if t.strip()).strip()
+    if chars_after_ocr < MIN_CHARS_AFTER_OCR and combined_parsed_text:
+        build_text_fallback_pdf(all_parsed_texts, out_path)
+        ocr_fallback_used = "parsed_text"
+        fallback_stats = inspect_pdf_text_stats(out_path)
+        chars_after_ocr = int(fallback_stats["total_chars"])
+        text_sample = str(fallback_stats["text_sample"]) or combined_parsed_text[:TEXT_SAMPLE_LENGTH]
+    elif not has_all_pdfs and not combined_parsed_text:
+        msg = "OCR.space concluiu sem retornar texto nem PDF pesquisável legível."
+        raise ExtractionDiagnosticError(
+            msg,
+            status_code=422,
+            diagnostics={
+                "stage": "OCR_API",
+                "ocr_applied": True,
+                "ocr_provider": "ocr_space",
+                "ocr_fallback_used": None,
+                "pages_total": total_pages,
+                "chars_before_ocr": chars_before_ocr,
+                "chars_after_ocr": 0,
+                "detected_board": "UNKNOWN",
+                "chunks_summary": chunks_summary,
+                "text_sample": "",
+                "reason": msg,
+            },
+        )
 
     duration_ms = int((time.monotonic() - start_ts) * 1000)
     return {
         "ocr_applied": True,
         "ocr_provider": "ocr_space",
+        "ocr_fallback_used": ocr_fallback_used,
         "pages_processed": total_pages,
-        "requests_used": len(chunks),
+        "pages_total": total_pages,
+        "requests_used": total_chunks,
+        "chars_before_ocr": chars_before_ocr,
+        "chars_after_ocr": chars_after_ocr,
+        "chunks_summary": chunks_summary,
+        "text_sample": text_sample,
         "duration_ms": duration_ms,
     }

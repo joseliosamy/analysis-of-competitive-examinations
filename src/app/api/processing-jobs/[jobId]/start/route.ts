@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ProcessingJobService } from '@/modules/processing/service';
+import { WorkerExtractionError } from '@/modules/processing/worker-client';
 import { requireApiUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
 
@@ -25,8 +26,16 @@ export async function POST(
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Falha ao iniciar processamento do job.';
     const status = msg.includes('não encontrado') ? 404 : 422;
+    const diagnostics = err instanceof WorkerExtractionError ? err.diagnostics : null;
     return NextResponse.json(
-      { ok: false, error: { code: status === 404 ? 'NOT_FOUND' : 'JOB_START_ERROR', message: msg } },
+      {
+        ok: false,
+        error: {
+          code: status === 404 ? 'NOT_FOUND' : 'JOB_START_ERROR',
+          message: msg,
+          ...(diagnostics ? { diagnostics } : {}),
+        },
+      },
       { status, headers: NO_INDEX_HEADERS },
     );
   }

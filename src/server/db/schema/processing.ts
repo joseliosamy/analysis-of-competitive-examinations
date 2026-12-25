@@ -47,6 +47,20 @@ export interface ProcessingStorageKeysJson {
   evaluationMode?: 'TRUE_FALSE' | 'SINGLE_CHOICE' | null;
 }
 
+export interface ExtractionDiagnosticsJson {
+  stage: 'OCR_API' | 'PDF_READ' | 'BOARD_DETECTION' | 'QUESTION_PARSING' | string;
+  ocr_applied: boolean;
+  ocr_provider: string | null;
+  ocr_fallback_used?: string | null;
+  pages_total: number;
+  chars_before_ocr: number;
+  chars_after_ocr: number;
+  detected_board: string;
+  chunks_summary: string;
+  text_sample: string;
+  reason: string;
+}
+
 export interface ProcessingProgressJson {
   stage: ProcessingJobStatus;
   completedSteps: string[];
@@ -55,6 +69,7 @@ export interface ProcessingProgressJson {
   ocrApplied?: boolean;
   ocrPage?: number;
   ocrTotalPages?: number;
+  diagnostics?: ExtractionDiagnosticsJson | null;
   message?: string | null;
   classifierProvider?: string | null;
   classifierModel?: string | null;

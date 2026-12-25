@@ -5,6 +5,7 @@ import { ProcessingJobService } from '@/modules/processing/service';
 import {
   createExtractorWorkerClient,
   type ExtractorWorkerClient,
+  WorkerExtractionError,
   type WorkerOcrProgress,
 } from '@/modules/processing/worker-client';
 import { UsageTelemetryService } from '@/modules/usage/service';
@@ -270,5 +271,85 @@ describe('OCR.space API — Polling, Telemetria e Circuit Breaker Diário/Mensal
       .from(integrationUsageEvents)
       .where(eq(integrationUsageEvents.status, 'BLOCKED_BY_LIMIT'));
     expect(blockedRows.some((r) => r.provider === 'OCR_SPACE')).toBe(true);
+  });
+
+  it('preserva diagnostics estruturado do worker (HTTP 422) no ProcessingJobService', async () => {
+    const sampleDiagnostics = {
+      stage: 'QUESTION_PARSING',
+      ocr_applied: true,
+      ocr_provider: 'ocr_space',
+      ocr_fallback_used: 'parsed_text',
+      pages_total: 12,
+      chars_before_ocr: 0,
+      chars_after_ocr: 18420,
+      detected_board: 'GENERIC_MC',
+      chunks_summary: '4 enviados, 4 OK',
+      text_sample: 'IBGE 2010 — Prova Branca Recenseador...',
+      reason:
+        'OCR retornou 18420 caracteres, mas o extrator GENERIC_MC encontrou 0 questões compatíveis com o padrão esperado.',
+    };
+
+    // 1. Verifica parsing de diagnostics no WorkerClient a partir do corpo HTTP 422
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ detail: sampleDiagnostics.reason, diagnostics: sampleDiagnostics }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    let caught: unknown;
+    try {
+      const client = createExtractorWorkerClient({ EXTRACTOR_WORKER_URL: 'http://worker.local' });
+      await client.extractExam(Buffer.from('%PDF-1.4 bad'), 'bad.pdf');
+    } catch (err) {
+      caught = err;
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(caught).toBeInstanceOf(WorkerExtractionError);
+    expect((caught as WorkerExtractionError).diagnostics).toEqual(sampleDiagnostics);
+
+    // 2. Verifica persistência no processing_jobs.progressJson.diagnostics
+    const storage = createMemoryStorage();
+    const diagWorker: ExtractorWorkerClient = {
+      extractExam: vi.fn(async () => {
+        throw new WorkerExtractionError(sampleDiagnostics.reason, {
+          diagnostics: sampleDiagnostics,
+          statusCode: 422,
+        });
+      }),
+      extractKey: vi.fn(),
+      extractOmr: vi.fn(),
+    };
+
+    const svc = new ProcessingJobService(dbCtx.db, {
+      storage,
+      worker: diagWorker,
+      classifier: new MockTaxonomyClassifier(),
+    });
+
+    const created = await svc.createJob(userId, {
+      answerInputMode: 'MANUAL',
+      examFile: { fileName: 'ibge_diag.pdf', mimeType: 'application/pdf', sizeBytes: 512 },
+    });
+
+    await storage.putObject({
+      key: created.job.storageKeysJson.examPdfKey!,
+      body: Buffer.from('%PDF-1.4 ibge-diag-sample'),
+      contentType: 'application/pdf',
+    });
+
+    let serviceErr: unknown;
+    try {
+      await svc.startJob(userId, created.job.id);
+    } catch (err) {
+      serviceErr = err;
+    }
+    expect(serviceErr).toBeInstanceOf(WorkerExtractionError);
+    expect((serviceErr as WorkerExtractionError).diagnostics).toEqual(sampleDiagnostics);
+
+    const saved = await svc.getJobForUser(userId, created.job.id);
+    expect(saved?.status).toBe('FAILED');
+    expect(saved?.progressJson?.diagnostics).toEqual(sampleDiagnostics);
   });
 });
