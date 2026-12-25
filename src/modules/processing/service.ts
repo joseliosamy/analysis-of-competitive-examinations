@@ -7,6 +7,7 @@ import {
   type CompactV2ImportPayload,
 } from '@/modules/imports/compact-v2-adapter';
 import type { CategoryResolutionItem } from '@/modules/imports/contract';
+import { ImportError } from '@/modules/imports/errors';
 import { ImportService } from '@/modules/imports/service';
 import type { AppDatabase } from '@/server/db';
 import {
@@ -1130,20 +1131,31 @@ export class ProcessingJobService {
           }
         }
 
-        // Fallback com IA para itens faltantes do gabarito (ex.: 33/50 -> 50/50)
+        // Fallback com IA para itens faltantes do gabarito OU gabarito multi-caderno vindo de OCR (leitura visual do PDF)
         const expectedForKey = Math.max(extractedQuestions.length, expectedFromCover ?? 0);
         const missingKeys: number[] = [];
         for (let n = 1; n <= expectedForKey; n += 1) {
           if (!keyMap.has(n)) missingKeys.push(n);
         }
+        const isMultiBookletOcr =
+          Boolean(keyRes.ocr_applied) &&
+          Boolean(detectedBooklets) &&
+          Object.keys(detectedBooklets!).length > 1;
+        const shouldFullVisualReextract =
+          isMultiBookletOcr && expectedForKey > 0 && keyBytes.length <= 3 * 1024 * 1024;
+        const targetKeyNumbers = shouldFullVisualReextract
+          ? Array.from({ length: expectedForKey }, (_, i) => i + 1)
+          : missingKeys;
+
         let recoveredKeysCount = 0;
         if (
-          missingKeys.length > 0 &&
-          keyRes.raw_clean_text &&
-          keyRes.raw_clean_text.trim().length > 0 &&
-          this.keyRecoveryProvider
+          targetKeyNumbers.length > 0 &&
+          this.keyRecoveryProvider &&
+          (keyBytes.length > 0 || (keyRes.raw_clean_text && keyRes.raw_clean_text.trim().length > 0))
         ) {
-          const keyLabel = `Recuperando ${missingKeys.length} itens faltantes do gabarito com IA...`;
+          const keyLabel = shouldFullVisualReextract
+            ? `Conferindo gabarito visual (${selectedBooklet ?? extractedMetadata.caderno ?? 'caderno'}) com IA...`
+            : `Recuperando ${missingKeys.length} itens faltantes do gabarito com IA...`;
           setStepSubstep('EXTRACT_KEY', keyLabel);
           await this.db
             .update(processingJobs)
@@ -1167,19 +1179,22 @@ export class ProcessingJobService {
               provider: 'GEMINI',
               operation: 'KEY_RECOVERY',
               status: 'BLOCKED_BY_LIMIT',
-              metadata: { jobId, missingCount: missingKeys.length, reason },
+              metadata: { jobId, missingCount: targetKeyNumbers.length, reason },
             });
             warnings.push(reason);
           } else {
             const kStart = Date.now();
             try {
               const recoveredKeyRes = await this.keyRecoveryProvider.recoverMissingKeys({
-                rawText: keyRes.raw_clean_text,
-                missingNumbers: missingKeys,
+                rawText: keyRes.raw_clean_text ?? '',
+                missingNumbers: targetKeyNumbers,
                 evaluationMode: detectedMode,
                 versionType: keyVersionType,
                 bookletHint: selectedBooklet ?? extractedMetadata.caderno ?? null,
                 availableBooklets: detectedBooklets ? Object.keys(detectedBooklets) : undefined,
+                pdfBytes: keyBytes,
+                mimeType: keys.answerKeyMimeType ?? 'application/pdf',
+                fullReextract: shouldFullVisualReextract,
                 onRetry: makeRetryHandler('EXTRACT_KEY', 'EXTRACTING_KEY'),
               });
               if (recoveredKeyRes.fallbackModelUsed) {
@@ -1203,15 +1218,33 @@ export class ProcessingJobService {
                   model_used: recoveredKeyRes.model,
                   retries_count: recoveredKeyRes.retriesCount ?? 0,
                   fallback_model_used: recoveredKeyRes.fallbackModelUsed ?? null,
-                  requestedCount: missingKeys.length,
+                  visual_pdf_attached: keyBytes.length <= 3 * 1024 * 1024,
+                  full_reextract: shouldFullVisualReextract,
+                  requestedCount: targetKeyNumbers.length,
                   recoveredCount: recoveredKeyRes.items.length,
                 },
               });
               for (const item of recoveredKeyRes.items) {
-                if (!keyMap.has(item.n)) {
+                if (shouldFullVisualReextract) {
+                  keyMap.set(item.n, { status: item.status, value: item.value });
+                  recoveredKeysCount += 1;
+                } else if (!keyMap.has(item.n)) {
                   keyMap.set(item.n, { status: item.status, value: item.value });
                   recoveredKeysCount += 1;
                 }
+              }
+              // Mantem detectedBooklets[selectedBooklet] sincronizado com os itens validados (50/50)
+              if (recoveredKeysCount > 0 && detectedBooklets && selectedBooklet) {
+                detectedBooklets = {
+                  ...detectedBooklets,
+                  [selectedBooklet]: Array.from(keyMap.entries())
+                    .sort(([a], [b]) => a - b)
+                    .map(([n, entry]) => ({
+                      n,
+                      answer: entry.status === 'VOID' ? 'ANULADA' : String(entry.value ?? ''),
+                    }))
+                    .filter((row) => row.answer.length > 0),
+                };
               }
               warnings.push(...recoveredKeyRes.warnings);
             } catch (kErr) {
@@ -2063,12 +2096,26 @@ export class ProcessingJobService {
       categoryResolutions[c.pathKey] = { action: 'CREATE_CATEGORY' };
     }
 
-    const commitRes = await importService.commitImport(userId, {
-      previewBatchId: preview.previewBatchId,
-      categoryResolutions,
-      allowWarnings: true,
-      overrideDuplicateHash: true,
-    });
+    let commitRes;
+    try {
+      commitRes = await importService.commitImport(userId, {
+        previewBatchId: preview.previewBatchId,
+        categoryResolutions,
+        allowWarnings: true,
+        overrideDuplicateHash: true,
+      });
+    } catch (err) {
+      if (err instanceof ImportError && err.code === 'BLOCKING_ERRORS_PRESENT') {
+        const rawList = Array.isArray(err.details?.blockingErrors)
+          ? (err.details.blockingErrors as CommitBlockingErrorItem[])
+          : [];
+        console.error('[ConcursoAnalytics][ConfirmBlocked]', rawList);
+        const firstMsg = rawList[0]?.message;
+        const enrichedMsg = firstMsg ? `${err.message} (${firstMsg})` : err.message;
+        throw new CommitBlockedError(enrichedMsg, rawList);
+      }
+      throw err;
+    }
 
     if (!job.reusedExamSource) {
       const keyVersionType =

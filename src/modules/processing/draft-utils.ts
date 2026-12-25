@@ -47,6 +47,26 @@ export function collectBlockingDraftErrors(draft: CompactV2ImportPayload): Block
   const errors: BlockingDraftError[] = [];
   const seenNumbers = new Set<number>();
 
+  if (draft.exam.title && draft.exam.title.trim().length > 0 && draft.exam.title.trim().length < 2) {
+    errors.push({
+      questionNumber: null,
+      field: 'exam.title',
+      code: 'INVALID_EXAM_TITLE',
+      message: 'O título da prova deve ter pelo menos 2 caracteres.',
+      targetTab: 'text',
+    });
+  }
+
+  if (draft.exam.exam_date && !/^\d{4}-\d{2}-\d{2}$/.test(draft.exam.exam_date.trim())) {
+    errors.push({
+      questionNumber: null,
+      field: 'exam.exam_date',
+      code: 'INVALID_EXAM_DATE',
+      message: `Data de aplicação inválida ("${draft.exam.exam_date}"). Use YYYY-MM-DD ou deixe em branco.`,
+      targetTab: 'text',
+    });
+  }
+
   for (const q of draft.questions) {
     const rawType = (q.t || 'TRUE_FALSE').trim().toUpperCase();
     const isMC = rawType === 'SINGLE_CHOICE' || rawType === 'MULTIPLE_CHOICE';

@@ -143,40 +143,81 @@ def _clean_position_candidate(raw: str) -> str | None:
 WEIGHT_RULE_LINE_RE = re.compile(
     r"(?i)(?:quest[õo]es\s+|itens\s+)?(?:de\s+)?0?(\d{1,3})\s*(?:a|at[ée]|[-–])\s*0?(\d{1,3})\b[^\n]{0,45}?(?:[-–:|—]|\bvalendo\b|\bpeso\b|\bpts?\b|\bpontos?\b)\s*(\d+(?:[.,]\d+)?)\s*(?:ponto?s?|pts?)?",
 )
+# Tabela horizontal com multiplas faixas na mesma linha (ex.: capa real do IBGE 2010:
+# "1 a 5 1,0 11 a 15 1,5 21 a 25 1,0 31 a 35 1,0 41 a 45 3,0")
+HORIZONTAL_WEIGHT_PAIR_RE = re.compile(
+    r"(?i)(?<!\d)0?(\d{1,3})\s*(?:a|at[ée]|[-–])\s*0?(\d{1,3})\s+(\d+[.,]\d+)\b"
+)
 
 
 def extract_weight_rules(cover_text: str) -> list[dict[str, Any]]:
-    """Detecta faixas de peso por questao na capa/instrucoes (ex.: '1 a 5 — 1,0 ponto')."""
+    """Detecta faixas de peso por questao na capa/instrucoes (linhas isoladas ou tabela horizontal)."""
     rules: list[dict[str, Any]] = []
     seen_ranges: set[tuple[int, int]] = set()
+    has_weight_table_context = bool(
+        re.search(r"(?i)\b(?:pontos?|pontua[çc][ãa]o|peso|distribui[çc][ãa]o)\b", cover_text or "")
+    )
+
     for raw_line in (cover_text or "").splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        m = WEIGHT_RULE_LINE_RE.search(line)
-        if not m:
+
+        # 1) Primeiro tenta multiplos pares horizontais na mesma linha ("1 a 5 1,0 11 a 15 1,5 ...")
+        horiz_matches = list(HORIZONTAL_WEIGHT_PAIR_RE.finditer(line))
+        if len(horiz_matches) >= 2 or (len(horiz_matches) == 1 and has_weight_table_context):
+            for m in horiz_matches:
+                start_n = int(m.group(1))
+                end_n = int(m.group(2))
+                weight_val = float(m.group(3).replace(",", "."))
+                if (
+                    start_n <= 0
+                    or end_n < start_n
+                    or end_n > 300
+                    or weight_val <= 0
+                    or weight_val > 100
+                    or (start_n, end_n) in seen_ranges
+                ):
+                    continue
+                seen_ranges.add((start_n, end_n))
+                rules.append({"from": start_n, "to": end_n, "weight": weight_val})
             continue
-        start_n = int(m.group(1))
-        end_n = int(m.group(2))
-        weight_val = float(m.group(3).replace(",", "."))
-        if start_n <= 0 or end_n < start_n or end_n > 300 or weight_val <= 0 or weight_val > 100:
-            continue
-        if (start_n, end_n) in seen_ranges:
-            continue
-        seen_ranges.add((start_n, end_n))
-        # Tenta capturar um rotulo curto antes de "Questoes X a Y"
-        prefix = line[: m.start()].strip(" -–:.,;|()")
-        label = _title_case_pt(prefix[:50]) if len(prefix) >= 3 else None
-        entry: dict[str, Any] = {
-            "from": start_n,
-            "to": end_n,
-            "weight": weight_val,
-        }
-        if label:
-            entry["label"] = label
-        rules.append(entry)
+
+        # 2) Fallback: formato descritivo com delimitador/palavra ("Questoes 1 a 5 — 1,0 ponto")
+        for m in WEIGHT_RULE_LINE_RE.finditer(line):
+            start_n = int(m.group(1))
+            end_n = int(m.group(2))
+            weight_val = float(m.group(3).replace(",", "."))
+            if (
+                start_n <= 0
+                or end_n < start_n
+                or end_n > 300
+                or weight_val <= 0
+                or weight_val > 100
+                or (start_n, end_n) in seen_ranges
+            ):
+                continue
+            seen_ranges.add((start_n, end_n))
+            prefix = line[: m.start()].strip(" -–:.,;|()")
+            label = _title_case_pt(prefix[:50]) if len(prefix) >= 3 else None
+            entry: dict[str, Any] = {
+                "from": start_n,
+                "to": end_n,
+                "weight": weight_val,
+            }
+            if label:
+                entry["label"] = label
+            rules.append(entry)
+
     rules.sort(key=lambda r: (r["from"], r["to"]))
-    return rules
+    # Remove eventuais sobreposicoes mantendo a primeira faixa valida
+    non_overlapping: list[dict[str, Any]] = []
+    last_end = 0
+    for r in rules:
+        if r["from"] > last_end:
+            non_overlapping.append(r)
+            last_end = r["to"]
+    return non_overlapping
 
 
 def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
