@@ -108,6 +108,16 @@ export const compactV2ImportSchema = z.object({
         blank: z.number().default(0),
         void_policy: z.string().trim().default('EXCLUDE_FROM_TOTAL'),
         allow_negative: z.boolean().default(true),
+        weight_rules: z
+          .array(
+            z.object({
+              from: z.number().int().positive(),
+              to: z.number().int().positive(),
+              weight: z.number().positive(),
+              label: z.string().trim().optional(),
+            }),
+          )
+          .optional(),
       })
       .optional(),
   }),
@@ -364,6 +374,11 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
           ? 'Marcada para revisão no JSON v2.0.'
           : null;
 
+    const ruleWeightMatch = data.exam.scoring?.weight_rules?.find(
+      (r) => q.n >= r.from && q.n <= r.to && r.weight > 0,
+    );
+    const effectiveWeight = q.w ?? ruleWeightMatch?.weight ?? 1;
+
     return {
       question_number: q.n,
       source_id: q.booklet ? `${q.booklet}-Q${q.n}` : null,
@@ -374,7 +389,7 @@ export function adaptCompactV2ToExamImportPayload(rawObj: unknown): CompactV2Ada
       options: mappedOptions,
       has_images: q.m.some((id) => materialMap.get(id)?.type.toUpperCase() === 'IMAGE_DESCRIPTION'),
       image_notes: null,
-      weight: q.w ?? 1,
+      weight: effectiveWeight,
       void_custom_points: null,
       official_answer: officialAnswer,
       user_attempt: userAttempt,

@@ -140,6 +140,45 @@ def _clean_position_candidate(raw: str) -> str | None:
     return _title_case_pt(cleaned)
 
 
+WEIGHT_RULE_LINE_RE = re.compile(
+    r"(?i)(?:quest[õo]es\s+|itens\s+)?(?:de\s+)?0?(\d{1,3})\s*(?:a|at[ée]|[-–])\s*0?(\d{1,3})\b[^\n]{0,45}?(?:[-–:|—]|\bvalendo\b|\bpeso\b|\bpts?\b|\bpontos?\b)\s*(\d+(?:[.,]\d+)?)\s*(?:ponto?s?|pts?)?",
+)
+
+
+def extract_weight_rules(cover_text: str) -> list[dict[str, Any]]:
+    """Detecta faixas de peso por questao na capa/instrucoes (ex.: '1 a 5 — 1,0 ponto')."""
+    rules: list[dict[str, Any]] = []
+    seen_ranges: set[tuple[int, int]] = set()
+    for raw_line in (cover_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = WEIGHT_RULE_LINE_RE.search(line)
+        if not m:
+            continue
+        start_n = int(m.group(1))
+        end_n = int(m.group(2))
+        weight_val = float(m.group(3).replace(",", "."))
+        if start_n <= 0 or end_n < start_n or end_n > 300 or weight_val <= 0 or weight_val > 100:
+            continue
+        if (start_n, end_n) in seen_ranges:
+            continue
+        seen_ranges.add((start_n, end_n))
+        # Tenta capturar um rotulo curto antes de "Questoes X a Y"
+        prefix = line[: m.start()].strip(" -–:.,;|()")
+        label = _title_case_pt(prefix[:50]) if len(prefix) >= 3 else None
+        entry: dict[str, Any] = {
+            "from": start_n,
+            "to": end_n,
+            "weight": weight_val,
+        }
+        if label:
+            entry["label"] = label
+        rules.append(entry)
+    rules.sort(key=lambda r: (r["from"], r["to"]))
+    return rules
+
+
 def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
     """Extrai metadados estruturados da capa/cabeçalho (primeiras 2 páginas)."""
     text = (cover_text or "").strip()
@@ -153,6 +192,7 @@ def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
             "caderno": None,
             "titulo": None,
             "expected_questions_from_cover": None,
+            "weight_rules": [],
         }
 
     # 1. Banca
@@ -248,4 +288,5 @@ def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
         "caderno": caderno,
         "titulo": titulo,
         "expected_questions_from_cover": expected_questions_from_cover,
+        "weight_rules": extract_weight_rules(text),
     }

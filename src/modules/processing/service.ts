@@ -91,6 +91,23 @@ export const createProcessingJobSchema = z.object({
   rawAnswersText: z.string().max(10_000).optional(),
 });
 
+export interface CommitBlockingErrorItem {
+  questionNumber: number | null;
+  field: string;
+  code: string;
+  message: string;
+}
+
+export class CommitBlockedError extends Error {
+  readonly blockingErrors: CommitBlockingErrorItem[];
+
+  constructor(message: string, blockingErrors: CommitBlockingErrorItem[]) {
+    super(message);
+    this.name = 'CommitBlockedError';
+    this.blockingErrors = blockingErrors;
+  }
+}
+
 export const draftPatchSchema = z.object({
   exam: z
     .object({
@@ -108,6 +125,16 @@ export const draftPatchSchema = z.object({
           blank: z.number().optional(),
           void_policy: z.string().trim().optional(),
           allow_negative: z.boolean().optional(),
+          weight_rules: z
+            .array(
+              z.object({
+                from: z.number().int().positive(),
+                to: z.number().int().positive(),
+                weight: z.number().positive(),
+                label: z.string().trim().optional(),
+              }),
+            )
+            .optional(),
         })
         .optional(),
     })
@@ -119,6 +146,8 @@ export const draftPatchSchema = z.object({
       z.object({
         n: z.number().int().positive(),
         s: z.string().min(1).optional(),
+        a: z.array(z.tuple([z.string(), z.string().nullable()])).nullable().optional(),
+        w: z.number().positive().nullable().optional(),
         u: z
           .object({
             status: z.string().trim().min(1),
@@ -1370,6 +1399,11 @@ export class ProcessingJobService {
       extractedMetadata.titulo ||
       keys.examFileName?.replace(/\.pdf$/i, '') ||
       'Prova processada';
+    const detectedWeightRules = Array.isArray(extractedMetadata.weight_rules)
+      ? extractedMetadata.weight_rules.filter(
+          (r) => r && typeof r.from === 'number' && typeof r.to === 'number' && r.weight > 0,
+        )
+      : [];
     const defaultScoring =
       detectedMode === 'SINGLE_CHOICE'
         ? {
@@ -1378,6 +1412,7 @@ export class ProcessingJobService {
             blank: 0,
             void_policy: 'EXCLUDE_FROM_TOTAL',
             allow_negative: false,
+            ...(detectedWeightRules.length > 0 ? { weight_rules: detectedWeightRules } : {}),
           }
         : {
             correct: 1,
@@ -1385,7 +1420,13 @@ export class ProcessingJobService {
             blank: 0,
             void_policy: 'AWARD_TO_ALL',
             allow_negative: true,
+            ...(detectedWeightRules.length > 0 ? { weight_rules: detectedWeightRules } : {}),
           };
+
+    const questionsWithWeights = extractedQuestions.map((q) => {
+      const matched = detectedWeightRules.find((r) => q.n >= r.from && q.n <= r.to);
+      return matched ? { ...q, w: matched.weight } : q;
+    });
 
     const draftPayload = buildCanonicalV2ExportPayload({
       exam: {
@@ -1406,7 +1447,7 @@ export class ProcessingJobService {
       answerKeyFileName: keys.answerKeyFileName ?? null,
       answerSheetFileName: keys.answerSheetFileName ?? null,
       materials: extractedMaterials,
-      questions: extractedQuestions,
+      questions: questionsWithWeights,
       attemptsByNumber,
       reviewRequired: extractedReviewRequired,
     });
@@ -1689,6 +1730,11 @@ export class ProcessingJobService {
                     patch.exam.scoring.allow_negative ??
                     current.exam.scoring?.allow_negative ??
                     true,
+                  ...(patch.exam.scoring.weight_rules !== undefined
+                    ? { weight_rules: patch.exam.scoring.weight_rules }
+                    : current.exam.scoring?.weight_rules !== undefined
+                      ? { weight_rules: current.exam.scoring.weight_rules }
+                      : {}),
                 },
               }
             : {}),
@@ -1721,6 +1767,8 @@ export class ProcessingJobService {
       return {
         ...q,
         ...(qp.s !== undefined ? { s: qp.s } : {}),
+        ...(qp.a !== undefined ? { a: qp.a } : {}),
+        ...(qp.w !== undefined ? { w: qp.w } : {}),
         ...(qp.u !== undefined ? { u: qp.u } : {}),
         ...(qp.g !== undefined ? { g: qp.g } : {}),
         ...(qp.c !== undefined ? { c: qp.c } : {}),
@@ -1916,10 +1964,21 @@ export class ProcessingJobService {
     });
 
     if (!preview.previewBatchId || preview.blockingErrorCount > 0) {
-      const firstError = preview.issues.find((i) => i.severity === 'ERROR')?.message;
-      throw new Error(
-        firstError ?? 'Foram encontrados erros no rascunho que impedem confirmar a prova.',
-      );
+      const blockingErrors: CommitBlockingErrorItem[] = preview.issues
+        .filter((i) => i.severity === 'ERROR')
+        .map((i) => ({
+          questionNumber: i.questionNumber ?? null,
+          field: i.fieldPath,
+          code: i.code,
+          message: i.message,
+        }));
+      console.error('[ConcursoAnalytics][ConfirmBlocked]', blockingErrors);
+      const firstError = blockingErrors[0]?.message;
+      const summaryMsg =
+        blockingErrors.length > 0
+          ? `Não é possível confirmar: existem ${blockingErrors.length} erro(s) impeditivo(s). (${firstError})`
+          : 'Foram encontrados erros no rascunho que impedem confirmar a prova.';
+      throw new CommitBlockedError(summaryMsg, blockingErrors);
     }
 
     const categoryResolutions: Record<string, CategoryResolutionItem> = {};

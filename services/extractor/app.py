@@ -17,6 +17,7 @@ from extractors.cebraspe_key import extract_cebraspe_answer_key
 from extractors.multiple_choice import (
     extract_multi_booklet_keys_from_pdf,
     extract_multi_booklet_keys_from_text,
+    extract_multi_booklet_keys_from_words,
 )
 from extractors.omr_cebraspe import extract_cebraspe_omr
 from extractors.registry import (
@@ -753,7 +754,19 @@ def _run_key_extraction(
             else 0
         )
         if extractor.evaluation_mode == "SINGLE_CHOICE":
-            if clean_ocr_text:
+            overlay_pages = (
+                ocr_stats.get("overlay_pages") if ocr_stats and isinstance(ocr_stats.get("overlay_pages"), list) else []
+            )
+            has_overlay_words = any(isinstance(pg, list) and len(pg) > 0 for pg in overlay_pages)
+            if has_overlay_words:
+                result = extract_multi_booklet_keys_from_words(
+                    overlay_pages,
+                    board_id=extractor.board_id,
+                    expected_questions=effective_expected,
+                    version_type=normalized_version,
+                    preferred_booklet=preferred_booklet or None,
+                )
+            elif clean_ocr_text:
                 result = extract_multi_booklet_keys_from_text(
                     clean_ocr_text,
                     board_id=extractor.board_id,
@@ -808,6 +821,7 @@ def _run_key_extraction(
 
         detected_booklets = result.diagnostics.get("detected_booklets") or {}
         selected_booklet = result.diagnostics.get("selected_booklet")
+        booklet_debug = result.diagnostics.get("booklet_debug")
 
         return {
             "ok": True,
@@ -829,6 +843,7 @@ def _run_key_extraction(
             "duplicated_numbers": result.duplicated_numbers,
             "diagnostics": {
                 **result.diagnostics,
+                **({"booklet_debug": booklet_debug} if booklet_debug else {}),
                 "chunks_summary": chunks_summary,
                 "chars_before_ocr": chars_before_ocr,
                 "chars_after_ocr": chars_after_ocr,

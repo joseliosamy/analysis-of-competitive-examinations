@@ -37,6 +37,7 @@ export interface WorkerExtractedMetadata {
   caderno?: string | null;
   titulo?: string | null;
   expected_questions_from_cover?: number | null;
+  weight_rules?: Array<{ from: number; to: number; weight: number; label?: string }> | null;
 }
 
 export interface WorkerExamResponse {
@@ -85,6 +86,7 @@ export interface WorkerKeyResponse {
   raw_clean_text?: string | null;
   detected_booklets?: Record<string, Array<{ n: number; answer: string }>> | null;
   selected_booklet?: string | null;
+  diagnostics?: Record<string, unknown>;
   version_type: 'PROVISIONAL' | 'FINAL';
   items: Array<{ n: number; status: string; value: string | null }>;
   void_numbers: number[];
