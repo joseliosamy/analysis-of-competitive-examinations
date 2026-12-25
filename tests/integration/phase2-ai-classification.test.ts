@@ -288,20 +288,18 @@ describe('Fase 2 (Integração PGlite) — Classificação com IA em lotes, Priv
     expect(secondRun.draft.questions.map((q) => q.s)).toEqual(originalStatements);
     expect(secondRun.draft.materials).toEqual(originalMaterials);
 
-    // 4. CONFIANCA LOW & SUGESTOES PENDING sem poluir catalogo canonico
+    // 4. CONFIANCA LOW & AUTO-CRIACAO IDEMPOTENTE NO CATALOGO CANONICO (zero pendencias de aprovacao)
     const suggestions = await handle.db
       .select()
       .from(taxonomySuggestions)
       .where(eq(taxonomySuggestions.jobId, job!.id));
-    expect(suggestions).toHaveLength(1);
-    expect(suggestions[0]?.questionNumber).toBe(3);
-    expect(suggestions[0]?.status).toBe('PENDING');
+    expect(suggestions).toHaveLength(0);
 
     expect((await handle.db.select().from(canonicalSubjects)).length).toBe(subjectCountBefore);
-    expect((await handle.db.select().from(canonicalTopicNodes)).length).toBe(canonicalCountBefore);
+    expect((await handle.db.select().from(canonicalTopicNodes)).length).toBe(canonicalCountBefore + 1);
 
     expect(secondRun.draft.validation?.review_required).toContain(2); // LOW
-    expect(secondRun.draft.validation?.review_required).toContain(3); // sugestao nova continua em review_required
+    expect(secondRun.draft.validation?.review_required).not.toContain(3); // criada automaticamente com confianca MEDIUM
     expect(secondRun.draft.validation?.unresolved_classifications).toEqual([]); // aplicada no rascunho da prova
     expect(secondRun.draft.questions.find((q) => q.n === 3)?.c.length).toBeGreaterThan(0);
 

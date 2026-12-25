@@ -305,6 +305,93 @@ export async function loadCanonicalTaxonomyCatalog(
 }
 
 /**
+ * Faz upsert idempotente de uma materia e caminho de assunto/subassunto no catalogo canonico global.
+ * Evita duplicatas por acento, caixa ou espacos extras via `normalizeTaxonomyLabel`.
+ */
+export async function ensureCanonicalTaxonomyPath(
+  db: AppDatabase,
+  subjectName: string,
+  topicPath: string[],
+): Promise<CanonicalCatalogNode> {
+  const cleanSubject = subjectName.trim().replace(/\s+/g, ' ') || 'Geral';
+  const normalizedSubject = normalizeTaxonomyLabel(cleanSubject);
+
+  const existingSubject = await db
+    .select()
+    .from(canonicalSubjects)
+    .where(eq(canonicalSubjects.normalizedName, normalizedSubject))
+    .limit(1);
+
+  let subjectId = existingSubject[0]?.id;
+  let resolvedSubjectName = existingSubject[0]?.name ?? cleanSubject;
+  if (!subjectId) {
+    const [inserted] = await db
+      .insert(canonicalSubjects)
+      .values({ name: cleanSubject, normalizedName: normalizedSubject })
+      .returning();
+    subjectId = inserted!.id;
+    resolvedSubjectName = inserted!.name;
+  }
+
+  const cleanSegments = topicPath
+    .map((s) => s.trim().replace(/\s+/g, ' '))
+    .filter(Boolean);
+  if (cleanSegments.length === 0) {
+    cleanSegments.push('Geral');
+  }
+
+  let parentId: string | null = null;
+  let leafId = '';
+  const resolvedPath: string[] = [];
+
+  for (const seg of cleanSegments) {
+    const normalizedSeg = normalizeTaxonomyLabel(seg);
+    const currentParentId: string | null = parentId;
+    const existingNode: Array<{ id: string; name: string }> = await db
+      .select({ id: canonicalTopicNodes.id, name: canonicalTopicNodes.name })
+      .from(canonicalTopicNodes)
+      .where(
+        and(
+          eq(canonicalTopicNodes.subjectId, subjectId),
+          currentParentId === null
+            ? isNull(canonicalTopicNodes.parentId)
+            : eq(canonicalTopicNodes.parentId, currentParentId),
+          eq(canonicalTopicNodes.normalizedName, normalizedSeg),
+        ),
+      )
+      .limit(1);
+
+    let nodeId: string | undefined = existingNode[0]?.id;
+    let nodeName: string = existingNode[0]?.name ?? seg;
+    if (!nodeId) {
+      const insertedRows: Array<{ id: string; name: string }> = await db
+        .insert(canonicalTopicNodes)
+        .values({
+          subjectId,
+          parentId: currentParentId,
+          name: seg,
+          normalizedName: normalizedSeg,
+        })
+        .returning({ id: canonicalTopicNodes.id, name: canonicalTopicNodes.name });
+      nodeId = insertedRows[0]!.id;
+      nodeName = insertedRows[0]!.name;
+    }
+
+    parentId = nodeId;
+    leafId = nodeId;
+    resolvedPath.push(nodeName);
+  }
+
+  return {
+    id: leafId,
+    subjectId,
+    subjectName: resolvedSubjectName,
+    topicPath: resolvedPath,
+    fullPath: `${resolvedSubjectName} > ${resolvedPath.join(' > ')}`,
+  };
+}
+
+/**
  * Serializa o catalogo canonico de forma compacta (`id | subject > path`) para economia de tokens.
  */
 export function serializeCatalogForPrompt(nodes: CanonicalCatalogNode[]): string {

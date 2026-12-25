@@ -455,6 +455,38 @@ export function AutoProcessingFlow() {
                     <span className="opacity-70">Status dos chunks: </span>
                     <span className="font-mono break-words">{activeDiagnostics.chunks_summary}</span>
                   </div>
+                  {typeof activeDiagnostics.extracted_count === 'number' &&
+                  typeof activeDiagnostics.expected_total === 'number' ? (
+                    <div>
+                      <span className="opacity-70">Completude: </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {activeDiagnostics.extracted_count} / {activeDiagnostics.expected_total} questões
+                      </span>
+                      {activeDiagnostics.missing_question_numbers &&
+                      activeDiagnostics.missing_question_numbers.length > 0 ? (
+                        <span className="ml-2 font-mono opacity-90">
+                          (faltando: {activeDiagnostics.missing_question_numbers.join(', ')})
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {activeDiagnostics.context_snippets &&
+                  activeDiagnostics.context_snippets.length > 0 ? (
+                    <div className="space-y-1">
+                      <span className="block opacity-70">Trechos próximos às lacunas:</span>
+                      <ul className="space-y-1 font-mono text-[11px]">
+                        {activeDiagnostics.context_snippets.map((snip) => (
+                          <li
+                            key={`${snip.missing}-${snip.after_question}`}
+                            className="rounded border border-current/15 bg-black/5 px-2 py-1 dark:bg-black/40"
+                          >
+                            <strong>Q{snip.missing}</strong> (após Q{snip.after_question}):{' '}
+                            <span className="opacity-85">“{snip.excerpt}”</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
                   <div>
                     <span className="opacity-70">Motivo: </span>
                     <span className="break-words">{activeDiagnostics.reason}</span>

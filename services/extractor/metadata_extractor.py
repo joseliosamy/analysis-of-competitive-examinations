@@ -1,0 +1,226 @@
+"""Extrator determinístico de metadados da capa/cabeçalho de provas de concursos públicos.
+
+Zero IA: utiliza apenas expressões regulares e dicionários de bancas/órgãos sobre o texto limpo
+das primeiras 2 páginas do caderno de prova.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+BOARD_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
+    ("CEBRASPE", "CESPE / CEBRASPE", re.compile(r"\b(?:CEBRASPE|CESPE(?:/UNB)?)\b", re.IGNORECASE)),
+    ("CESGRANRIO", "Fundação Cesgranrio", re.compile(r"\b(?:FUNDA[ÇC][ÃA]O\s+)?CESGRANRIO\b", re.IGNORECASE)),
+    ("FGV", "FGV", re.compile(r"\b(?:FUNDA[ÇC][ÃA]O\s+GET[ÚU]LIO\s+VARGAS|FGV(?:\s+CONHECIMENTO)?)\b", re.IGNORECASE)),
+    ("FCC", "FCC", re.compile(r"\b(?:FUNDA[ÇC][ÃA]O\s+CARLOS\s+CHAGAS|FCC)\b", re.IGNORECASE)),
+    ("VUNESP", "VUNESP", re.compile(r"\b(?:FUNDA[ÇC][ÃA]O\s+)?VUNESP\b", re.IGNORECASE)),
+    ("IBFC", "IBFC", re.compile(r"\bIBFC\b", re.IGNORECASE)),
+    ("AOCP", "Instituto AOCP", re.compile(r"\b(?:INSTITUTO\s+)?AOCP\b", re.IGNORECASE)),
+    ("IDECAN", "IDECAN", re.compile(r"\bIDECAN\b", re.IGNORECASE)),
+    ("QUADRIX", "Quadrix", re.compile(r"\b(?:INSTITUTO\s+)?QUADRIX\b", re.IGNORECASE)),
+    ("CONSULPLAN", "Consulplan", re.compile(r"\b(?:INSTITUTO\s+)?CONSULPLAN\b", re.IGNORECASE)),
+    ("FUNDATEC", "Fundatec", re.compile(r"\bFUNDATEC\b", re.IGNORECASE)),
+    ("IADES", "IADES", re.compile(r"\bIADES\b", re.IGNORECASE)),
+    ("CESPE", "CESPE / CEBRASPE", re.compile(r"\bCESPE\b", re.IGNORECASE)),
+]
+
+INSTITUTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("IBGE", re.compile(r"\bIBGE\b|INSTITUTO\s+BRASILEIRO\s+DE\s+GEOGRAFIA\s+E\s+ESTAT[ÍI]STICA", re.IGNORECASE)),
+    ("INSS", re.compile(r"\bINSS\b|INSTITUTO\s+NACIONAL\s+DO\s+SEGURO\s+SOCIAL", re.IGNORECASE)),
+    ("Polícia Federal", re.compile(r"\bPOL[ÍI]CIA\s+FEDERAL\b|\bDEPARTAMENTO\s+DE\s+POL[ÍI]CIA\s+FEDERAL\b", re.IGNORECASE)),
+    ("PRF", re.compile(r"\bPRF\b|POL[ÍI]CIA\s+RODOVI[ÁA]RIA\s+FEDERAL", re.IGNORECASE)),
+    ("Receita Federal", re.compile(r"\bRECEITA\s+FEDERAL\b|\bRFB\b", re.IGNORECASE)),
+    ("Banco do Brasil", re.compile(r"\bBANCO\s+DO\s+BRASIL\b", re.IGNORECASE)),
+    ("Caixa Econômica Federal", re.compile(r"\bCAIXA\s+ECON[ÔO]MICA\s+FEDERAL\b", re.IGNORECASE)),
+    ("Petrobras", re.compile(r"\bPETROBRAS\b", re.IGNORECASE)),
+    ("Correios", re.compile(r"\bCORREIOS\b|\bECT\b", re.IGNORECASE)),
+    ("TCU", re.compile(r"\bTCU\b|TRIBUNAL\s+DE\s+CONTAS\s+DA\s+UNI[ÃA]O", re.IGNORECASE)),
+    ("CGU", re.compile(r"\bCGU\b|CONTROLADORIA[-\s]GERAL\s+DA\s+UNI[ÃA]O", re.IGNORECASE)),
+    ("STJ", re.compile(r"\bSTJ\b|SUPERIOR\s+TRIBUNAL\s+DE\s+JUSTI[ÇC]A", re.IGNORECASE)),
+    ("STF", re.compile(r"\bSTF\b|SUPREMO\s+TRIBUNAL\s+FEDERAL", re.IGNORECASE)),
+]
+
+GENERIC_INSTITUTION_RE = re.compile(
+    r"(?im)^((?:MINIST[ÉE]RIO|TRIBUNAL|PREFEITURA|SECRETARIA|C[ÂA]MARA|ASSEMBLEIA|GOVERNO|UNIVERSIDADE|INSTITUTO)\s+[^\n]{3,80})$"
+)
+
+EXPLICIT_POSITION_RES = [
+    re.compile(r"(?i)\b(?:PARA\s+O\s+CARGO\s+DE|CARGO\s*(?:\d+\s*)?[:\-–]|CARGO\s+DE)\s*([^\n|•]{3,80})"),
+    re.compile(r"(?i)\bPROVA\s+OBJETIVA\s*[-–:]\s*([^\n|•]{3,80})"),
+    re.compile(r"(?i)\b(?:EMPREGO|FUN[ÇC][ÃA]O)\s*[:\-–]\s*([^\n|•]{3,80})"),
+]
+
+COMMON_POSITION_RE = re.compile(
+    r"(?im)^\s*((?:RECENSEADOR|T[ÉE]CNICO|ANALISTA|AUDITOR|AGENTE|ESCRIV[ÃA]O|DELEGADO|INSPETOR|ESCRITUR[ÁA]RIO|ASSISTENTE|PERITO|PROCURADOR|DEFENSOR|PROMOTOR|JUIZ|PROFESSOR|ENFERMEIRO|M[ÉE]DICO|ENGENHEIRO|CONTADOR|ADMINISTRADOR|ECONOMISTA)(?:\s+[^\n|•]{0,60})?)\s*$"
+)
+
+BOOKLET_PATTERNS = [
+    re.compile(r"\b(PROVA\s+(?:BRANCA|AMARELA|AZUL|ROSA|VERDE|CINZA|LARANJA|ALGA))\b", re.IGNORECASE),
+    re.compile(r"\b(CADERNO\s+(?:BRANCO|AMARELO|AZUL|ROSA|VERDE|CINZA|LARANJA|ALGA|[A-Z0-9]{1,8}))\b", re.IGNORECASE),
+    re.compile(r"\b(TIPO\s+\d+)\b", re.IGNORECASE),
+    re.compile(r"\b(GABARITO\s+\d+)\b", re.IGNORECASE),
+]
+
+EXPECTED_QUESTIONS_RES = [
+    re.compile(
+        r"(?i)\b(?:cont[ée]m|composta\s+(?:de|por)|constam|s[ãa]o|total\s+de|apresenta)\s+(\d{1,3})\s*(?:\([a-zà-ÿ\s\-]+\)\s*)?(?:quest[õo]es|itens)\b"
+    ),
+    re.compile(
+        r"(?i)\b(\d{1,3})\s*(?:\([a-zà-ÿ\s\-]+\)\s*)?(?:quest[õo]es|itens)\s+(?:objetiv[ao]s|de\s+m[úu]ltipla\s+escolha|numerad[ao]s)\b"
+    ),
+    re.compile(
+        r"(?i)\bquest[õo]es\s+de\s+0?1\s+(?:a|at[ée]|à)\s+(\d{1,3})\b"
+    ),
+    re.compile(
+        r"(?i)\bitens\s+de\s+0?1\s+(?:a|at[ée]|à)\s+(\d{1,3})\b"
+    ),
+]
+
+YEAR_PRIORITY_RE = re.compile(
+    r"(?i)(?:edital|concurso|aplica[çc][ãa]o|processo\s+seletivo|\d{1,2}\s+de\s+[a-zç]+\s+de|\d{1,2}/\d{1,2}/|\b(?:IBGE|INSS|FGV|FCC|CESPE|CEBRASPE|CESGRANRIO|VUNESP)\b)[^\n]{0,35}\b(199\d|20[0-2]\d)\b"
+)
+ANY_YEAR_RE = re.compile(r"\b(199\d|20[0-2]\d)\b")
+
+
+def _title_case_pt(raw: str) -> str:
+    """Formata string em Title Case preservando preposições e siglas curtas."""
+    lower_words = {"de", "da", "do", "das", "dos", "e", "em", "na", "no", "para", "por", "a", "o"}
+    acronyms = {"IBGE", "INSS", "FGV", "FCC", "RFB", "TCU", "CGU", "STJ", "STF", "PRF", "TI", "SUS", "RGPS", "APO"}
+    cleaned = re.sub(r"\s+", " ", raw.strip(" -–:.,;|"))
+    if not cleaned:
+        return ""
+    tokens = cleaned.split(" ")
+    out: list[str] = []
+    for idx, tok in enumerate(tokens):
+        upper = tok.upper()
+        if upper in acronyms:
+            out.append(upper)
+        elif idx > 0 and tok.lower() in lower_words:
+            out.append(tok.lower())
+        else:
+            out.append(tok[:1].upper() + tok[1:].lower())
+    return " ".join(out)
+
+
+def _clean_position_candidate(raw: str) -> str | None:
+    cleaned = re.sub(r"\s+", " ", raw.strip(" -–:.,;|()"))
+    # Corta ruídos comuns ao final da linha de cargo
+    cleaned = re.split(
+        r"(?i)\s*(?:[-–]\s*PROVA\s+|GABARITO\s+\d|TIPO\s+\d|EDITAL\s+N|CADERNO\s+|LEIA\s+ATENTAMENTE)",
+        cleaned,
+    )[0].strip(" -–:.,;|")
+    if len(cleaned) < 3 or len(cleaned) > 80:
+        return None
+    if re.search(r"(?i)^(?:objetiva|instru[çc][õo]es|aten[çc][ãa]o|quest[õo]es)$", cleaned):
+        return None
+    return _title_case_pt(cleaned)
+
+
+def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
+    """Extrai metadados estruturados da capa/cabeçalho (primeiras 2 páginas)."""
+    text = (cover_text or "").strip()
+    if not text:
+        return {
+            "banca": None,
+            "banca_id": None,
+            "orgao": None,
+            "cargo": None,
+            "ano": None,
+            "caderno": None,
+            "titulo": None,
+            "expected_questions_from_cover": None,
+        }
+
+    # 1. Banca
+    banca_id: str | None = None
+    banca_label: str | None = None
+    for bid, label, rx in BOARD_PATTERNS:
+        if rx.search(text):
+            banca_id = bid if bid != "CESPE" else "CEBRASPE"
+            banca_label = label
+            break
+
+    # 2. Órgão
+    orgao: str | None = None
+    for label, rx in INSTITUTION_PATTERNS:
+        if rx.search(text):
+            orgao = label
+            break
+    if not orgao:
+        gm = GENERIC_INSTITUTION_RE.search(text)
+        if gm:
+            orgao = _title_case_pt(gm.group(1)[:80])
+
+    # 3. Ano (prioriza ocorrências junto a edital/data/concurso)
+    ano: int | None = None
+    ym = YEAR_PRIORITY_RE.search(text)
+    if ym:
+        ano = int(ym.group(1))
+    else:
+        years = [int(y) for y in ANY_YEAR_RE.findall(text)]
+        # Evita pegar "1988" (Constituição Federal) como ano da prova se houver ano mais recente
+        filtered = [y for y in years if y >= 2000]
+        if filtered:
+            ano = max(filtered)
+        elif years:
+            ano = years[0]
+
+    # 4. Cargo
+    cargo: str | None = None
+    for rx in EXPLICIT_POSITION_RES:
+        m = rx.search(text)
+        if m:
+            candidate = _clean_position_candidate(m.group(1))
+            if candidate:
+                cargo = candidate
+                break
+    if not cargo:
+        cm = COMMON_POSITION_RE.search(text)
+        if cm:
+            cargo = _clean_position_candidate(cm.group(1))
+
+    # 5. Caderno / Tipo / Cor
+    caderno_parts: list[str] = []
+    seen_caderno: set[str] = set()
+    for rx in BOOKLET_PATTERNS:
+        m = rx.search(text)
+        if m:
+            val = _title_case_pt(m.group(1))
+            key = val.lower()
+            if key not in seen_caderno:
+                seen_caderno.add(key)
+                caderno_parts.append(val)
+    caderno = " - ".join(caderno_parts[:2]) if caderno_parts else None
+
+    # 6. Total de questões declarado na capa
+    expected_questions_from_cover: int | None = None
+    for rx in EXPECTED_QUESTIONS_RES:
+        m = rx.search(text)
+        if m:
+            num = int(m.group(1))
+            if 5 <= num <= 300:
+                expected_questions_from_cover = num
+                break
+
+    # 7. Título automático (Órgão — Cargo (Ano))
+    titulo: str | None = None
+    if orgao and cargo and ano:
+        titulo = f"{orgao} — {cargo} ({ano})"
+    elif orgao and cargo:
+        titulo = f"{orgao} — {cargo}"
+    elif orgao and ano:
+        titulo = f"{orgao} ({ano})"
+    elif cargo and ano:
+        titulo = f"{cargo} ({ano})"
+
+    return {
+        "banca": banca_label,
+        "banca_id": banca_id,
+        "orgao": orgao,
+        "cargo": cargo,
+        "ano": ano,
+        "caderno": caderno,
+        "titulo": titulo,
+        "expected_questions_from_cover": expected_questions_from_cover,
+    }

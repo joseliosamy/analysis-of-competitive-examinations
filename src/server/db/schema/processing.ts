@@ -47,8 +47,20 @@ export interface ProcessingStorageKeysJson {
   evaluationMode?: 'TRUE_FALSE' | 'SINGLE_CHOICE' | null;
 }
 
+export interface ExtractionContextSnippet {
+  missing: number;
+  after_question: number;
+  excerpt: string;
+}
+
 export interface ExtractionDiagnosticsJson {
-  stage: 'OCR_API' | 'PDF_READ' | 'BOARD_DETECTION' | 'QUESTION_PARSING' | string;
+  stage:
+    | 'OCR_API'
+    | 'PDF_READ'
+    | 'BOARD_DETECTION'
+    | 'QUESTION_PARSING'
+    | 'INCOMPLETE_EXTRACTION'
+    | string;
   ocr_applied: boolean;
   ocr_provider: string | null;
   ocr_fallback_used?: string | null;
@@ -59,6 +71,10 @@ export interface ExtractionDiagnosticsJson {
   chunks_summary: string;
   text_sample: string;
   reason: string;
+  extracted_count?: number;
+  expected_total?: number;
+  missing_question_numbers?: number[];
+  context_snippets?: ExtractionContextSnippet[];
 }
 
 export interface ProcessingProgressJson {

@@ -342,6 +342,14 @@ export class ProcessingJobService {
       boardHint === 'FGV' || boardHint === 'FCC' || boardHint === 'VUNESP'
         ? 'SINGLE_CHOICE'
         : 'TRUE_FALSE';
+    let extractedMetadata: NonNullable<WorkerExamResponse['metadata']> = {};
+    let expectedFromCover: number | null = null;
+    let examOcrApplied = false;
+    let examOcrProvider: string | null = null;
+    let examOcrFallbackUsed: string | null = null;
+    let examWorkerDiag: Record<string, unknown> = {};
+    let examContextSnippets: Array<{ missing: number; after_question: number; excerpt: string }> =
+      [];
     let extractedReviewRequired: number[] = [];
     let extractedQuestions: Array<{
       n: number;
@@ -507,6 +515,17 @@ export class ProcessingJobService {
       }
 
       if (examRes.board) detectedBoard = examRes.board;
+      if (examRes.metadata) extractedMetadata = examRes.metadata;
+      if (typeof examRes.expected_questions_from_cover === 'number') {
+        expectedFromCover = examRes.expected_questions_from_cover;
+      } else if (typeof examRes.metadata?.expected_questions_from_cover === 'number') {
+        expectedFromCover = examRes.metadata.expected_questions_from_cover;
+      }
+      examOcrApplied = Boolean(examRes.ocr_applied);
+      examOcrProvider = examRes.ocr_provider ?? (examOcrApplied ? 'ocr_space' : null);
+      examOcrFallbackUsed = examRes.ocr_fallback_used ?? null;
+      examWorkerDiag = examRes.diagnostics ?? {};
+      examContextSnippets = examRes.context_snippets ?? [];
       if (examRes.evaluation_mode === 'SINGLE_CHOICE') {
         detectedMode = 'SINGLE_CHOICE';
       } else if (examRes.evaluation_mode === 'TRUE_FALSE') {
@@ -615,6 +634,63 @@ export class ProcessingJobService {
           officialValue: k?.value ?? null,
         };
       });
+
+      // TRAVA DE COMPLETUDE (Fail-Fast antes da IA):
+      // So avanca para a classificacao Gemini se TODAS as questoes foram capturadas.
+      const maxExtractedN = extractedQuestions.reduce((acc, q) => Math.max(acc, q.n), 0);
+      const expectedTotal = Math.max(keyMap.size, expectedFromCover ?? 0, maxExtractedN);
+      const presentNumbers = new Set(extractedQuestions.map((q) => q.n));
+      const missingNumbers: number[] = [];
+      for (let n = 1; n <= expectedTotal; n += 1) {
+        if (!presentNumbers.has(n)) {
+          missingNumbers.push(n);
+        }
+      }
+
+      if (expectedTotal > 0 && (missingNumbers.length > 0 || extractedQuestions.length < expectedTotal)) {
+        const previewMissing = missingNumbers.slice(0, 20).join(', ');
+        const suffix = missingNumbers.length > 20 ? `, ... (+${missingNumbers.length - 20})` : '';
+        const message = `Extração incompleta: foram capturadas ${extractedQuestions.length} de ${expectedTotal} questões (faltando: ${previewMissing || 'verifique numeração'}${suffix}). O processamento foi interrompido antes da classificação por IA para evitar consumo desnecessário.`;
+        const incompleteDiagnostics: ExtractionDiagnosticsDto = {
+          stage: 'INCOMPLETE_EXTRACTION',
+          ocr_applied: examOcrApplied,
+          ocr_provider: examOcrProvider,
+          ocr_fallback_used: examOcrFallbackUsed,
+          pages_total: Number(examWorkerDiag.pages_total ?? 0),
+          chars_before_ocr: Number(examWorkerDiag.chars_before_ocr ?? 0),
+          chars_after_ocr: Number(examWorkerDiag.chars_after_ocr ?? 0),
+          detected_board: detectedBoard || 'UNKNOWN',
+          chunks_summary: String(examWorkerDiag.chunks_summary ?? 'N/A'),
+          text_sample: String(examWorkerDiag.text_sample ?? ''),
+          reason: message,
+          extracted_count: extractedQuestions.length,
+          expected_total: expectedTotal,
+          missing_question_numbers: missingNumbers,
+          context_snippets: examContextSnippets,
+        };
+        warnings.push(message);
+        await this.db
+          .update(processingJobs)
+          .set({
+            status: 'FAILED',
+            examFileSha256: examSha256,
+            keyFileSha256: keySha256,
+            errorLog: message,
+            warningsJson: warnings,
+            progressJson: {
+              stage: 'FAILED',
+              completedSteps,
+              diagnostics: incompleteDiagnostics,
+              message,
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(processingJobs.id, jobId));
+        throw new WorkerExtractionError(message, {
+          diagnostics: incompleteDiagnostics,
+          statusCode: 422,
+        });
+      }
     }
 
     // 2. Processa a tentativa conforme answer_input_mode (OMR | TEXT | MANUAL)
@@ -678,13 +754,20 @@ export class ProcessingJobService {
       completedSteps.push('TEXT_ANSWERS_PARSED');
     }
 
-    // 3. Monta e valida rascunho canonico v2.0
+    // 3. Monta e valida rascunho canonico v2.0 com metadados deterministicos da capa/cabecalho
     const defaultBoardLabel =
-      detectedBoard === 'CEBRASPE'
+      extractedMetadata.banca ||
+      (detectedBoard === 'CEBRASPE'
         ? 'CESPE / CEBRASPE'
-        : detectedBoard === 'GENERIC_MC'
-          ? null
-          : detectedBoard;
+        : detectedBoard === 'CESGRANRIO'
+          ? 'Fundação Cesgranrio'
+          : detectedBoard === 'GENERIC_MC'
+            ? null
+            : detectedBoard);
+    const autoTitle =
+      extractedMetadata.titulo ||
+      keys.examFileName?.replace(/\.pdf$/i, '') ||
+      'Prova processada';
     const defaultScoring =
       detectedMode === 'SINGLE_CHOICE'
         ? {
@@ -704,16 +787,19 @@ export class ProcessingJobService {
 
     const draftPayload = buildCanonicalV2ExportPayload({
       exam: {
-        title: keys.examFileName?.replace(/\.pdf$/i, '') ?? 'Prova processada',
-        institution: null,
-        contest: null,
+        title: autoTitle,
+        institution: extractedMetadata.orgao ?? null,
+        contest: extractedMetadata.orgao && extractedMetadata.ano
+          ? `${extractedMetadata.orgao} ${extractedMetadata.ano}`
+          : null,
         board: defaultBoardLabel,
-        year: null,
+        year: extractedMetadata.ano ?? null,
         exam_date: null,
-        positions: [],
+        positions: extractedMetadata.cargo ? [extractedMetadata.cargo] : [],
         evaluation_mode: detectedMode,
         scoring: defaultScoring,
       },
+      bookletCode: extractedMetadata.caderno ?? 'DEFAULT',
       examFileName: keys.examFileName ?? null,
       answerKeyFileName: keys.answerKeyFileName ?? null,
       answerSheetFileName: keys.answerSheetFileName ?? null,

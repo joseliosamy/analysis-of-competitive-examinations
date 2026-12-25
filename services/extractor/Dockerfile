@@ -12,7 +12,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY extractors ./extractors
-COPY ocr_space.py models.py app.py ./
+COPY ocr_space.py metadata_extractor.py models.py app.py ./
 
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8000
