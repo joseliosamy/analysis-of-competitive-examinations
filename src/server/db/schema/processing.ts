@@ -111,6 +111,7 @@ export interface ExtractionDiagnosticsJson {
   context_snippets?: ExtractionContextSnippet[];
   gap_recovery_warnings?: string[];
   gap_recovery_debug?: GapRecoveryDebugJson;
+  fallback_model_used?: string | null;
 }
 
 export interface ProcessingProgressJson {
