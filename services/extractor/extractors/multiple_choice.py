@@ -972,6 +972,58 @@ def extract_multi_booklet_keys_from_text(
     )
 
 
+def _extract_mc_keys_from_tables(
+    tables: list[list[list[str | None]]],
+) -> dict[int, str]:
+    """Extrai pares (n, 'A'..'E'|'ANULADA') de tabelas estruturadas quando nao ha multi-caderno."""
+    items: dict[int, str] = {}
+    for table in tables or []:
+        if not table:
+            continue
+        cleaned_rows = [
+            [(cell or "").strip() for cell in row]
+            for row in table
+            if row and any((c or "").strip() for c in row)
+        ]
+        # 1) Linhas horizontais pareadas: [1, 2, 3] / [A, B, ANULADA]
+        idx = 0
+        while idx + 1 < len(cleaned_rows):
+            row_a = cleaned_rows[idx]
+            row_b = cleaned_rows[idx + 1]
+            num_positions = [
+                (col_i, int(val))
+                for col_i, val in enumerate(row_a)
+                if val.isdigit() and 1 <= int(val) <= 300
+            ]
+            if len(num_positions) >= 2:
+                pairs: list[tuple[int, str]] = []
+                for col_i, q_num in num_positions:
+                    if col_i < len(row_b):
+                        norm = _normalize_key_answer_token(row_b[col_i])
+                        if norm is not None:
+                            pairs.append((q_num, norm))
+                if len(pairs) >= max(2, int(len(num_positions) * 0.5)):
+                    for q_num, norm in pairs:
+                        items.setdefault(q_num, norm)
+                    idx += 2
+                    continue
+            idx += 1
+
+        # 2) Linhas verticais: [num, val, ...]
+        for row in cleaned_rows:
+            c = 0
+            while c + 1 < len(row):
+                if row[c].isdigit():
+                    q_num = int(row[c])
+                    norm = _normalize_key_answer_token(row[c + 1])
+                    if 1 <= q_num <= 300 and norm is not None:
+                        items.setdefault(q_num, norm)
+                        c += 2
+                        continue
+                c += 1
+    return items
+
+
 def extract_multi_booklet_keys_from_pdf(
     pdf_path: str | Path,
     board_id: str,
@@ -997,13 +1049,54 @@ def extract_multi_booklet_keys_from_pdf(
                 ]
             )
 
-    return extract_multi_booklet_keys_from_words(
+    res = extract_multi_booklet_keys_from_words(
         pages_words,
         board_id=board_id,
         expected_questions=expected_questions,
         version_type=version_type,
         preferred_booklet=preferred_booklet,
     )
+
+    # Complemento seguro via extract_tables() SOMENTE quando nao houver multiplos cadernos detectados
+    # (preservando intacta a segmentacao horizontal validada do IBGE 2010 multi-caderno!)
+    detected_booklets = res.diagnostics.get("detected_booklets") or {}
+    if len(detected_booklets) < 2 and (len(res.answers) == 0 or res.missing_numbers):
+        norm_status = (
+            "VALID" if version_type.upper() not in ("PROVISIONAL", "PRELIMINARY") else "PROVISIONAL"
+        )
+        added = 0
+        with pdfplumber.open(Path(pdf_path)) as pdf:
+            for page in pdf.pages:
+                try:
+                    tables = page.extract_tables() or []
+                except Exception:
+                    tables = []
+                if not tables:
+                    continue
+                table_items = _extract_mc_keys_from_tables(tables)
+                for n, ans in table_items.items():
+                    if n not in res.answers:
+                        if ans == "ANULADA":
+                            res.answers[n] = {"status": "VOID", "value": None}
+                            if n not in res.void_numbers:
+                                res.void_numbers.append(n)
+                        else:
+                            res.answers[n] = {"status": norm_status, "value": ans}
+                        added += 1
+        if added > 0:
+            res.void_numbers = sorted(res.void_numbers)
+            target = (
+                expected_questions
+                if expected_questions > 0
+                else (max(res.answers.keys()) if res.answers else 0)
+            )
+            res.missing_numbers = (
+                [n for n in range(1, target + 1) if n not in res.answers] if target > 0 else []
+            )
+            res.diagnostics["tables_added"] = added
+            res.diagnostics["extracted_count"] = len(res.answers)
+
+    return res
 
 
 def _isolate_first_key_block(text: str, preferred_type: str = "1") -> str:

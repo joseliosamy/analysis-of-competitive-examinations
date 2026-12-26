@@ -155,3 +155,127 @@ export function parseAnswersText(
   const items = Array.from(map.values()).sort((a, b) => a.n - b.n);
   return { items, errors, formatDetected: 'NUMBERED' };
 }
+
+export interface ParsedOfficialKeyItem {
+  n: number;
+  status: 'VALID' | 'FINAL' | 'PROVISIONAL' | 'VOID';
+  value: string | null;
+}
+
+export interface OfficialKeyTextParseResult {
+  items: ParsedOfficialKeyItem[];
+  errors: string[];
+  formatDetected: 'CONTINUOUS' | 'NUMBERED' | 'EMPTY';
+}
+
+const KEY_VOID_TOKENS = new Set(['X', '*', 'ANUL', 'ANUL.', 'ANULADA', 'ANULADO', 'NULA', 'NULO', 'VOID']);
+
+function decodeOfficialKeyToken(
+  raw: string,
+  questionType: AnswerParserQuestionType,
+  versionType: 'FINAL' | 'PROVISIONAL',
+): { status: 'VALID' | 'FINAL' | 'PROVISIONAL' | 'VOID'; value: string | null } | null {
+  const token = raw.trim().toUpperCase();
+  if (!token) return null;
+
+  if (KEY_VOID_TOKENS.has(token) || token.startsWith('ANUL')) {
+    return { status: 'VOID', value: null };
+  }
+
+  if (questionType === 'SINGLE_CHOICE') {
+    if (MC_LETTERS.has(token)) {
+      return { status: versionType === 'FINAL' ? 'VALID' : 'PROVISIONAL', value: token };
+    }
+    return null;
+  }
+
+  if (token === 'C' || token === 'CERTO' || token === 'TRUE' || token === 'V') {
+    return { status: versionType, value: 'TRUE' };
+  }
+  if (token === 'E' || token === 'ERRADO' || token === 'FALSE' || token === 'F') {
+    return { status: versionType, value: 'FALSE' };
+  }
+  return null;
+}
+
+/**
+ * Parser determinístico para GABARITO OFICIAL em texto (sem IA).
+ * Suporta TRUE_FALSE (C/E, anulada: X * ANUL ANULADA) e SINGLE_CHOICE (A-E, anulada: X * ANUL ANULADA).
+ */
+export function parseOfficialKeyText(
+  rawText: string,
+  expectedQuestions?: number,
+  options?: { questionType?: AnswerParserQuestionType; versionType?: 'FINAL' | 'PROVISIONAL' },
+): OfficialKeyTextParseResult {
+  const questionType: AnswerParserQuestionType = options?.questionType ?? 'TRUE_FALSE';
+  const versionType: 'FINAL' | 'PROVISIONAL' = options?.versionType ?? 'FINAL';
+  const cleaned = rawText.trim();
+  if (!cleaned) {
+    return { items: [], errors: [], formatDetected: 'EMPTY' };
+  }
+
+  const errors: string[] = [];
+  const compactUpper = cleaned.replace(/\s+/g, '').toUpperCase();
+  const continuousRegex =
+    questionType === 'SINGLE_CHOICE' ? /^[ABCDEX*]+$/ : /^[CEX*]+$/;
+
+  if (continuousRegex.test(compactUpper)) {
+    const items: ParsedOfficialKeyItem[] = [];
+    for (let i = 0; i < compactUpper.length; i += 1) {
+      const ch = compactUpper[i]!;
+      const decoded = decodeOfficialKeyToken(ch, questionType, versionType);
+      if (decoded) {
+        items.push({ n: i + 1, status: decoded.status, value: decoded.value });
+      }
+    }
+    if (expectedQuestions && items.length !== expectedQuestions) {
+      errors.push(
+        `A sequência informada possui ${items.length} item(ns), mas a prova espera ${expectedQuestions}.`,
+      );
+    }
+    return { items, errors, formatDetected: 'CONTINUOUS' };
+  }
+
+  const pairRegex = /(\d+)\s*(?:[:.\-)=–]\s*|\s*)([A-Za-zÀ-ÿ*]+)/g;
+  const map = new Map<number, ParsedOfficialKeyItem>();
+  let match: RegExpExecArray | null;
+  let matchedAny = false;
+
+  while ((match = pairRegex.exec(cleaned)) !== null) {
+    matchedAny = true;
+    const n = Number.parseInt(match[1]!, 10);
+    const rawVal = match[2]!;
+    if (!Number.isFinite(n) || n <= 0) {
+      errors.push(`Número de questão inválido: "${match[1]}".`);
+      continue;
+    }
+    if (expectedQuestions && n > expectedQuestions) {
+      errors.push(`Questão #${n} excede o total esperado da prova (${expectedQuestions}).`);
+      continue;
+    }
+    const decoded = decodeOfficialKeyToken(rawVal, questionType, versionType);
+    if (!decoded) {
+      const allowedHint =
+        questionType === 'SINGLE_CHOICE'
+          ? 'A, B, C, D, E ou X/ANULADA'
+          : 'C, E ou X/ANULADA';
+      errors.push(
+        `Valor de gabarito inválido na questão #${n}: "${rawVal}" (permitido: ${allowedHint}).`,
+      );
+      continue;
+    }
+    map.set(n, { n, status: decoded.status, value: decoded.value });
+  }
+
+  if (!matchedAny) {
+    const example =
+      questionType === 'SINGLE_CHOICE'
+        ? 'ABECD* ou numerado (ex.: 1-B 2-D 37-Anul)'
+        : 'CEEXCC ou numerado (ex.: 1C 2E 49X 50-Anulada)';
+    errors.push(`Formato não reconhecido. Use sequência corrida (ex.: ${example}).`);
+    return { items: [], errors, formatDetected: 'NUMBERED' };
+  }
+
+  const items = Array.from(map.values()).sort((a, b) => a.n - b.n);
+  return { items, errors, formatDetected: 'NUMBERED' };
+}

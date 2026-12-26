@@ -26,7 +26,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import type { CompactV2ImportPayload } from '@/modules/imports/compact-v2-adapter';
-import { parseAnswersText } from '@/modules/processing/answer-text-parser';
+import { parseAnswersText, parseOfficialKeyText } from '@/modules/processing/answer-text-parser';
 import {
   applyBookletKeyToDraft,
   type BlockingDraftError,
@@ -234,7 +234,9 @@ export function ProcessingReviewWorkspace({
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const [serverBlockingErrors, setServerBlockingErrors] = React.useState<BlockingDraftError[]>([]);
-  const [officialViewMode, setOfficialViewMode] = React.useState<'pending' | 'all'>('all');
+  const [officialViewMode, setOfficialViewMode] = React.useState<'pending' | 'all' | 'text'>('all');
+  const [officialKeyTextInput, setOfficialKeyTextInput] = React.useState('');
+  const [isReextractingKey, setIsReextractingKey] = React.useState(false);
   const [textViewMode, setTextViewMode] = React.useState<'pending' | 'all'>('pending');
   const [focusedQuestionNumber, setFocusedQuestionNumber] = React.useState<number | null>(null);
   const [useWeightRules, setUseWeightRules] = React.useState<boolean>(
@@ -294,6 +296,14 @@ export function ProcessingReviewWorkspace({
         questionType: draftQuestionType,
       }),
     [rawTextInput, draft.questions.length, draftQuestionType],
+  );
+  const officialKeyTextPreview = React.useMemo(
+    () =>
+      parseOfficialKeyText(officialKeyTextInput, draft.questions.length, {
+        questionType: draftQuestionType,
+        versionType: keyVersionType,
+      }),
+    [officialKeyTextInput, draft.questions.length, draftQuestionType, keyVersionType],
   );
 
   const cropByQuestion = React.useMemo(() => {
@@ -614,6 +624,97 @@ export function ProcessingReviewWorkspace({
     } finally {
       setIsSaving(false);
     }
+  }
+
+  async function handleReextractOfficialKey() {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsReextractingKey(true);
+    try {
+      const hasUnknown = draft.questions.some(
+        (q) => q.g.status.trim().toUpperCase() === 'UNKNOWN',
+      );
+      const res = await fetch(`/api/processing-jobs/${initialJob.id}/reextract-key`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: hasUnknown ? 'MISSING_ONLY' : 'ALL',
+          bookletHint: selectedBooklet || draft.booklets[0]?.code || null,
+          positionHint: draft.exam.positions?.[0] ?? null,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: {
+          job: ProcessingJobDto;
+          recoveredCount: number;
+          remainingPendingCount: number;
+          warnings: string[];
+        };
+        error?: { message: string };
+      };
+      if (!res.ok || !json.ok || !json.data) {
+        setErrorMessage(json.error?.message ?? 'Não foi possível reler o gabarito com IA.');
+        return;
+      }
+      if (json.data.job.draftPayloadJson) {
+        setDraft(recomputeDraftValidation(json.data.job.draftPayloadJson));
+      }
+      onJobUpdated(json.data.job);
+      setIsDirty(false);
+      if (json.data.recoveredCount > 0) {
+        setStatusMessage(
+          `${json.data.recoveredCount} item(ns) do gabarito recuperado(s) com IA.${
+            json.data.remainingPendingCount > 0
+              ? ` Ainda restam ${json.data.remainingPendingCount} pendente(s).`
+              : ' Gabarito completo!'
+          }`,
+        );
+      } else {
+        setErrorMessage(
+          json.data.warnings?.[0] ??
+            'Nenhum novo item foi recuperado pela IA. Use "Entrada por texto" ou preencha manualmente.',
+        );
+      }
+    } catch {
+      setErrorMessage('Erro de comunicação ao reler o gabarito com IA.');
+    } finally {
+      setIsReextractingKey(false);
+    }
+  }
+
+  function applyOfficialKeyFromText() {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    if (officialKeyTextPreview.items.length === 0) {
+      setErrorMessage(
+        officialKeyTextPreview.errors[0] ?? 'Cole um gabarito válido antes de aplicar.',
+      );
+      return;
+    }
+    const map = new Map(officialKeyTextPreview.items.map((item) => [item.n, item]));
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) => {
+          const hit = map.get(q.n);
+          if (!hit) return q;
+          return {
+            ...q,
+            g: {
+              ...q.g,
+              status: hit.status,
+              value: hit.status === 'VOID' ? null : hit.value,
+            },
+          };
+        }),
+      }),
+    );
+    setIsDirty(true);
+    setOfficialViewMode('all');
+    setStatusMessage(
+      `${officialKeyTextPreview.items.length} item(ns) do gabarito aplicados a partir do texto. Clique em "Salvar alterações" para persistir.`,
+    );
   }
 
   async function saveDraftToServer(): Promise<boolean> {
@@ -1434,28 +1535,93 @@ export function ProcessingReviewWorkspace({
               </div>
             </div>
 
-            {/* Alternancia Pendencias / Todos */}
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={officialViewMode === 'pending' ? 'primary' : 'secondary'}
-                onClick={() => setOfficialViewMode('pending')}
-              >
-                Pendências ({pendingOfficialItems.length})
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={officialViewMode === 'all' ? 'primary' : 'secondary'}
-                onClick={() => setOfficialViewMode('all')}
-              >
-                Todos ({draft.questions.length})
-              </Button>
+            {/* Alternancia Pendencias / Todos / Entrada por texto + Reler com IA */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={officialViewMode === 'pending' ? 'primary' : 'secondary'}
+                  onClick={() => setOfficialViewMode('pending')}
+                >
+                  Pendências ({pendingOfficialItems.length})
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={officialViewMode === 'all' ? 'primary' : 'secondary'}
+                  onClick={() => setOfficialViewMode('all')}
+                >
+                  Todos ({draft.questions.length})
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={officialViewMode === 'text' ? 'primary' : 'secondary'}
+                  onClick={() => setOfficialViewMode('text')}
+                >
+                  <Type className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  Entrada por texto
+                </Button>
+              </div>
+
+              {initialJob.storageKeysJson?.answerKeyPdfKey ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  loading={isReextractingKey}
+                  loadingText="Lendo gabarito com IA..."
+                  disabled={isSaving || isCommitting}
+                  onClick={() => void handleReextractOfficialKey()}
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  Reler gabarito com IA
+                </Button>
+              ) : null}
             </div>
 
-            {(officialViewMode === 'pending' ? pendingOfficialItems : draft.questions).length ===
-            0 ? (
+            {officialViewMode === 'text' ? (
+              <div className="space-y-3">
+                <textarea
+                  rows={6}
+                  value={officialKeyTextInput}
+                  onChange={(e) => setOfficialKeyTextInput(e.target.value)}
+                  placeholder={
+                    draftQuestionType === 'SINGLE_CHOICE'
+                      ? 'Cole o gabarito oficial: sequência corrida (ex.: ABECD*...) ou numerado (ex.: 1-B 2-D 37-Anul)...'
+                      : 'Cole o gabarito oficial: sequência corrida (ex.: CEEXCC...) ou numerado (ex.: 1C 2E 49X 50-Anulada)...'
+                  }
+                  className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 font-mono text-xs text-[var(--text-primary)]"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                  <span>
+                    Válidos:{' '}
+                    <strong className="text-[var(--text-primary)] tabular-nums">
+                      {officialKeyTextPreview.items.filter((i) => i.status !== 'VOID').length}
+                    </strong>{' '}
+                    · Anuladas:{' '}
+                    <strong className="text-[var(--text-primary)] tabular-nums">
+                      {officialKeyTextPreview.items.filter((i) => i.status === 'VOID').length}
+                    </strong>
+                    {officialKeyTextPreview.errors.length > 0 ? (
+                      <span className="ml-2 text-[var(--status-incorrect-fg)]">
+                        {officialKeyTextPreview.errors[0]}
+                      </span>
+                    ) : null}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isSaving || officialKeyTextPreview.items.length === 0}
+                    onClick={applyOfficialKeyFromText}
+                  >
+                    Aplicar gabarito do texto
+                  </Button>
+                </div>
+              </div>
+            ) : (officialViewMode === 'pending' ? pendingOfficialItems : draft.questions)
+                .length === 0 ? (
               <p className="text-sm text-[var(--text-secondary)]">
                 Nenhuma questão anulada ou sem gabarito oficial.
               </p>

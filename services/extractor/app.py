@@ -13,7 +13,10 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Upload
 from fastapi.responses import JSONResponse
 
 from extractors.cebraspe_exam import extract_cebraspe_exam
-from extractors.cebraspe_key import extract_cebraspe_answer_key
+from extractors.cebraspe_key import (
+    extract_cebraspe_answer_key,
+    extract_cebraspe_key_from_text,
+)
 from extractors.multiple_choice import (
     extract_multi_booklet_keys_from_pdf,
     extract_multi_booklet_keys_from_text,
@@ -788,6 +791,29 @@ def _run_key_extraction(
                 expected_questions=effective_expected,
                 version_type=normalized_version,
             )
+            if clean_ocr_text and (
+                len(result.answers) == 0
+                or (effective_expected > 0 and len(result.answers) < effective_expected)
+            ):
+                ocr_key_res = extract_cebraspe_key_from_text(
+                    clean_ocr_text,
+                    expected_questions=effective_expected,
+                )
+                merged_from_ocr = False
+                for q_num, entry in ocr_key_res.answers.items():
+                    if q_num not in result.answers:
+                        result.answers[q_num] = entry
+                        if entry.get("status") == "VOID" and q_num not in result.void_numbers:
+                            result.void_numbers.append(q_num)
+                        merged_from_ocr = True
+                if merged_from_ocr:
+                    result.void_numbers = sorted(set(result.void_numbers))
+                    if effective_expected > 0:
+                        result.missing_numbers = sorted(
+                            set(range(1, effective_expected + 1)) - set(result.answers.keys())
+                        )
+                    result.diagnostics["ocr_text_fallback_used"] = True
+                    result.diagnostics["extracted_count"] = len(result.answers)
         items = []
         for n in sorted(result.answers.keys()):
             entry = result.answers[n]

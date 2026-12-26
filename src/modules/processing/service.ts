@@ -1237,6 +1237,8 @@ export class ProcessingJobService {
                 evaluationMode: detectedMode,
                 versionType: keyVersionType,
                 bookletHint: selectedBooklet ?? extractedMetadata.caderno ?? null,
+                positionHint: extractedMetadata.cargo ?? null,
+                boardHint: detectedBoard || null,
                 availableBooklets: detectedBooklets ? Object.keys(detectedBooklets) : undefined,
                 pdfBytes: keyBytes,
                 mimeType: keys.answerKeyMimeType ?? 'application/pdf',
@@ -2058,6 +2060,168 @@ export class ProcessingJobService {
         input.mode === 'TEXT'
           ? { errors: parseErrors, formatDetected, appliedCount: answerMap.size }
           : { errors: [], formatDetected: null, appliedCount: answerMap.size },
+    };
+  }
+
+  /**
+   * Relê o gabarito oficial salvo no storage usando Gemini Key Recovery v2 (lotes + fallback texto).
+   */
+  async reextractOfficialKey(
+    userId: string,
+    jobId: string,
+    options?: {
+      mode?: 'MISSING_ONLY' | 'ALL';
+      bookletHint?: string | null;
+      positionHint?: string | null;
+    },
+  ) {
+    const job = await this.getJobForUser(userId, jobId);
+    if (!job) {
+      throw new Error('Job de processamento não encontrado.');
+    }
+    if (job.status === 'COMMITTED') {
+      throw new Error('Este processamento já foi confirmado e não pode mais ser editado.');
+    }
+    if (!job.draftPayloadJson) {
+      throw new Error('Este job ainda não possui rascunho extraído.');
+    }
+
+    const keys = (job.storageKeysJson ?? {}) as ProcessingStorageKeysJson;
+    if (!keys.answerKeyPdfKey) {
+      throw new Error('Nenhum arquivo de gabarito oficial foi enviado neste processamento.');
+    }
+    if (!this.keyRecoveryProvider) {
+      throw new Error(
+        'Provedor Gemini não está configurado neste ambiente para reler o gabarito com IA.',
+      );
+    }
+
+    const quota = await this.usage.checkGeminiQuota();
+    if (!quota.allowed) {
+      await this.usage.recordEvent({
+        provider: 'GEMINI',
+        operation: 'KEY_RECOVERY',
+        status: 'BLOCKED_BY_LIMIT',
+        metadata: { jobId, source: 'manual_reextract', reason: quota.reason },
+      });
+      throw new Error(
+        quota.reason ?? 'Leitura de gabarito por IA pausada pela trava do plano gratuito.',
+      );
+    }
+
+    const current = compactV2ImportSchema.parse(job.draftPayloadJson);
+    const mode = options?.mode ?? 'MISSING_ONLY';
+    const targetNumbers =
+      mode === 'ALL'
+        ? current.questions.map((q) => q.n)
+        : current.questions
+            .filter((q) => q.g.status.trim().toUpperCase() === 'UNKNOWN')
+            .map((q) => q.n);
+
+    if (targetNumbers.length === 0) {
+      return {
+        job,
+        recoveredCount: 0,
+        remainingPendingCount: 0,
+        warnings: ['Todas as questões já possuem gabarito definido.'],
+      };
+    }
+
+    const evaluationMode: 'TRUE_FALSE' | 'SINGLE_CHOICE' =
+      current.exam.evaluation_mode?.toUpperCase() === 'SINGLE_CHOICE' ||
+      current.questions.some((q) => q.t.toUpperCase() === 'SINGLE_CHOICE')
+        ? 'SINGLE_CHOICE'
+        : 'TRUE_FALSE';
+    const versionType: 'FINAL' | 'PROVISIONAL' =
+      keys.answerKeyVersionType === 'PROVISIONAL' ? 'PROVISIONAL' : 'FINAL';
+
+    const keyBytes = await this.storage.getObject(keys.answerKeyPdfKey);
+    const startedAt = Date.now();
+    const res = await this.keyRecoveryProvider.recoverMissingKeys({
+      rawText: '',
+      missingNumbers: targetNumbers,
+      evaluationMode,
+      versionType,
+      bookletHint: options?.bookletHint ?? current.booklets[0]?.code ?? null,
+      positionHint: options?.positionHint ?? current.exam.positions?.[0] ?? null,
+      boardHint: current.exam.board ?? null,
+      pdfBytes: keyBytes,
+      mimeType: keys.answerKeyMimeType ?? 'application/pdf',
+      fullReextract: mode === 'ALL',
+    });
+
+    await this.usage.recordEvent({
+      provider: 'GEMINI',
+      operation: 'KEY_RECOVERY',
+      status:
+        res.error && res.items.length === 0
+          ? res.errorStatus === 'RATE_LIMITED'
+            ? 'RATE_LIMITED'
+            : 'ERROR'
+          : 'SUCCESS',
+      inputTokens: res.inputTokens,
+      outputTokens: res.outputTokens,
+      durationMs: Date.now() - startedAt,
+      metadata: {
+        jobId,
+        source: 'manual_reextract',
+        mode,
+        model_used: res.model,
+        mode_used: res.modeUsed ?? 'VISUAL',
+        retries_count: res.retriesCount ?? 0,
+        fallback_model_used: res.fallbackModelUsed ?? null,
+        requestedCount: targetNumbers.length,
+        recoveredCount: res.items.length,
+      },
+    });
+
+    const recoveredMap = new Map(res.items.map((item) => [item.n, item]));
+    let recoveredCount = 0;
+    const nextQuestions = current.questions.map((q) => {
+      const hit = recoveredMap.get(q.n);
+      if (!hit) return q;
+      if (mode === 'MISSING_ONLY' && q.g.status.trim().toUpperCase() !== 'UNKNOWN') {
+        return q;
+      }
+      recoveredCount += 1;
+      return {
+        ...q,
+        g: {
+          ...q.g,
+          status: hit.status,
+          value: hit.status === 'VOID' ? null : hit.value,
+        },
+      };
+    });
+
+    const recomputed = recomputeDraftValidation(
+      compactV2ImportSchema.parse({
+        ...current,
+        questions: nextQuestions,
+      }),
+    );
+    const remainingPendingCount = nextQuestions.filter(
+      (q) => q.g.status.trim().toUpperCase() === 'UNKNOWN',
+    ).length;
+
+    const [updated] = await this.db
+      .update(processingJobs)
+      .set({
+        draftPayloadJson: recomputed as unknown as Record<string, unknown>,
+        warningsJson:
+          res.warnings.length > 0
+            ? [...(job.warningsJson ?? []), ...res.warnings].slice(-30)
+            : job.warningsJson,
+        updatedAt: new Date(),
+      })
+      .where(eq(processingJobs.id, jobId))
+      .returning();
+
+    return {
+      job: updated!,
+      recoveredCount,
+      remainingPendingCount,
+      warnings: res.warnings,
     };
   }
 
