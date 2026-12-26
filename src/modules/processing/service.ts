@@ -1,6 +1,7 @@
 import 'server-only';
 import { and, count, eq, gte } from 'drizzle-orm';
 import { z } from 'zod';
+import { measureServerOp } from '@/lib/perf/measure';
 import { AssessmentService } from '@/modules/assessment/service';
 import {
   compactV2ImportSchema,
@@ -21,6 +22,7 @@ import {
   type StepProgressJson,
 } from '@/server/db/schema';
 import { loadCanonicalTaxonomyCatalog } from '@/server/db/seeds/canonical-taxonomy';
+import { runAfterResponse } from '@/server/runtime/after';
 import { UsageTelemetryService } from '@/modules/usage/service';
 import {
   buildJobStorageKey,
@@ -2269,11 +2271,13 @@ export class ProcessingJobService {
     };
 
     const importService = new ImportService(this.db);
-    const preview = await importService.previewImport(userId, {
-      rawJsonText: JSON.stringify(safeDraft),
-      inputMethod: 'FILE_UPLOAD',
-      fileName: job.storageKeysJson?.examFileName ?? 'processamento-v2.json',
-    });
+    const preview = await measureServerOp('commitJob:previewImport', () =>
+      importService.previewImport(userId, {
+        rawJsonText: JSON.stringify(safeDraft),
+        inputMethod: 'FILE_UPLOAD',
+        fileName: job.storageKeysJson?.examFileName ?? 'processamento-v2.json',
+      }),
+    );
 
     if (!preview.previewBatchId || preview.blockingErrorCount > 0) {
       const blockingErrors: CommitBlockingErrorItem[] = preview.issues
@@ -2300,12 +2304,14 @@ export class ProcessingJobService {
 
     let commitRes;
     try {
-      commitRes = await importService.commitImport(userId, {
-        previewBatchId: preview.previewBatchId,
-        categoryResolutions,
-        allowWarnings: true,
-        overrideDuplicateHash: true,
-      });
+      commitRes = await measureServerOp('commitJob:commitImport', () =>
+        importService.commitImport(userId, {
+          previewBatchId: preview.previewBatchId!,
+          categoryResolutions,
+          allowWarnings: true,
+          overrideDuplicateHash: true,
+        }),
+      );
     } catch (err) {
       if (err instanceof ImportError && err.code === 'BLOCKING_ERRORS_PRESENT') {
         const rawList = Array.isArray(err.details?.blockingErrors)
@@ -2319,97 +2325,107 @@ export class ProcessingJobService {
       throw err;
     }
 
-    if (!job.reusedExamSource) {
-      const keyVersionType =
-        job.storageKeysJson?.answerKeyVersionType === 'PROVISIONAL' ? 'PRELIMINARY' : 'FINAL';
-      await persistExamSourceToQb(this.db, {
-        userId,
-        examId: commitRes.examId,
-        examTitle: safeDraft.exam.title ?? 'Prova processada',
-        board: safeDraft.exam.board ?? null,
-        institution: safeDraft.exam.institution ?? null,
-        contestName: safeDraft.exam.contest ?? null,
-        positionName: safeDraft.exam.positions?.[0] ?? null,
-        examYear: safeDraft.exam.year ?? null,
-        bookletCode: safeDraft.booklets[0]?.code ?? 'DEFAULT',
-        examFileName: job.storageKeysJson?.examFileName ?? null,
-        examFileSha256: job.examFileSha256 ?? null,
-        answerKeyFileName: job.storageKeysJson?.answerKeyFileName ?? null,
-        answerKeyFileSha256: job.keyFileSha256 ?? null,
-        keyVersionType,
-        materials: safeDraft.materials.map((m) => ({
-          materialKey: m.id,
-          type: m.type,
-          content: m.content,
-          pages: Array.isArray(m.pages)
-            ? m.pages.map((p) => Number(p)).filter((n) => Number.isFinite(n) && n > 0)
-            : [],
-        })),
-        questions: safeDraft.questions.map((q) => {
-          const gStatus = q.g.status.toUpperCase();
-          const officialStatus: 'FINAL' | 'PROVISIONAL' | 'VOID' | 'UNKNOWN' =
-            gStatus === 'VOID'
-              ? 'VOID'
-              : gStatus === 'PROVISIONAL'
-                ? 'PROVISIONAL'
-                : gStatus === 'UNKNOWN'
-                  ? 'UNKNOWN'
-                  : 'FINAL';
-          return {
-            n: q.n,
-            statement: q.s,
-            questionType: q.t,
-            alternatives: q.a ?? null,
-            materialRefs: q.m,
-            pages: Array.isArray(q.p)
-              ? q.p.map((p) => Number(p)).filter((n) => Number.isFinite(n) && n > 0)
-              : [],
-            officialStatus,
-            officialValue:
-              officialStatus === 'VOID' || q.g.value === null || q.g.value === undefined
-                ? null
-                : String(q.g.value),
-          };
-        }),
-      });
-    }
-
     const assessmentService = new AssessmentService(this.db);
-    await assessmentService.concludeExamEvaluation(userId, commitRes.examId);
-
     const sheetKey = job.storageKeysJson?.answerSheetKey ?? null;
-    await this.db
-      .update(processingJobs)
-      .set({
-        status: 'COMMITTED',
-        examId: commitRes.examId,
-        draftPayloadJson: safeDraft as unknown as Record<string, unknown>,
-        progressJson: {
-          stage: 'COMMITTED',
-          completedSteps: [
-            ...(job.progressJson?.completedSteps ?? []),
-            'COMMITTED',
-          ],
-          message: 'Prova importada e resultado calculado com sucesso.',
-        },
-        updatedAt: new Date(),
-      })
-      .where(eq(processingJobs.id, jobId));
 
-    let answerSheetDeleted = false;
+    // Persiste qb_* em lote e conclui avaliacao (independentes entre si -> paralelo!)
+    await Promise.all([
+      !job.reusedExamSource
+        ? measureServerOp('commitJob:persistExamSourceToQb', () => {
+            const keyVersionType =
+              job.storageKeysJson?.answerKeyVersionType === 'PROVISIONAL'
+                ? 'PRELIMINARY'
+                : 'FINAL';
+            return persistExamSourceToQb(this.db, {
+              userId,
+              examId: commitRes.examId,
+              examTitle: safeDraft.exam.title ?? 'Prova processada',
+              board: safeDraft.exam.board ?? null,
+              institution: safeDraft.exam.institution ?? null,
+              contestName: safeDraft.exam.contest ?? null,
+              positionName: safeDraft.exam.positions?.[0] ?? null,
+              examYear: safeDraft.exam.year ?? null,
+              bookletCode: safeDraft.booklets[0]?.code ?? 'DEFAULT',
+              examFileName: job.storageKeysJson?.examFileName ?? null,
+              examFileSha256: job.examFileSha256 ?? null,
+              answerKeyFileName: job.storageKeysJson?.answerKeyFileName ?? null,
+              answerKeyFileSha256: job.keyFileSha256 ?? null,
+              keyVersionType,
+              materials: safeDraft.materials.map((m) => ({
+                materialKey: m.id,
+                type: m.type,
+                content: m.content,
+                pages: Array.isArray(m.pages)
+                  ? m.pages.map((p) => Number(p)).filter((n) => Number.isFinite(n) && n > 0)
+                  : [],
+              })),
+              questions: safeDraft.questions.map((q) => {
+                const gStatus = q.g.status.toUpperCase();
+                const officialStatus: 'FINAL' | 'PROVISIONAL' | 'VOID' | 'UNKNOWN' =
+                  gStatus === 'VOID'
+                    ? 'VOID'
+                    : gStatus === 'PROVISIONAL'
+                      ? 'PROVISIONAL'
+                      : gStatus === 'UNKNOWN'
+                        ? 'UNKNOWN'
+                        : 'FINAL';
+                return {
+                  n: q.n,
+                  statement: q.s,
+                  questionType: q.t,
+                  alternatives: q.a ?? null,
+                  materialRefs: q.m,
+                  pages: Array.isArray(q.p)
+                    ? q.p.map((p) => Number(p)).filter((n) => Number.isFinite(n) && n > 0)
+                    : [],
+                  officialStatus,
+                  officialValue:
+                    officialStatus === 'VOID' || q.g.value === null || q.g.value === undefined
+                      ? null
+                      : String(q.g.value),
+                };
+              }),
+            });
+          })
+        : Promise.resolve(),
+      measureServerOp('commitJob:concludeExamEvaluation', () =>
+        assessmentService.concludeExamEvaluation(userId, commitRes.examId),
+      ),
+    ]);
+
+    await measureServerOp('commitJob:markCommitted', () =>
+      this.db
+        .update(processingJobs)
+        .set({
+          status: 'COMMITTED',
+          examId: commitRes.examId,
+          draftPayloadJson: safeDraft as unknown as Record<string, unknown>,
+          progressJson: {
+            stage: 'COMMITTED',
+            completedSteps: [...(job.progressJson?.completedSteps ?? []), 'COMMITTED'],
+            message: 'Prova importada e resultado calculado com sucesso.',
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(processingJobs.id, jobId)),
+    );
+
+    // Limpeza da folha OMR no R2 + telemetria rodam fora do caminho critico da resposta HTTP
+    const answerSheetDeleted = Boolean(sheetKey);
     if (sheetKey) {
-      try {
-        await this.storage.deleteObject(sheetKey);
-        answerSheetDeleted = true;
-        await this.usage.recordEvent({
-          provider: 'R2',
-          operation: 'DELETE_OBJECT',
-          status: 'SUCCESS',
-          metadata: { jobId, slot: 'omr' },
-        });
-      } catch {
-        answerSheetDeleted = false;
-      }
+      runAfterResponse(async () => {
+        try {
+          await this.storage.deleteObject(sheetKey);
+          await this.usage.recordEvent({
+            provider: 'R2',
+            operation: 'DELETE_OBJECT',
+            status: 'SUCCESS',
+            metadata: { jobId, slot: 'omr' },
+          });
+        } catch {
+          // Limpeza best-effort nao-bloqueante
+        }
+      });
     }
 
     return {

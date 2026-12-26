@@ -422,11 +422,21 @@ export class ImportService {
    * Cria explicitamente um ramo de taxonomia dentro da transacao de importacao,
    * respeitando rigorosamente as mesmas regras de normalizacao, profundidade e closure do Marco 5.
    */
+  /**
+   * Cache em memoria dentro de uma transacao de commit para eliminar N+1 em caminhos compartilhados.
+   */
   private async ensureCategoryPathInTx(
     tx: AppDatabase,
     userId: string,
     rawSubjectName: string,
     rawTopicPath: string[],
+    cache?: {
+      subjectByNorm: Map<string, { id: string; archivedAt: Date | null }>;
+      nodeByKey: Map<string, { id: string; archivedAt: Date | null }>;
+      ancestorsByNodeId: Map<string, Array<{ ancestorId: string; depth: number }>>;
+      nextSubjectSortOrder: { value: number | null };
+      nextNodeSortByParent: Map<string, number>;
+    },
   ): Promise<{ subjectId: string; topicNodeId: string | null; createdCount: number }> {
     let createdCount = 0;
     const cleanedSubject = cleanTaxonomyLabel(rawSubjectName);
@@ -440,11 +450,18 @@ export class ImportService {
       );
     }
 
-    let [subjectRow] = await tx
-      .select({ id: subjects.id, archivedAt: subjects.archivedAt })
-      .from(subjects)
-      .where(and(eq(subjects.userId, userId), eq(subjects.normalizedName, normalizedSubject)))
-      .limit(1);
+    let subjectRow = cache?.subjectByNorm.get(normalizedSubject);
+    if (!subjectRow) {
+      const [dbSubject] = await tx
+        .select({ id: subjects.id, archivedAt: subjects.archivedAt })
+        .from(subjects)
+        .where(and(eq(subjects.userId, userId), eq(subjects.normalizedName, normalizedSubject)))
+        .limit(1);
+      if (dbSubject) {
+        subjectRow = dbSubject;
+        cache?.subjectByNorm.set(normalizedSubject, dbSubject);
+      }
+    }
 
     if (subjectRow && subjectRow.archivedAt !== null) {
       throw new ImportError(
@@ -455,10 +472,18 @@ export class ImportService {
     }
 
     if (!subjectRow) {
-      const [maxOrder] = await tx
-        .select({ maxSort: sql<number>`coalesce(max(${subjects.sortOrder}), -1)` })
-        .from(subjects)
-        .where(eq(subjects.userId, userId));
+      let sortOrder: number;
+      if (cache && cache.nextSubjectSortOrder.value !== null) {
+        sortOrder = cache.nextSubjectSortOrder.value;
+        cache.nextSubjectSortOrder.value += 1;
+      } else {
+        const [maxOrder] = await tx
+          .select({ maxSort: sql<number>`coalesce(max(${subjects.sortOrder}), -1)` })
+          .from(subjects)
+          .where(eq(subjects.userId, userId));
+        sortOrder = Number(maxOrder?.maxSort ?? -1) + 1;
+        if (cache) cache.nextSubjectSortOrder.value = sortOrder + 1;
+      }
 
       const [insertedSubject] = await tx
         .insert(subjects)
@@ -466,7 +491,7 @@ export class ImportService {
           userId,
           name: cleanedSubject,
           normalizedName: normalizedSubject,
-          sortOrder: Number(maxOrder?.maxSort ?? -1) + 1,
+          sortOrder,
         })
         .returning({ id: subjects.id, archivedAt: subjects.archivedAt });
 
@@ -478,6 +503,7 @@ export class ImportService {
         );
       }
       subjectRow = insertedSubject;
+      cache?.subjectByNorm.set(normalizedSubject, insertedSubject);
       createdCount += 1;
     }
 
@@ -487,26 +513,35 @@ export class ImportService {
       const cleanedSegment = cleanTaxonomyLabel(segment);
       const normalizedSegment = normalizeTaxonomyLabel(cleanedSegment);
       const parentIdSnapshot: string | null = currentParentId;
+      const parentCacheKey = `${subjectRow.id}|${parentIdSnapshot ?? 'ROOT'}`;
+      const nodeCacheKey = `${parentCacheKey}|${normalizedSegment}`;
 
       const parentCondition =
         parentIdSnapshot === null
           ? isNull(topicNodes.parentId)
           : eq(topicNodes.parentId, parentIdSnapshot);
 
-      const foundNodes = await tx
-        .select({ id: topicNodes.id, archivedAt: topicNodes.archivedAt })
-        .from(topicNodes)
-        .where(
-          and(
-            eq(topicNodes.userId, userId),
-            eq(topicNodes.subjectId, subjectRow.id),
-            parentCondition,
-            eq(topicNodes.normalizedName, normalizedSegment),
-          ),
-        )
-        .limit(1);
+      let nodeRow: { id: string; archivedAt: Date | null } | undefined =
+        cache?.nodeByKey.get(nodeCacheKey);
 
-      const nodeRow: { id: string; archivedAt: Date | null } | undefined = foundNodes[0];
+      if (!nodeRow) {
+        const foundNodes = await tx
+          .select({ id: topicNodes.id, archivedAt: topicNodes.archivedAt })
+          .from(topicNodes)
+          .where(
+            and(
+              eq(topicNodes.userId, userId),
+              eq(topicNodes.subjectId, subjectRow.id),
+              parentCondition,
+              eq(topicNodes.normalizedName, normalizedSegment),
+            ),
+          )
+          .limit(1);
+        nodeRow = foundNodes[0];
+        if (nodeRow) {
+          cache?.nodeByKey.set(nodeCacheKey, nodeRow);
+        }
+      }
 
       if (nodeRow && nodeRow.archivedAt !== null) {
         throw new ImportError(
@@ -521,16 +556,25 @@ export class ImportService {
       if (nodeRow) {
         resolvedNodeId = nodeRow.id;
       } else {
-        const [maxSortRow] = await tx
-          .select({ maxSort: sql<number>`coalesce(max(${topicNodes.sortOrder}), -1)` })
-          .from(topicNodes)
-          .where(
-            and(
-              eq(topicNodes.userId, userId),
-              eq(topicNodes.subjectId, subjectRow.id),
-              parentCondition,
-            ),
-          );
+        let sortOrder: number;
+        const cachedNextSort = cache?.nextNodeSortByParent.get(parentCacheKey);
+        if (cache && cachedNextSort !== undefined) {
+          sortOrder = cachedNextSort;
+          cache.nextNodeSortByParent.set(parentCacheKey, cachedNextSort + 1);
+        } else {
+          const [maxSortRow] = await tx
+            .select({ maxSort: sql<number>`coalesce(max(${topicNodes.sortOrder}), -1)` })
+            .from(topicNodes)
+            .where(
+              and(
+                eq(topicNodes.userId, userId),
+                eq(topicNodes.subjectId, subjectRow.id),
+                parentCondition,
+              ),
+            );
+          sortOrder = Number(maxSortRow?.maxSort ?? -1) + 1;
+          cache?.nextNodeSortByParent.set(parentCacheKey, sortOrder + 1);
+        }
 
         const insertedNodes: Array<{ id: string; archivedAt: Date | null }> = await tx
           .insert(topicNodes)
@@ -540,7 +584,7 @@ export class ImportService {
             parentId: parentIdSnapshot,
             name: cleanedSegment,
             normalizedName: normalizedSegment,
-            sortOrder: Number(maxSortRow?.maxSort ?? -1) + 1,
+            sortOrder,
           })
           .returning({ id: topicNodes.id, archivedAt: topicNodes.archivedAt });
 
@@ -553,32 +597,44 @@ export class ImportService {
           );
         }
 
-        // Mantem topic_node_closure identicamente ao TaxonomyService do Marco 5
-        await tx.insert(topicNodeClosure).values({
-          ancestorId: insertedNode.id,
-          descendantId: insertedNode.id,
-          depth: 0,
-        });
-
+        // Mantem topic_node_closure em 1 unico bulk insert usando ancestrais em cache
+        let parentAncestors: Array<{ ancestorId: string; depth: number }> = [];
         if (parentIdSnapshot !== null) {
-          const parentAncestors = await tx
-            .select({
-              ancestorId: topicNodeClosure.ancestorId,
-              depth: topicNodeClosure.depth,
-            })
-            .from(topicNodeClosure)
-            .where(eq(topicNodeClosure.descendantId, parentIdSnapshot));
-
-          if (parentAncestors.length > 0) {
-            await tx.insert(topicNodeClosure).values(
-              parentAncestors.map((anc) => ({
-                ancestorId: anc.ancestorId,
-                descendantId: insertedNode.id,
-                depth: anc.depth + 1,
-              })),
-            );
+          const cachedAncestors = cache?.ancestorsByNodeId.get(parentIdSnapshot);
+          if (cachedAncestors) {
+            parentAncestors = cachedAncestors;
+          } else {
+            parentAncestors = await tx
+              .select({
+                ancestorId: topicNodeClosure.ancestorId,
+                depth: topicNodeClosure.depth,
+              })
+              .from(topicNodeClosure)
+              .where(eq(topicNodeClosure.descendantId, parentIdSnapshot));
+            cache?.ancestorsByNodeId.set(parentIdSnapshot, parentAncestors);
           }
         }
+
+        const newClosureRows = [
+          {
+            ancestorId: insertedNode.id,
+            descendantId: insertedNode.id,
+            depth: 0,
+          },
+          ...parentAncestors.map((anc) => ({
+            ancestorId: anc.ancestorId,
+            descendantId: insertedNode.id,
+            depth: anc.depth + 1,
+          })),
+        ];
+
+        await tx.insert(topicNodeClosure).values(newClosureRows);
+
+        cache?.nodeByKey.set(nodeCacheKey, insertedNode);
+        cache?.ancestorsByNodeId.set(
+          insertedNode.id,
+          newClosureRows.map((r) => ({ ancestorId: r.ancestorId, depth: r.depth })),
+        );
 
         resolvedNodeId = insertedNode.id;
         createdCount += 1;
@@ -751,6 +807,56 @@ export class ImportService {
 
         let createdCategoriesCount = 0;
 
+        // Pre-popula cache de taxonomia em memoria a partir da liveTaxonomyTree ja carregada
+        const categoryTxCache = {
+          subjectByNorm: new Map<string, { id: string; archivedAt: Date | null }>(),
+          nodeByKey: new Map<string, { id: string; archivedAt: Date | null }>(),
+          ancestorsByNodeId: new Map<string, Array<{ ancestorId: string; depth: number }>>(),
+          nextSubjectSortOrder: { value: null as number | null },
+          nextNodeSortByParent: new Map<string, number>(),
+        };
+
+        let maxSubjSort = -1;
+        const walkTree = (
+          subjId: string,
+          parentId: string | null,
+          nodes: typeof liveTaxonomyTree[number]['children'],
+          parentAncestors: Array<{ ancestorId: string; depth: number }>,
+        ) => {
+          const parentKey = `${subjId}|${parentId ?? 'ROOT'}`;
+          let maxSort = -1;
+          for (const node of nodes) {
+            const normName = normalizeTaxonomyLabel(node.name);
+            categoryTxCache.nodeByKey.set(`${parentKey}|${normName}`, {
+              id: node.id,
+              archivedAt: null,
+            });
+            const selfAncestors = [
+              { ancestorId: node.id, depth: 0 },
+              ...parentAncestors.map((anc) => ({
+                ancestorId: anc.ancestorId,
+                depth: anc.depth + 1,
+              })),
+            ];
+            categoryTxCache.ancestorsByNodeId.set(node.id, selfAncestors);
+            if (node.sortOrder > maxSort) maxSort = node.sortOrder;
+            if (node.children.length > 0) {
+              walkTree(subjId, node.id, node.children, selfAncestors);
+            }
+          }
+          categoryTxCache.nextNodeSortByParent.set(parentKey, maxSort + 1);
+        };
+
+        for (const subj of liveTaxonomyTree) {
+          categoryTxCache.subjectByNorm.set(normalizeTaxonomyLabel(subj.name), {
+            id: subj.id,
+            archivedAt: null,
+          });
+          if (subj.sortOrder > maxSubjSort) maxSubjSort = subj.sortOrder;
+          walkTree(subj.id, null, subj.children, []);
+        }
+        categoryTxCache.nextSubjectSortOrder.value = maxSubjSort + 1;
+
         for (const unknownGroup of revalidation.unknownCategories) {
           const decision: CategoryResolutionItem | undefined =
             request.categoryResolutions[unknownGroup.pathKey];
@@ -824,6 +930,7 @@ export class ImportService {
               validUserId,
               unknownGroup.rawSubject,
               unknownGroup.rawTopicPath,
+              categoryTxCache,
             );
             createdCategoriesCount += ensured.createdCount;
             resolvedUnknownMap.set(unknownGroup.pathKey, {

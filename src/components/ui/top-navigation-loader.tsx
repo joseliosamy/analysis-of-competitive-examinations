@@ -6,9 +6,22 @@ import { usePathname, useSearchParams } from 'next/navigation';
 export const NAVIGATION_START_EVENT = 'app:navigation-start';
 export const NAVIGATION_DONE_EVENT = 'app:navigation-done';
 
-export function emitNavigationStart(href?: string): void {
+export interface NavigationStartOptions {
+  href?: string;
+  /** Mantem a barra ativa por ate 60s para acoes assincronas explicitas (ex.: confirmar importacao). */
+  persistent?: boolean;
+}
+
+export function emitNavigationStart(options?: string | NavigationStartOptions): void {
   if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent(NAVIGATION_START_EVENT, { detail: { href } }));
+  const detail: NavigationStartOptions =
+    typeof options === 'string' ? { href: options } : (options ?? {});
+  window.dispatchEvent(new CustomEvent<NavigationStartOptions>(NAVIGATION_START_EVENT, { detail }));
+}
+
+export function emitNavigationDone(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(NAVIGATION_DONE_EVENT));
 }
 
 function TopNavigationLoaderInner() {
@@ -41,19 +54,21 @@ function TopNavigationLoaderInner() {
     }
   }, []);
 
-  const completeNavigation = React.useCallback(() => {
+  const completeNavigation = React.useCallback((notify = true) => {
     if (!activeRef.current) return;
     activeRef.current = false;
     clearTimers();
     setProgress(100);
-    window.dispatchEvent(new CustomEvent(NAVIGATION_DONE_EVENT));
+    if (notify) {
+      window.dispatchEvent(new CustomEvent(NAVIGATION_DONE_EVENT));
+    }
     finishTimerRef.current = window.setTimeout(() => {
       setVisible(false);
       setProgress(0);
     }, 220);
   }, [clearTimers]);
 
-  const startNavigation = React.useCallback(() => {
+  const startNavigation = React.useCallback((opts?: NavigationStartOptions) => {
     clearTimers();
     activeRef.current = true;
     setVisible(true);
@@ -61,16 +76,17 @@ function TopNavigationLoaderInner() {
 
     trickleTimerRef.current = window.setInterval(() => {
       setProgress((prev) => {
-        if (prev >= 90) return prev;
+        if (prev >= 92) return prev;
         const step = prev < 50 ? 12 : prev < 75 ? 6 : 2;
-        return Math.min(90, prev + step);
+        return Math.min(92, prev + step);
       });
     }, 180);
 
-    // Fallback de seguranca para nunca ficar presa em navegacoes canceladas
+    // Fallback de seguranca: 60s para acoes explicitas (commit/save), 10s para links comuns
+    const safetyMs = opts?.persistent ? 60000 : 10000;
     safetyTimerRef.current = window.setTimeout(() => {
       completeNavigation();
-    }, 10000);
+    }, safetyMs);
   }, [clearTimers, completeNavigation]);
 
   // Encerra barra assim que pathname ou searchParams mudam
@@ -81,7 +97,7 @@ function TopNavigationLoaderInner() {
     }
   }, [routeKey, completeNavigation]);
 
-  // Intercepta cliques em links internos e eventos customizados de navegacao
+  // Intercepta cliques em links internos e eventos customizados de navegacao/acoes
   React.useEffect(() => {
     function handleDocumentClick(event: MouseEvent) {
       if (
@@ -124,8 +140,13 @@ function TopNavigationLoaderInner() {
       startNavigation();
     }
 
-    function handleCustomStart() {
-      startNavigation();
+    function handleCustomStart(event: Event) {
+      const detail = (event as CustomEvent<NavigationStartOptions>).detail;
+      startNavigation(detail);
+    }
+
+    function handleCustomDone() {
+      completeNavigation(false);
     }
 
     function handlePopState() {
@@ -134,15 +155,17 @@ function TopNavigationLoaderInner() {
 
     document.addEventListener('click', handleDocumentClick, true);
     window.addEventListener(NAVIGATION_START_EVENT, handleCustomStart);
+    window.addEventListener(NAVIGATION_DONE_EVENT, handleCustomDone);
     window.addEventListener('popstate', handlePopState);
 
     return () => {
       document.removeEventListener('click', handleDocumentClick, true);
       window.removeEventListener(NAVIGATION_START_EVENT, handleCustomStart);
+      window.removeEventListener(NAVIGATION_DONE_EVENT, handleCustomDone);
       window.removeEventListener('popstate', handlePopState);
       clearTimers();
     };
-  }, [startNavigation, clearTimers]);
+  }, [startNavigation, completeNavigation, clearTimers]);
 
   if (!visible) return null;
 

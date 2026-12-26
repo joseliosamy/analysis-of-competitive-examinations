@@ -11,7 +11,6 @@ import {
   FileWarning,
   Grid,
   Keyboard,
-  Loader2,
   Plus,
   Save,
   Sparkles,
@@ -25,6 +24,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import {
+  emitNavigationDone,
+  emitNavigationStart,
+} from '@/components/ui/top-navigation-loader';
 import type { CompactV2ImportPayload } from '@/modules/imports/compact-v2-adapter';
 import { parseAnswersText, parseOfficialKeyText } from '@/modules/processing/answer-text-parser';
 import {
@@ -630,6 +633,7 @@ export function ProcessingReviewWorkspace({
     setErrorMessage(null);
     setStatusMessage(null);
     setIsReextractingKey(true);
+    emitNavigationStart({ persistent: true });
     try {
       const hasUnknown = draft.questions.some(
         (q) => q.g.status.trim().toUpperCase() === 'UNKNOWN',
@@ -680,6 +684,7 @@ export function ProcessingReviewWorkspace({
       setErrorMessage('Erro de comunicação ao reler o gabarito com IA.');
     } finally {
       setIsReextractingKey(false);
+      emitNavigationDone();
     }
   }
 
@@ -721,6 +726,7 @@ export function ProcessingReviewWorkspace({
     setErrorMessage(null);
     setStatusMessage(null);
     setIsSaving(true);
+    emitNavigationStart({ persistent: true });
     try {
       const res = await fetch(`/api/processing-jobs/${initialJob.id}/draft`, {
         method: 'PATCH',
@@ -777,6 +783,7 @@ export function ProcessingReviewWorkspace({
       return false;
     } finally {
       setIsSaving(false);
+      emitNavigationDone();
     }
   }
 
@@ -793,6 +800,8 @@ export function ProcessingReviewWorkspace({
       if (!saved) return;
     }
     setIsCommitting(true);
+    emitNavigationStart({ persistent: true });
+    let navigating = false;
     try {
       const res = await fetch(`/api/processing-jobs/${initialJob.id}/commit`, {
         method: 'POST',
@@ -827,12 +836,16 @@ export function ProcessingReviewWorkspace({
         return;
       }
       setServerBlockingErrors([]);
+      navigating = true;
       router.push(`/provas/${json.data.examId}`);
       router.refresh();
     } catch {
       setErrorMessage('Erro inesperado ao confirmar a prova.');
     } finally {
       setIsCommitting(false);
+      if (!navigating) {
+        emitNavigationDone();
+      }
     }
   }
 
@@ -1882,24 +1895,24 @@ export function ProcessingReviewWorkspace({
             type="button"
             variant="secondary"
             size="sm"
-            disabled={isSaving || !isDirty}
+            loading={isSaving}
+            loadingText="Salvando..."
+            disabled={!isDirty || isCommitting}
             onClick={saveDraftToServer}
           >
-            {isSaving ? (
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Save className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-            )}
+            <Save className="h-3.5 w-3.5" aria-hidden="true" />
             {isDirty ? 'Salvar alterações' : 'Salvo'}
           </Button>
         </div>
 
-        <Button type="button" disabled={isCommitting || isSaving} onClick={handleCommit}>
-          {isCommitting ? (
-            <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
-          ) : (
-            <CheckCircle2 className="mr-1.5 h-4 w-4" aria-hidden="true" />
-          )}
+        <Button
+          type="button"
+          loading={isCommitting}
+          loadingText="Importando prova..."
+          disabled={isSaving}
+          onClick={handleCommit}
+        >
+          <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
           Confirmar e Importar Prova
         </Button>
       </div>

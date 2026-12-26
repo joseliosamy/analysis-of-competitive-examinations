@@ -312,6 +312,8 @@ function normalizeMaterialTypeForDb(raw: string): string {
 /**
  * Persiste de forma normalizada nas tabelas qb_* preservando PROVA, MATERIAIS,
  * OCORRENCIAS e multiplas versoes de gabarito (PRELIMINARY / FINAL) sem sobrescrever.
+ * Otimizado com bulk inserts para reduzir centenas de round-trips sequenciais em bancos
+ * serverless (ex.: Neon) para ~5 queries por prova.
  */
 export async function persistExamSourceToQb(
   db: AppDatabase,
@@ -327,102 +329,132 @@ export async function persistExamSourceToQb(
       fileName: input.examFileName ?? 'caderno.pdf',
       fileSha256: input.examFileSha256 ?? null,
     })
-    .returning();
+    .returning({ id: qbSourceDocuments.id });
 
-  const [booklet] = await db
-    .insert(qbBooklets)
-    .values({
-      userId: input.userId,
-      examId: input.examId,
-      code: input.bookletCode ?? 'DEFAULT',
-      label: input.examTitle,
-    })
-    .onConflictDoNothing()
-    .returning();
-
-  const materialIdByKey = new Map<string, string>();
-  for (const mat of input.materials) {
-    const [inserted] = await db
-      .insert(qbMaterials)
+  const versionType = input.keyVersionType ?? 'FINAL';
+  const [bookletRows, keyVersionRows, materialRows] = await Promise.all([
+    db
+      .insert(qbBooklets)
       .values({
         userId: input.userId,
         examId: input.examId,
-        materialKey: mat.materialKey,
-        materialType: normalizeMaterialTypeForDb(mat.type),
-        content: mat.content,
-        contentHash: sha256Hex(mat.content),
-        sourceDocumentId: bookletDoc?.id ?? null,
-        pageRange: mat.pages?.length ? mat.pages.join(', ') : null,
+        code: input.bookletCode ?? 'DEFAULT',
+        label: input.examTitle,
       })
-      .returning();
-    if (inserted) materialIdByKey.set(mat.materialKey, inserted.id);
-  }
-
-  const versionType = input.keyVersionType ?? 'FINAL';
-  const [keyVersion] = await db
-    .insert(qbAnswerKeyVersions)
-    .values({
-      userId: input.userId,
-      examId: input.examId,
-      versionType,
-      label:
-        input.keyLabel ??
-        (versionType === 'PRELIMINARY' ? 'Gabarito Preliminar' : 'Gabarito Definitivo'),
-      isCurrent: versionType === 'FINAL' || versionType === 'DEFINITIVE',
-    })
-    .returning();
-
-  for (const q of input.questions) {
-    const [qbQ] = await db
-      .insert(qbQuestions)
+      .onConflictDoNothing()
+      .returning({ id: qbBooklets.id }),
+    db
+      .insert(qbAnswerKeyVersions)
       .values({
         userId: input.userId,
-        questionType: q.questionType ?? 'TRUE_FALSE',
-        statement: q.statement,
-        optionsJson: q.alternatives ?? null,
-        board: input.board ?? null,
-        institution: input.institution ?? null,
-        contestName: input.contestName ?? null,
-        positionName: input.positionName ?? null,
-        examYear: input.examYear ?? null,
-        contentHash: sha256Hex(`${q.questionType ?? 'TRUE_FALSE'}|${q.statement}`),
+        examId: input.examId,
+        versionType,
+        label:
+          input.keyLabel ??
+          (versionType === 'PRELIMINARY' ? 'Gabarito Preliminar' : 'Gabarito Definitivo'),
+        isCurrent: versionType === 'FINAL' || versionType === 'DEFINITIVE',
       })
-      .returning();
+      .returning({ id: qbAnswerKeyVersions.id }),
+    input.materials.length > 0
+      ? db
+          .insert(qbMaterials)
+          .values(
+            input.materials.map((mat) => ({
+              userId: input.userId,
+              examId: input.examId,
+              materialKey: mat.materialKey,
+              materialType: normalizeMaterialTypeForDb(mat.type),
+              content: mat.content,
+              contentHash: sha256Hex(mat.content),
+              sourceDocumentId: bookletDoc?.id ?? null,
+              pageRange: mat.pages?.length ? mat.pages.join(', ') : null,
+            })),
+          )
+          .returning({ id: qbMaterials.id, materialKey: qbMaterials.materialKey })
+      : Promise.resolve([] as Array<{ id: string; materialKey: string }>),
+  ]);
 
-    if (!qbQ) continue;
+  const booklet = bookletRows[0];
+  const keyVersion = keyVersionRows[0];
+  const materialIdByKey = new Map<string, string>();
+  for (const row of materialRows) {
+    materialIdByKey.set(row.materialKey, row.id);
+  }
 
-    if (q.materialRefs && q.materialRefs.length > 0) {
-      let sortOrder = 0;
-      for (const ref of q.materialRefs) {
-        const matId = materialIdByKey.get(ref);
-        if (!matId) continue;
-        await db
-          .insert(qbQuestionMaterials)
-          .values({ questionId: qbQ.id, materialId: matId, sortOrder })
-          .onConflictDoNothing();
-        sortOrder += 1;
+  if (input.questions.length > 0) {
+    // 1) Bulk insert de todas as questoes preservando a ordem de insercao
+    const insertedQuestions = await db
+      .insert(qbQuestions)
+      .values(
+        input.questions.map((q) => ({
+          userId: input.userId,
+          questionType: q.questionType ?? 'TRUE_FALSE',
+          statement: q.statement,
+          optionsJson: q.alternatives ?? null,
+          board: input.board ?? null,
+          institution: input.institution ?? null,
+          contestName: input.contestName ?? null,
+          positionName: input.positionName ?? null,
+          examYear: input.examYear ?? null,
+          contentHash: sha256Hex(`${q.questionType ?? 'TRUE_FALSE'}|${q.statement}`),
+        })),
+      )
+      .returning({ id: qbQuestions.id });
+
+    const materialLinks: Array<{ questionId: string; materialId: string; sortOrder: number }> = [];
+    const occurrenceRows: Array<typeof qbQuestionOccurrences.$inferInsert> = [];
+    const answerKeyRows: Array<typeof qbAnswerKeyItems.$inferInsert> = [];
+
+    for (let i = 0; i < input.questions.length; i += 1) {
+      const q = input.questions[i]!;
+      const qbQ = insertedQuestions[i];
+      if (!qbQ) continue;
+
+      if (q.materialRefs && q.materialRefs.length > 0) {
+        const seenMatIds = new Set<string>();
+        let sortOrder = 0;
+        for (const ref of q.materialRefs) {
+          const matId = materialIdByKey.get(ref);
+          if (!matId || seenMatIds.has(matId)) continue;
+          seenMatIds.add(matId);
+          materialLinks.push({ questionId: qbQ.id, materialId: matId, sortOrder });
+          sortOrder += 1;
+        }
+      }
+
+      occurrenceRows.push({
+        userId: input.userId,
+        questionId: qbQ.id,
+        examId: input.examId,
+        bookletId: booklet?.id ?? null,
+        sourceDocumentId: bookletDoc?.id ?? null,
+        questionNumber: q.n,
+        pageReference: q.pages?.length ? q.pages.join(', ') : null,
+      });
+
+      if (keyVersion) {
+        answerKeyRows.push({
+          answerKeyVersionId: keyVersion.id,
+          questionId: qbQ.id,
+          isVoid: q.officialStatus === 'VOID',
+          acceptedAnswerJson:
+            q.officialStatus !== 'VOID' && q.officialValue ? { value: q.officialValue } : null,
+        });
       }
     }
 
-    await db.insert(qbQuestionOccurrences).values({
-      userId: input.userId,
-      questionId: qbQ.id,
-      examId: input.examId,
-      bookletId: booklet?.id ?? null,
-      sourceDocumentId: bookletDoc?.id ?? null,
-      questionNumber: q.n,
-      pageReference: q.pages?.length ? q.pages.join(', ') : null,
-    });
-
-    if (keyVersion) {
-      await db.insert(qbAnswerKeyItems).values({
-        answerKeyVersionId: keyVersion.id,
-        questionId: qbQ.id,
-        isVoid: q.officialStatus === 'VOID',
-        acceptedAnswerJson:
-          q.officialStatus !== 'VOID' && q.officialValue ? { value: q.officialValue } : null,
-      });
-    }
+    // 2) Executa links de materiais, ocorrencias e gabaritos em paralelo (3 queries bulk)
+    await Promise.all([
+      materialLinks.length > 0
+        ? db.insert(qbQuestionMaterials).values(materialLinks).onConflictDoNothing()
+        : Promise.resolve(),
+      occurrenceRows.length > 0
+        ? db.insert(qbQuestionOccurrences).values(occurrenceRows)
+        : Promise.resolve(),
+      answerKeyRows.length > 0
+        ? db.insert(qbAnswerKeyItems).values(answerKeyRows)
+        : Promise.resolve(),
+    ]);
   }
 
   return {
