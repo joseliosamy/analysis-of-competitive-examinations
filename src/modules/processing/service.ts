@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, count, eq, gte } from 'drizzle-orm';
+import { and, count, eq, gte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { measureServerOp } from '@/lib/perf/measure';
 import { AssessmentService } from '@/modules/assessment/service';
@@ -374,9 +374,13 @@ export class ProcessingJobService {
   }
 
   /**
-   * Projecao leve para polling de status: omite draftPayloadJson e omrCropsJson (JSONB pesados).
+   * Projecao leve para polling de status: omite draftPayloadJson e omrCropsJson (JSONB pesados),
+   * mas sinaliza hasDraft para liberar a Grade Manual paralela assim que a extracao concluir.
    */
-  async getJobStatusForUser(userId: string, jobId: string): Promise<ProcessingJobRecord | null> {
+  async getJobStatusForUser(
+    userId: string,
+    jobId: string,
+  ): Promise<(ProcessingJobRecord & { hasDraft: boolean }) | null> {
     const rows = await this.db
       .select({
         id: processingJobs.id,
@@ -394,6 +398,7 @@ export class ProcessingJobService {
         retryCount: processingJobs.retryCount,
         createdAt: processingJobs.createdAt,
         updatedAt: processingJobs.updatedAt,
+        hasDraft: sql<boolean>`${processingJobs.draftPayloadJson} IS NOT NULL`,
       })
       .from(processingJobs)
       .where(and(eq(processingJobs.id, jobId), eq(processingJobs.userId, userId)))
@@ -402,6 +407,7 @@ export class ProcessingJobService {
     if (!row) return null;
     return {
       ...row,
+      hasDraft: Boolean(row.hasDraft),
       draftPayloadJson: null,
       omrCropsJson: [],
     };

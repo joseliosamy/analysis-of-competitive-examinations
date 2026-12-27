@@ -124,6 +124,7 @@ export function AutoProcessingFlow() {
   >({});
   const lastAutoStepRef = React.useRef<StepKey | null>(null);
   const openedParallelReviewRef = React.useRef(false);
+  const openingParallelReviewRef = React.useRef(false);
 
   const stepOrder: StepKey[] = React.useMemo(
     () => ['EXTRACT_EXAM', 'EXTRACT_KEY', 'EXTRACT_ANSWERS', 'CLASSIFY'],
@@ -176,24 +177,42 @@ export function AutoProcessingFlow() {
     [rawAnswersText, previewLooksMultipleChoice],
   );
 
-  const loadReviewBundle = React.useCallback(async (jobId: string) => {
-    const res = await fetch(`/api/processing-jobs/${jobId}?includeReview=1`, {
-      cache: 'no-store',
-    });
-    const json = (await res.json()) as {
-      ok: boolean;
-      data?: {
-        job: ProcessingJobDto;
-        suggestions?: TaxonomySuggestionDto[];
-        canonicalCatalog?: CanonicalCatalogItemDto[];
+  const loadReviewBundle = React.useCallback(
+    async (jobId: string, options?: { backgroundOnly?: boolean }) => {
+      const res = await fetch(`/api/processing-jobs/${jobId}?includeReview=1`, {
+        cache: 'no-store',
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: {
+          job: ProcessingJobDto;
+          suggestions?: TaxonomySuggestionDto[];
+          canonicalCatalog?: CanonicalCatalogItemDto[];
+        };
       };
-    };
-    if (res.ok && json.ok && json.data?.job) {
-      setJob(json.data.job);
-      setSuggestions(json.data.suggestions ?? []);
-      setCanonicalCatalog(json.data.canonicalCatalog ?? []);
-    }
-  }, []);
+      if (res.ok && json.ok && json.data?.job) {
+        const fetchedJob = json.data.job;
+        setSuggestions(json.data.suggestions ?? []);
+        setCanonicalCatalog(json.data.canonicalCatalog ?? []);
+        if (options?.backgroundOnly) {
+          setJob((prev) => ({
+            ...fetchedJob,
+            draftPayloadJson: prev?.draftPayloadJson ?? fetchedJob.draftPayloadJson,
+            omrCropsJson:
+              prev?.omrCropsJson && prev.omrCropsJson.length > 0
+                ? prev.omrCropsJson
+                : fetchedJob.omrCropsJson,
+          }));
+          setBackgroundJobUpdate(fetchedJob);
+        } else {
+          setJob(fetchedJob);
+        }
+        return fetchedJob;
+      }
+      return null;
+    },
+    [],
+  );
 
   // Polling leve enquanto o job estiver em processamento (continua em background quando grade manual ja abriu!)
   React.useEffect(() => {
@@ -210,42 +229,65 @@ export function AutoProcessingFlow() {
       return;
     }
 
+    let cancelled = false;
     const timer = setInterval(async () => {
       try {
         const res = await fetch(`/api/processing-jobs/${job.id}`, { cache: 'no-store' });
-        const json = (await res.json()) as { ok: boolean; data?: { job: ProcessingJobDto } };
-        if (res.ok && json.ok && json.data?.job) {
-          const updated = json.data.job;
-          setJob(updated);
+        const json = (await res.json()) as {
+          ok: boolean;
+          data?: { job: ProcessingJobDto; hasDraft?: boolean };
+        };
+        if (cancelled || !res.ok || !json.ok || !json.data?.job) return;
+        const updated = json.data.job;
+        const hasDraft = Boolean(
+          json.data.hasDraft ?? updated.hasDraft ?? updated.draftPayloadJson,
+        );
 
-          if (stage === 'review') {
-            // Atualiza em background sem perder marcacoes locais do usuario
-            setBackgroundJobUpdate(updated);
-            if (updated.status === 'READY_FOR_REVIEW') {
-              void loadReviewBundle(updated.id).then(() => {
-                setBackgroundJobUpdate(updated);
-              });
-            }
-            return;
-          }
+        // Preserva draftPayloadJson ja carregado em memoria (polling leve omite JSONB pesado)
+        setJob((prev) => ({
+          ...updated,
+          hasDraft: hasDraft || Boolean(prev?.hasDraft) || Boolean(prev?.draftPayloadJson),
+          draftPayloadJson: updated.draftPayloadJson ?? prev?.draftPayloadJson ?? null,
+          omrCropsJson:
+            updated.omrCropsJson && updated.omrCropsJson.length > 0
+              ? updated.omrCropsJson
+              : (prev?.omrCropsJson ?? []),
+        }));
 
-          // Modo paralelo: assim que o caderno + rascunho base existem, abre a Grade Manual imediatamente!
-          if (
-            answerMode === 'MANUAL' &&
-            updated.status === 'CLASSIFYING' &&
-            updated.draftPayloadJson &&
-            !openedParallelReviewRef.current
-          ) {
-            openedParallelReviewRef.current = true;
-            setReviewSubMode('grid');
-            setBackgroundJobUpdate(updated);
-            setStage('review');
-            void loadReviewBundle(updated.id);
-            return;
-          }
-
+        if (stage === 'review') {
           if (updated.status === 'READY_FOR_REVIEW') {
-            await loadReviewBundle(updated.id);
+            await loadReviewBundle(updated.id, { backgroundOnly: true });
+          }
+          return;
+        }
+
+        // Modo paralelo: assim que o caderno + rascunho base existem, abre a Grade Manual imediatamente!
+        if (
+          answerMode === 'MANUAL' &&
+          updated.status === 'CLASSIFYING' &&
+          hasDraft &&
+          !openedParallelReviewRef.current &&
+          !openingParallelReviewRef.current
+        ) {
+          openingParallelReviewRef.current = true;
+          try {
+            const bundleJob = await loadReviewBundle(updated.id);
+            if (!cancelled && bundleJob?.draftPayloadJson) {
+              openedParallelReviewRef.current = true;
+              setReviewSubMode('grid');
+              setBackgroundJobUpdate(bundleJob);
+              setStage('review');
+            }
+          } finally {
+            openingParallelReviewRef.current = false;
+          }
+          return;
+        }
+
+        if (updated.status === 'READY_FOR_REVIEW' && !openedParallelReviewRef.current) {
+          const bundleJob = await loadReviewBundle(updated.id);
+          if (!cancelled && bundleJob?.draftPayloadJson) {
+            openedParallelReviewRef.current = true;
             setReviewSubMode(answerMode === 'MANUAL' ? 'grid' : 'pending');
             setStage('review');
           }
@@ -255,7 +297,10 @@ export function AutoProcessingFlow() {
       }
     }, 1200);
 
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [stage, job, answerMode, loadReviewBundle]);
 
   async function handleStartProcessing(event: React.FormEvent) {
@@ -267,6 +312,7 @@ export function AutoProcessingFlow() {
     setExpandedStepsOverride({});
     setBackgroundJobUpdate(null);
     openedParallelReviewRef.current = false;
+    openingParallelReviewRef.current = false;
 
     if (!examFile) {
       setErrorMessage('Selecione o PDF do caderno de prova para começar.');
@@ -397,11 +443,28 @@ export function AutoProcessingFlow() {
       }
 
       const finalJob = started.data.job;
-      setJob(finalJob);
-      if (finalJob.status === 'READY_FOR_REVIEW') {
-        await loadReviewBundle(finalJob.id);
-        setReviewSubMode(answerMode === 'MANUAL' ? 'grid' : 'pending');
-        setStage('review');
+      if (openedParallelReviewRef.current) {
+        // Grade manual ja esta aberta em paralelo: mescla em background sem sobrescrever marcacoes
+        setJob((prev) => ({
+          ...finalJob,
+          draftPayloadJson: prev?.draftPayloadJson ?? finalJob.draftPayloadJson,
+          omrCropsJson:
+            prev?.omrCropsJson && prev.omrCropsJson.length > 0
+              ? prev.omrCropsJson
+              : finalJob.omrCropsJson,
+        }));
+        setBackgroundJobUpdate(finalJob);
+        if (finalJob.status === 'READY_FOR_REVIEW') {
+          void loadReviewBundle(finalJob.id, { backgroundOnly: true });
+        }
+      } else {
+        setJob(finalJob);
+        if (finalJob.status === 'READY_FOR_REVIEW') {
+          openedParallelReviewRef.current = true;
+          await loadReviewBundle(finalJob.id);
+          setReviewSubMode(answerMode === 'MANUAL' ? 'grid' : 'pending');
+          setStage('review');
+        }
       }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Erro ao enviar arquivos.');
@@ -1048,7 +1111,10 @@ export function AutoProcessingFlow() {
             {job.reusedExamSource ? (
               <div className="inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3 py-1.5 text-xs font-medium text-[var(--status-correct-fg)]">
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                Prova já catalogada — extração e IA reaproveitadas (0 tokens)
+                {job.progressJson?.steps?.CLASSIFY?.summary ===
+                'Assuntos reaproveitados da base'
+                  ? 'Prova já catalogada — extração e IA reaproveitadas (0 tokens)'
+                  : 'Prova já catalogada — extração reaproveitada (classificando assuntos)'}
               </div>
             ) : null}
 

@@ -19,6 +19,7 @@ export interface ProcessingJobDto {
   storageKeysJson: ProcessingStorageKeysJson;
   progressJson: ProcessingProgressJson;
   draftPayloadJson: CompactV2ImportPayload | null;
+  hasDraft?: boolean;
   omrCropsJson: OmrCropReferenceJson[];
   warningsJson: string[];
   errorLog: string | null;

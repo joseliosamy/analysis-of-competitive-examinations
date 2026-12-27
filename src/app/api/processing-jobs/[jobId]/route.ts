@@ -46,6 +46,7 @@ export async function GET(
       ok: true,
       data: {
         job,
+        hasDraft: job.hasDraft,
         diagnostics: job.progressJson?.diagnostics ?? null,
       },
     },
