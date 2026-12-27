@@ -48,7 +48,7 @@ export function Dialog({ open, onClose, title, description, children, className 
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
         className={cn(
-          'scroll-stable max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl',
+          'scroll-stable max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] shadow-xl',
           className,
         )}
       >

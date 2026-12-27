@@ -3,7 +3,9 @@ import {
   ALLOWED_SPIDER_KEYS as CLIENT_SPIDER_KEYS,
   classifyLogLine,
   formatDurationMs,
+  formatElapsedHm,
   formatRelativeTimePtBr,
+  parseMarathonProgress,
   parseOperationalSnapshot,
 } from '@/components/admin/ingestor-control.utils';
 import { ALLOWED_SPIDER_KEYS as SERVER_SPIDER_KEYS } from '@/modules/governance/remote-ingestor.types';
@@ -101,5 +103,36 @@ describe('ingestor-control.utils (Etapa 3)', () => {
       formatDurationMs('2026-12-27T18:00:00Z', '2026-12-27T18:02:05Z'),
     ).toBe('2m 05s');
     expect(formatDurationMs(null, null)).toBe('—');
+  });
+
+  it('parseMarathonProgress normaliza progresso estruturado da Maratona e formata horas', () => {
+    expect(parseMarathonProgress(null)).toBeNull();
+    expect(parseMarathonProgress({ command: 'RUN_CYCLE' })).toBeNull();
+
+    const p = parseMarathonProgress({
+      command: 'MARATHON_COLLECT',
+      batchesCompleted: 4,
+      currentBatch: 5,
+      currentBoard: 'cebraspe',
+      elapsedSeconds: 3600,
+      remainingSeconds: 32400,
+      maxDurationSeconds: 36000,
+      examsProcessed: 38,
+      questionsExtracted: 1850,
+      emptyBatchesStreak: 0,
+      freeDiskGb: 82.4,
+      nextBatchInSeconds: null,
+      phase: 'RUNNING_BATCH',
+    });
+
+    expect(p).not.toBeNull();
+    expect(p?.progressPct).toBeCloseTo(10);
+    expect(p?.currentBoard).toBe('cebraspe');
+    expect(p?.examsProcessed).toBe(38);
+    expect(p?.questionsExtracted).toBe(1850);
+    expect(p?.freeDiskGb).toBe(82.4);
+    expect(formatElapsedHm(3660)).toBe('1h 01m');
+    expect(formatElapsedHm(125)).toBe('2m 05s');
+    expect(formatElapsedHm(45)).toBe('45s');
   });
 });

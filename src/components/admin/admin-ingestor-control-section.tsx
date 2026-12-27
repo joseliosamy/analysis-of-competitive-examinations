@@ -40,7 +40,11 @@ import {
   COMMAND_META,
   formatDateTimeShortPtBr,
   formatDurationMs,
+  formatElapsedHm,
   formatRelativeTimePtBr,
+  MARATHON_PHASE_LABELS,
+  MARATHON_STOP_REASON_LABELS,
+  parseMarathonProgress,
   parseOperationalSnapshot,
   RUN_STATUS_LABELS,
   SPIDER_LABELS,
@@ -56,12 +60,22 @@ const IngestorHelpModal = dynamic(
 );
 
 const LAUNCHABLE_COMMANDS: readonly IngestorRemoteCommand[] = [
+  'MARATHON_COLLECT',
   'RUN_CYCLE',
   'SPIDER_CANARY',
   'PROMOTE_MEDIA',
   'RECONCILE_TAXONOMY',
   'SPIDER_RESUME',
 ] as const;
+
+const MARATHON_DURATION_PRESETS: ReadonlyArray<{ label: string; minutes: number }> = [
+  { label: '2h', minutes: 120 },
+  { label: '4h', minutes: 240 },
+  { label: '6h', minutes: 360 },
+  { label: '8h', minutes: 480 },
+  { label: '10h', minutes: 600 },
+  { label: '12h', minutes: 720 },
+];
 
 const ACTIVE_POLL_MS = 3000;
 const IDLE_POLL_MS = 15000;
@@ -348,7 +362,7 @@ export function AdminIngestorControlSection() {
   const terminalRef = React.useRef<HTMLDivElement | null>(null);
 
   // Formulario do lancador de comandos
-  const [selectedCommand, setSelectedCommand] = React.useState<IngestorRemoteCommand>('RUN_CYCLE');
+  const [selectedCommand, setSelectedCommand] = React.useState<IngestorRemoteCommand>('MARATHON_COLLECT');
   const [selectedBoards, setSelectedBoards] = React.useState<AllowedSpiderKey[]>([]);
   const [maxExams, setMaxExams] = React.useState('10');
   const [maxAiCalls, setMaxAiCalls] = React.useState('40');
@@ -358,6 +372,19 @@ export function AdminIngestorControlSection() {
   const [promoteMedia, setPromoteMedia] = React.useState(false);
   const [dryRun, setDryRun] = React.useState(false);
   const [dryAi, setDryAi] = React.useState(false);
+  // Estado especifico do modo Maratona (defaults seguros: 10h, 0 IA, somente PC local)
+  const [marathonDurationMinutes, setMarathonDurationMinutes] = React.useState(600);
+  const [marathonBatchMaxExams, setMarathonBatchMaxExams] = React.useState('10');
+  const [marathonBatchTimeoutMinutes, setMarathonBatchTimeoutMinutes] = React.useState('20');
+  const [marathonCooldownSeconds, setMarathonCooldownSeconds] = React.useState('60');
+  const [marathonMaxEmptyBatches, setMarathonMaxEmptyBatches] = React.useState('3');
+  const [marathonMinDiskGb, setMarathonMinDiskGb] = React.useState('5');
+  const [marathonDiscoverLimit, setMarathonDiscoverLimit] = React.useState('30');
+  const [marathonDryAi, setMarathonDryAi] = React.useState(true);
+  const [marathonMaxAiPerBatch, setMarathonMaxAiPerBatch] = React.useState('0');
+  const [marathonAutoPublish, setMarathonAutoPublish] = React.useState(false);
+  const [marathonPromoteMedia, setMarathonPromoteMedia] = React.useState(false);
+  const [marathonDryRun, setMarathonDryRun] = React.useState(false);
   const [canaryLive, setCanaryLive] = React.useState(false);
   const [canaryAutoPause, setCanaryAutoPause] = React.useState(true);
   const [mediaExamKey, setMediaExamKey] = React.useState('');
@@ -494,7 +521,26 @@ export function AdminIngestorControlSection() {
     setSubmitting(true);
     try {
       let args: Record<string, unknown> = {};
-      if (selectedCommand === 'RUN_CYCLE') {
+      if (selectedCommand === 'MARATHON_COLLECT') {
+        args = {
+          maxDurationMinutes: marathonDurationMinutes,
+          batchMaxExams: Math.min(25, Math.max(1, Number(marathonBatchMaxExams) || 10)),
+          batchTimeoutMinutes: Math.min(45, Math.max(5, Number(marathonBatchTimeoutMinutes) || 20)),
+          cooldownSeconds: Math.min(300, Math.max(10, Number(marathonCooldownSeconds) || 60)),
+          maxConsecutiveEmptyBatches: Math.min(10, Math.max(1, Number(marathonMaxEmptyBatches) || 3)),
+          minFreeDiskGb: Math.min(50, Math.max(1, Number(marathonMinDiskGb) || 5)),
+          ...(selectedBoards.length > 0 ? { boards: selectedBoards } : {}),
+          ...(sinceYear.trim() ? { since: Number(sinceYear.trim()) } : {}),
+          discoverLimit: Math.min(100, Math.max(1, Number(marathonDiscoverLimit) || 30)),
+          maxAiCallsPerBatch: marathonDryAi
+            ? 0
+            : Math.min(100, Math.max(0, Number(marathonMaxAiPerBatch) || 0)),
+          dryAi: marathonDryAi,
+          autoPublish: marathonAutoPublish,
+          promoteMedia: marathonPromoteMedia,
+          dryRun: marathonDryRun,
+        };
+      } else if (selectedCommand === 'RUN_CYCLE') {
         args = {
           ...(selectedBoards.length > 0 ? { boards: selectedBoards } : {}),
           ...(sinceYear.trim() ? { since: Number(sinceYear.trim()) } : {}),
@@ -821,6 +867,202 @@ export function AdminIngestorControlSection() {
             </p>
 
             {/* Campos por comando */}
+            {selectedCommand === 'MARATHON_COLLECT' ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Duração máxima da maratona
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MARATHON_DURATION_PRESETS.map((preset) => {
+                      const active = marathonDurationMinutes === preset.minutes;
+                      return (
+                        <button
+                          key={preset.minutes}
+                          type="button"
+                          onClick={() => setMarathonDurationMinutes(preset.minutes)}
+                          aria-pressed={active}
+                          className={`rounded-[var(--radius-sm)] border px-2.5 py-1 text-xs font-semibold tabular-nums transition-colors ${
+                            active
+                              ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/15 text-[var(--brand-primary)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-medium text-[var(--text-secondary)]">Provas / lote</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={25}
+                      value={marathonBatchMaxExams}
+                      onChange={(e) => setMarathonBatchMaxExams(e.target.value)}
+                      className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-medium text-[var(--text-secondary)]">Pausa (seg.)</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={300}
+                      value={marathonCooldownSeconds}
+                      onChange={(e) => setMarathonCooldownSeconds(e.target.value)}
+                      className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-medium text-[var(--text-secondary)]">Timeout / lote (min)</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={45}
+                      value={marathonBatchTimeoutMinutes}
+                      onChange={(e) => setMarathonBatchTimeoutMinutes(e.target.value)}
+                      className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-medium text-[var(--text-secondary)]">Disco mín. (GB)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={marathonMinDiskGb}
+                      onChange={(e) => setMarathonMinDiskGb(e.target.value)}
+                      className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-medium text-[var(--text-secondary)]">Lotes vazios (parar)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={marathonMaxEmptyBatches}
+                      onChange={(e) => setMarathonMaxEmptyBatches(e.target.value)}
+                      className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-medium text-[var(--text-secondary)]">Limite desc. / lote</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={marathonDiscoverLimit}
+                      onChange={(e) => setMarathonDiscoverLimit(e.target.value)}
+                      className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="font-medium text-[var(--text-secondary)]">Ano mín. (opc.)</span>
+                  <input
+                    type="number"
+                    min={1990}
+                    max={2100}
+                    placeholder="Ex.: 2018 (vazio = todos)"
+                    value={sinceYear}
+                    onChange={(e) => setSinceYear(e.target.value)}
+                    className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+                  />
+                </label>
+
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-[var(--text-secondary)]">
+                    Rodízio de bancas (vazio = todas ativas)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ALLOWED_SPIDER_KEYS.map((key) => {
+                      const checked = selectedBoards.includes(key);
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => toggleBoard(key)}
+                          aria-pressed={checked}
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            checked
+                              ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/15 text-[var(--brand-primary)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {SPIDER_LABELS[key].label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs text-[var(--text-primary)]">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={marathonDryAi}
+                      onChange={(e) => setMarathonDryAi(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--brand-primary)]"
+                    />
+                    Coleta bruta (0 IA)
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={marathonAutoPublish}
+                      onChange={(e) => setMarathonAutoPublish(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--brand-primary)]"
+                    />
+                    Auto-publicar GitOps
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={marathonPromoteMedia}
+                      onChange={(e) => setMarathonPromoteMedia(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--brand-primary)]"
+                    />
+                    Promover R2
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={marathonDryRun}
+                      onChange={(e) => setMarathonDryRun(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--brand-primary)]"
+                    />
+                    Dry-run (simular)
+                  </label>
+                </div>
+
+                {!marathonDryAi ? (
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-medium text-[var(--text-secondary)]">Teto IA por lote</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={marathonMaxAiPerBatch}
+                      onChange={(e) => setMarathonMaxAiPerBatch(e.target.value)}
+                      className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+                    />
+                  </label>
+                ) : (
+                  <p className="rounded-[var(--radius-sm)] border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:border-emerald-400/25 dark:bg-emerald-500/10 dark:text-emerald-200">
+                    Padrão recomendado: <strong>0 chamadas ao Gemini</strong> e{' '}
+                    <strong>{marathonAutoPublish ? 'publicando no site' : 'salvando só no PC'}</strong> para classificar depois em IA externa.
+                  </p>
+                )}
+              </div>
+            ) : null}
+
             {selectedCommand === 'RUN_CYCLE' ? (
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-3">
@@ -1073,7 +1315,9 @@ export function AdminIngestorControlSection() {
                 className="w-full"
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                Enviar comando ao worker
+                {selectedCommand === 'MARATHON_COLLECT'
+                  ? `Iniciar Maratona (${Math.round(marathonDurationMinutes / 60)}h)`
+                  : 'Enviar comando ao worker'}
               </LoadingButton>
               {hasActiveRun ? (
                 <p className="text-center text-[11px] text-amber-700 dark:text-amber-300">
@@ -1146,6 +1390,80 @@ export function AdminIngestorControlSection() {
               </button>
             </div>
           </div>
+
+          {(() => {
+            const marathon =
+              displayedRun?.command === 'MARATHON_COLLECT'
+                ? parseMarathonProgress(displayedRun.summaryJson)
+                : null;
+            if (!marathon) return null;
+            const stopLabel = marathon.stopReason
+              ? (MARATHON_STOP_REASON_LABELS[marathon.stopReason] ?? marathon.stopReason)
+              : null;
+            const boardLabel = marathon.currentBoard
+              ? (SPIDER_LABELS[marathon.currentBoard as AllowedSpiderKey]?.label ?? marathon.currentBoard)
+              : '—';
+            return (
+              <div className="mt-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    Progresso da Maratona · {MARATHON_PHASE_LABELS[marathon.phase]}
+                  </span>
+                  <span className="font-medium text-[var(--text-secondary)] tabular-nums">
+                    {formatElapsedHm(marathon.elapsedSeconds)} / {formatElapsedHm(marathon.maxDurationSeconds)} ({Math.round(marathon.progressPct)}%)
+                  </span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-valuenow={Math.round(marathon.progressPct)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Progresso temporal da Maratona"
+                  className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface-solid)]"
+                >
+                  <div
+                    className="h-full rounded-full bg-[var(--brand-primary)] transition-[width] duration-300"
+                    style={{ width: `${marathon.progressPct}%` }}
+                  />
+                </div>
+                <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px] tabular-nums sm:grid-cols-4">
+                  <div>
+                    <span className="block text-[var(--text-secondary)]">Lote atual</span>
+                    <strong className="text-[var(--text-primary)]">
+                      #{marathon.currentBatch || marathon.batchesCompleted} · {boardLabel}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="block text-[var(--text-secondary)]">Restante</span>
+                    <strong className="text-[var(--text-primary)]">
+                      {marathon.phase === 'COOLDOWN' && marathon.nextBatchInSeconds !== null
+                        ? `${formatElapsedHm(marathon.remainingSeconds)} (pausa ${marathon.nextBatchInSeconds}s)`
+                        : formatElapsedHm(marathon.remainingSeconds)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="block text-[var(--text-secondary)]">Coletado</span>
+                    <strong className="text-[var(--text-primary)]">
+                      {marathon.examsProcessed} prova(s) · +{marathon.questionsExtracted} q.
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="block text-[var(--text-secondary)]">Disco livre</span>
+                    <strong className="text-[var(--text-primary)]">
+                      {marathon.freeDiskGb !== null
+                        ? `${marathon.freeDiskGb.toFixed(1).replace('.', ',')} GB`
+                        : '—'}
+                    </strong>
+                  </div>
+                </div>
+                {stopLabel ? (
+                  <p className="mt-2 text-[11px] text-[var(--text-secondary)]">
+                    Motivo de encerramento: <strong className="text-[var(--text-primary)]">{stopLabel}</strong>
+                  </p>
+                ) : null}
+              </div>
+            );
+          })()}
 
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div className="relative min-w-[180px] flex-1">
