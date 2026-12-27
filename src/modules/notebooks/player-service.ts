@@ -440,6 +440,7 @@ export class NotebookPlayerService {
   async getNotebookPlayerBootstrap(
     ctx: NotebookTenantContext,
     notebookId: string,
+    options?: { initialQuestionId?: string },
   ): Promise<NotebookPlayerBootstrapDto> {
     const [notebook, indexRows, folderRows] = await Promise.all([
       this.requireOwnedNotebook(ctx, notebookId),
@@ -505,8 +506,12 @@ export class NotebookPlayerService {
     }));
 
     const rawIndex = clampIndex(notebook.currentIndex, items.length);
-    let safeIndex = rawIndex;
-    if (items.length > 0 && items[rawIndex]?.status !== 'UNSOLVED') {
+    const requestedIndex = options?.initialQuestionId
+      ? items.findIndex((item) => item.questionId === options.initialQuestionId)
+      : -1;
+
+    let safeIndex = requestedIndex >= 0 ? requestedIndex : rawIndex;
+    if (requestedIndex < 0 && items.length > 0 && items[rawIndex]?.status !== 'UNSOLVED') {
       const nextForward = items.findIndex(
         (item, idx) => idx > rawIndex && item.status === 'UNSOLVED',
       );

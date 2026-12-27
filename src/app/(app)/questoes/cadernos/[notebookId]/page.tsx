@@ -16,15 +16,20 @@ export const metadata: Metadata = {
 
 export default async function CadernoPlayerPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ notebookId: string }>;
+  searchParams: Promise<{ q?: string }>;
 }) {
   return measureServerOp('route:/questoes/cadernos/[notebookId]', async () => {
-    const { notebookId } = await params;
+    const [{ notebookId }, sp] = await Promise.all([params, searchParams]);
     const parsedId = uuidSchema.safeParse(notebookId);
     if (!parsedId.success) {
       notFound();
     }
+
+    const parsedQuestionId = sp.q ? uuidSchema.safeParse(sp.q) : null;
+    const initialQuestionId = parsedQuestionId?.success ? parsedQuestionId.data : undefined;
 
     const auth = await requireUser(`/questoes/cadernos/${parsedId.data}`);
     const db = await getDb();
@@ -35,6 +40,7 @@ export default async function CadernoPlayerPage({
       bootstrap = await service.getNotebookPlayerBootstrap(
         { tenantId: auth.user.id, userId: auth.user.id },
         parsedId.data,
+        { initialQuestionId },
       );
     } catch (err) {
       if (err instanceof NotebookDomainError && err.code === 'NOT_FOUND') {

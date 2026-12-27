@@ -10,6 +10,7 @@ import {
   ArrowRight,
   Ban,
   BookMarked,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -35,6 +36,7 @@ import { LoadingButton } from '@/components/ui/loading-button';
 import { cn } from '@/lib/utils';
 import {
   formatOptionDisplayKey,
+  formatUniqueQuestionCode,
   type AiCommentaryResponseDto,
   type NotebookPlayerBootstrapDto,
   type PlayerIndexItemDto,
@@ -205,10 +207,13 @@ function QuestionCardEditor({
   const noteTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const jumpInputRef = React.useRef<HTMLInputElement | null>(null);
   const menuContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [linkCopied, setLinkCopied] = React.useState(false);
 
   React.useEffect(() => {
     return () => {
       if (noteDebounceRef.current) clearTimeout(noteDebounceRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       noteAbortRef.current?.abort();
     };
   }, []);
@@ -417,8 +422,56 @@ function QuestionCardEditor({
     }
   };
 
+  const handleCopyQuestionLink = async () => {
+    if (typeof window === 'undefined') return;
+    const shareUrl = `${window.location.origin}/questoes/cadernos/${notebookId}?q=${question.questionId}`;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const temp = document.createElement('textarea');
+        temp.value = shareUrl;
+        temp.setAttribute('readonly', '');
+        temp.style.position = 'fixed';
+        temp.style.opacity = '0';
+        document.body.appendChild(temp);
+        temp.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(temp);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setLinkCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setLinkCopied(false), 2000);
+    }
+  };
+
+  const liveCounts = React.useMemo(() => {
+    let correct = 0;
+    let incorrect = 0;
+    for (const item of items) {
+      if (item.status === 'CORRECT') correct += 1;
+      else if (item.status === 'INCORRECT') incorrect += 1;
+    }
+    return {
+      resolved: correct + incorrect,
+      correct,
+      incorrect,
+    };
+  }, [items]);
+
   const originLine = buildOriginLine(question);
-  const shortCode = `#${String(question.position + 1).padStart(3, '0')}`;
+  const uniqueCode = formatUniqueQuestionCode(question.questionId);
 
   return (
     <div className="space-y-4">
@@ -438,8 +491,25 @@ function QuestionCardEditor({
             </div>
 
             <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-semibold text-[var(--text-primary)] tabular-nums sm:text-[15px]">
-                Questão {question.position + 1} de {totalQuestions}
+              <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm text-[var(--text-primary)] tabular-nums sm:text-[15px]">
+                <span className="font-semibold">
+                  Questão {question.position + 1} de {totalQuestions}
+                </span>
+                <span className="text-xs font-normal text-[var(--text-secondary)]">
+                  (
+                  <strong className="font-semibold text-[var(--text-primary)]">
+                    {liveCounts.resolved}
+                  </strong>{' '}
+                  {liveCounts.resolved === 1 ? 'Resolvida' : 'Resolvidas'},{' '}
+                  <strong className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    {liveCounts.correct} {liveCounts.correct === 1 ? 'Acerto' : 'Acertos'}
+                  </strong>{' '}
+                  e{' '}
+                  <strong className="font-semibold text-rose-600 dark:text-rose-400">
+                    {liveCounts.incorrect} {liveCounts.incorrect === 1 ? 'Erro' : 'Erros'}
+                  </strong>
+                  )
+                </span>
               </p>
               <p className="truncate text-xs text-[var(--text-secondary)]">
                 Matéria:{' '}
@@ -662,13 +732,25 @@ function QuestionCardEditor({
         {/* ================================================================ */}
         <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-slate-50/90 px-4 py-2.5 sm:px-6 dark:bg-white/[0.03]">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs sm:text-sm">
-            <Link2
-              className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
-              aria-hidden="true"
-            />
-            <span className="shrink-0 font-bold text-blue-600 tabular-nums dark:text-blue-400">
-              {shortCode}
-            </span>
+            <button
+              type="button"
+              onClick={() => void handleCopyQuestionLink()}
+              title="Copiar link desta questão"
+              aria-label={`Copiar link da questão ${uniqueCode}`}
+              className="inline-flex shrink-0 items-center gap-1 rounded-sm px-1 py-0.5 font-bold text-blue-600 tabular-nums transition-colors hover:bg-blue-500/10 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
+            >
+              {linkCopied ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Link2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+              )}
+              <span>{uniqueCode}</span>
+              {linkCopied ? (
+                <span className="ml-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  Copiado!
+                </span>
+              ) : null}
+            </button>
             {originLine ? (
               <span className="min-w-0 truncate font-semibold text-[var(--text-primary)]">
                 {originLine}

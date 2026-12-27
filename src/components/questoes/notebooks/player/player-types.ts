@@ -153,3 +153,15 @@ export function formatOptionDisplayKey(key: string, questionType: string): strin
   }
   return normalized;
 }
+
+/**
+ * Converte um UUID de questao em um codigo numerico unico deterministico de 7 digitos
+ * (ex.: `#3206489`), estavel em qualquer caderno sem exigir migration.
+ */
+export function formatUniqueQuestionCode(questionId: string): string {
+  const cleanHex = questionId.replace(/-/g, '').slice(0, 8);
+  const parsed = Number.parseInt(cleanHex, 16);
+  if (!Number.isFinite(parsed)) return `#${cleanHex.toUpperCase() || '0000000'}`;
+  const numeric7 = 1_000_000 + (parsed % 9_000_000);
+  return `#${numeric7}`;
+}
