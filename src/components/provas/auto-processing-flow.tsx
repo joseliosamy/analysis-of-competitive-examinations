@@ -202,6 +202,7 @@ export function AutoProcessingFlow() {
           setJob(updated);
           if (updated.status === 'READY_FOR_REVIEW') {
             await loadReviewBundle(updated.id);
+            setReviewSubMode(answerMode === 'MANUAL' ? 'grid' : 'pending');
             setStage('review');
           }
         }
@@ -211,7 +212,7 @@ export function AutoProcessingFlow() {
     }, 1200);
 
     return () => clearInterval(timer);
-  }, [stage, job, loadReviewBundle]);
+  }, [stage, job, answerMode, loadReviewBundle]);
 
   async function handleStartProcessing(event: React.FormEvent) {
     event.preventDefault();
@@ -383,6 +384,7 @@ export function AutoProcessingFlow() {
       setJob(json.data.job);
       if (json.data.job.status === 'READY_FOR_REVIEW') {
         await loadReviewBundle(json.data.job.id);
+        setReviewSubMode(answerMode === 'MANUAL' ? 'grid' : 'pending');
         setStage('review');
       }
     } catch {
@@ -763,6 +765,26 @@ export function AutoProcessingFlow() {
                   })}
                 </div>
 
+                {answerMode === 'MANUAL' ? (
+                  <div className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4 text-xs text-[var(--text-secondary)]">
+                    <Grid
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand-primary)]"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1">
+                      <p className="font-medium text-[var(--text-primary)]">
+                        Como funciona a grade manual rápida
+                      </p>
+                      <p>
+                        Você não precisa marcar nada agora. Primeiro vamos ler o caderno, o gabarito
+                        e classificar os assuntos; assim que o processamento terminar, a{' '}
+                        <strong className="text-[var(--text-primary)]">grade completa</strong> será
+                        aberta automaticamente para você preencher com o teclado ou cliques.
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
                 {answerMode === 'OMR' ? (
                   <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4">
                     <label className="flex cursor-pointer items-center justify-between gap-2">
@@ -848,6 +870,19 @@ export function AutoProcessingFlow() {
               <div className="inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3 py-1.5 text-xs font-medium text-[var(--status-correct-fg)]">
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 Prova já catalogada — extração e IA reaproveitadas (0 tokens)
+              </div>
+            ) : null}
+
+            {answerMode === 'MANUAL' && job.status !== 'FAILED' ? (
+              <div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--brand-primary)]/30 bg-[var(--brand-primary)]/10 px-3.5 py-2.5 text-xs text-[var(--text-primary)]">
+                <Grid
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand-primary)]"
+                  aria-hidden="true"
+                />
+                <span>
+                  <strong>Modo Grade Manual:</strong> assim que terminarmos a análise acima,
+                  abriremos automaticamente a grade completa para você marcar suas respostas.
+                </span>
               </div>
             ) : null}
 
@@ -1063,9 +1098,11 @@ export function AutoProcessingFlow() {
                     type="button"
                     size="sm"
                     variant="secondary"
-                    onClick={() => openReviewDirectly('pending')}
+                    onClick={() => openReviewDirectly(answerMode === 'MANUAL' ? 'grid' : 'pending')}
                   >
-                    Ir para revisão mesmo assim
+                    {answerMode === 'MANUAL'
+                      ? 'Abrir grade manual agora'
+                      : 'Ir para revisão mesmo assim'}
                   </Button>
                 </div>
               </Alert>
