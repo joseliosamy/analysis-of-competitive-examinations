@@ -18,6 +18,7 @@ export async function GET(request: Request) {
     const service = new QuestionBankService(db);
 
     const data = await service.listQuestions(auth.context.user.id, {
+      questionId: searchParams.get('questionId') ?? undefined,
       q: searchParams.get('q') ?? undefined,
       subject: searchParams.get('subject') ?? undefined,
       topic: searchParams.get('topic') ?? undefined,
