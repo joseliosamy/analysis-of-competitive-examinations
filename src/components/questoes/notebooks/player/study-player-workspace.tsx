@@ -287,13 +287,28 @@ function QuestionCardEditor({
   };
 
   const handleConfirmAnswer = React.useCallback(async () => {
-    if (!selectedOption || submittingAnswer || (alreadyAnswered && !isRetrying)) return;
+    if (
+      !selectedOption ||
+      strikethroughKeys.includes(selectedOption) ||
+      submittingAnswer ||
+      (alreadyAnswered && !isRetrying)
+    ) {
+      return;
+    }
     const res = await onSubmitAnswer(question, selectedOption);
     if (res) {
       setIsRetrying(false);
       setSelectedOption(null);
     }
-  }, [alreadyAnswered, isRetrying, onSubmitAnswer, question, selectedOption, submittingAnswer]);
+  }, [
+    alreadyAnswered,
+    isRetrying,
+    onSubmitAnswer,
+    question,
+    selectedOption,
+    strikethroughKeys,
+    submittingAnswer,
+  ]);
 
   // Atalhos de teclado: Setas para navegar, Enter para responder, Escape fecha menu/painel
   React.useEffect(() => {
@@ -319,6 +334,7 @@ function QuestionCardEditor({
       } else if (
         event.key === 'Enter' &&
         selectedOption &&
+        !strikethroughKeys.includes(selectedOption) &&
         !submittingAnswer &&
         (!alreadyAnswered || isRetrying)
       ) {
@@ -340,6 +356,7 @@ function QuestionCardEditor({
     onNavigate,
     question.position,
     selectedOption,
+    strikethroughKeys,
     submittingAnswer,
   ]);
 
@@ -746,7 +763,7 @@ function QuestionCardEditor({
             {question.options.map((opt, idx) => {
               const optionKey = opt.key.trim().toUpperCase();
               const isStruck = strikethroughKeys.includes(optionKey);
-              const isSelected = selectedOption === optionKey;
+              const isSelected = selectedOption === optionKey && !isStruck;
               const isOfficial = showResult && !question.isVoid && officialAnswer === optionKey;
               const isUserWrongChoice =
                 showResult &&
@@ -790,7 +807,12 @@ function QuestionCardEditor({
                   {!showResult ? (
                     <button
                       type="button"
-                      onClick={() => onToggleStrike(optionKey)}
+                      onClick={() => {
+                        if (!isStruck && selectedOption === optionKey) {
+                          setSelectedOption(null);
+                        }
+                        onToggleStrike(optionKey);
+                      }}
                       aria-pressed={isStruck}
                       aria-label={
                         isStruck
@@ -813,9 +835,11 @@ function QuestionCardEditor({
                     type="button"
                     role="radio"
                     aria-checked={isSelected}
-                    disabled={showResult || submittingAnswer}
-                    onClick={() => setSelectedOption(optionKey)}
-                    className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none disabled:cursor-default"
+                    disabled={showResult || submittingAnswer || isStruck}
+                    onClick={() => {
+                      if (!isStruck) setSelectedOption(optionKey);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none disabled:cursor-not-allowed disabled:pointer-events-none"
                   >
                     <span
                       className={cn(
@@ -868,7 +892,11 @@ function QuestionCardEditor({
             <div className="flex flex-wrap items-center gap-3">
               <LoadingButton
                 type="button"
-                disabled={showResult || !selectedOption}
+                disabled={
+                  showResult ||
+                  !selectedOption ||
+                  strikethroughKeys.includes(selectedOption)
+                }
                 loading={submittingAnswer}
                 loadingText="RESOLVENDO..."
                 onClick={() => void handleConfirmAnswer()}
