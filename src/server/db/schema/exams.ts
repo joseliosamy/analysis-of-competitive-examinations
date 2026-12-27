@@ -12,6 +12,7 @@ import {
   text,
   timestamp,
   uuid,
+  varchar,
 } from 'drizzle-orm/pg-core';
 import { users } from './auth';
 import { subjects } from './taxonomy';
@@ -60,6 +61,12 @@ export const exams = pgTable(
     board: text('board'),
     institution: text('institution'),
     examYear: integer('exam_year'),
+    areaSlug: text('area_slug'),
+    educationLevel: text('education_level'),
+    degreeSlug: text('degree_slug'),
+    sphere: text('sphere'),
+    stateUf: varchar('state_uf', { length: 2 }),
+    municipality: text('municipality'),
     takenAt: date('taken_at').notNull(),
     description: text('description'),
     expectedQuestionCount: integer('expected_question_count'),
@@ -108,10 +115,17 @@ export const exams = pgTable(
       'exams_status_check',
       sql`${table.status} IN ('DRAFT', 'INCOMPLETE', 'ANALYZED', 'CORRECTED')`,
     ),
+    check(
+      'exams_sphere_check',
+      sql`${table.sphere} IS NULL OR ${table.sphere} IN ('FEDERAL', 'ESTADUAL', 'MUNICIPAL')`,
+    ),
     index('exams_user_taken_at_idx').on(table.userId, table.takenAt),
     index('exams_user_archived_taken_idx').on(table.userId, table.archivedAt, table.takenAt),
     index('exams_user_board_contest_idx').on(table.userId, table.board, table.contestName),
     index('exams_user_created_desc_idx').on(table.userId, table.createdAt.desc()),
+    index('exams_area_slug_idx').on(table.areaSlug),
+    index('exams_education_level_idx').on(table.educationLevel),
+    index('exams_sphere_state_uf_idx').on(table.sphere, table.stateUf),
   ],
 );
 

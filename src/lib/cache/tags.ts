@@ -30,7 +30,9 @@ export const CACHE_TAGS = {
   tenantCutoffCatalog: (tenantId: string) =>
     `tenant:${assertNonEmptyTenantId(tenantId)}:cutoff-catalog`,
   tenantTaxonomy: (tenantId: string) => `tenant:${assertNonEmptyTenantId(tenantId)}:taxonomy`,
+  tenantNotebooks: (tenantId: string) => `tenant:${assertNonEmptyTenantId(tenantId)}:notebooks`,
   canonicalTaxonomy: () => 'global:canonical-taxonomy',
+  filterCatalog: () => 'global:filter-catalog',
   maintenanceConfig: () => 'global:maintenance-config',
   adminUsageSummary: () => 'global:admin-usage-summary',
 } as const;
@@ -119,6 +121,14 @@ export function invalidateTenantTaxonomyCache(tenantId: string): void {
 
 export function invalidateTaxonomyCache(): void {
   safeRevalidateTag(CACHE_TAGS.canonicalTaxonomy());
+}
+
+export function invalidateFilterCatalogCache(): void {
+  safeRevalidateTag(CACHE_TAGS.filterCatalog());
+}
+
+export function invalidateTenantNotebooksCache(tenantId: string): void {
+  safeRevalidateTag(CACHE_TAGS.tenantNotebooks(tenantId));
 }
 
 export function invalidateMaintenanceCache(): void {

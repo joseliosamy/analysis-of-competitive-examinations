@@ -131,6 +131,9 @@ export const qbQuestions = pgTable(
     contestName: text('contest_name'),
     positionName: text('position_name'),
     examYear: integer('exam_year'),
+    isOutdated: boolean('is_outdated').notNull().default(false),
+    difficultyLevel: text('difficulty_level'),
+    aiCommentary: text('ai_commentary'),
     contentHash: text('content_hash').notNull(),
     version: integer('version').notNull().default(1),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -141,6 +144,10 @@ export const qbQuestions = pgTable(
       'qb_questions_type_check',
       sql`${table.questionType} IN ('TRUE_FALSE', 'SINGLE_CHOICE', 'MULTIPLE_SELECT', 'NUMERIC', 'DISCURSIVE', 'MATCHING', 'ORDERING', 'FILL_IN', 'OTHER')`,
     ),
+    check(
+      'qb_questions_difficulty_check',
+      sql`${table.difficultyLevel} IS NULL OR ${table.difficultyLevel} IN ('VERY_EASY', 'EASY', 'MEDIUM', 'HARD', 'VERY_HARD')`,
+    ),
     index('qb_questions_user_hash_idx').on(table.userId, table.contentHash),
     index('qb_questions_filter_idx').on(
       table.userId,
@@ -150,6 +157,8 @@ export const qbQuestions = pgTable(
     ),
     index('qb_questions_global_filter_idx').on(table.board, table.examYear, table.questionType),
     index('qb_questions_content_hash_idx').on(table.contentHash),
+    index('qb_questions_difficulty_idx').on(table.difficultyLevel),
+    index('qb_questions_outdated_idx').on(table.isOutdated),
   ],
 );
 
