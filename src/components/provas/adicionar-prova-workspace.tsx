@@ -202,7 +202,7 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
     <div
       className={`mx-auto space-y-6 ${entryTab === 'auto' ? 'max-w-5xl' : 'max-w-3xl'}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <Link
             href="/provas"
@@ -214,42 +214,29 @@ export function AdicionarProvaWorkspace({ masterPromptText }: AdicionarProvaWork
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
             Adicionar Prova
           </h1>
+          <p className="mt-0.5 text-sm text-[var(--text-secondary)]">
+            {entryTab === 'auto'
+              ? 'Envie o PDF do caderno e do gabarito para corrigir e diagnosticar seu desempenho.'
+              : 'Modo avançado: importe um arquivo JSON estruturado manualmente.'}
+          </p>
         </div>
-      </div>
 
-      {/* Seletor limpo de 2 abas */}
-      <div
-        role="tablist"
-        aria-label="Modo de envio da prova"
-        className="grid grid-cols-1 gap-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 sm:grid-cols-2"
-      >
         <button
           type="button"
-          role="tab"
-          aria-selected={entryTab === 'auto'}
-          onClick={() => setEntryTab('auto')}
-          className={`inline-flex items-center justify-center gap-2 rounded-[var(--radius-md)] px-4 py-2.5 text-sm font-medium transition-all ${
-            entryTab === 'auto'
-              ? 'bg-[var(--brand-primary)] text-white shadow-[0_2px_10px_-2px_var(--accent-prism-glow)]'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
-          }`}
+          onClick={() => setEntryTab((prev) => (prev === 'auto' ? 'manual_json' : 'auto'))}
+          className="inline-flex items-center gap-1.5 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
         >
-          <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
-          Processar arquivos da prova (Automático)
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={entryTab === 'manual_json'}
-          onClick={() => setEntryTab('manual_json')}
-          className={`inline-flex items-center justify-center gap-2 rounded-[var(--radius-md)] px-4 py-2.5 text-sm font-medium transition-all ${
-            entryTab === 'manual_json'
-              ? 'bg-[var(--brand-primary)] text-white shadow-[0_2px_10px_-2px_var(--accent-prism-glow)]'
-              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
-          Importar JSON manualmente
+          {entryTab === 'auto' ? (
+            <>
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              Modo avançado: Importar JSON
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-3.5 w-3.5 text-[var(--brand-primary)]" aria-hidden="true" />
+              Voltar para envio por PDF
+            </>
+          )}
         </button>
       </div>
 

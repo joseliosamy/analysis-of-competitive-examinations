@@ -373,10 +373,29 @@ export async function runBatchedClassification(
   const classifiedCount = draft.questions.filter((q) => q.c.length > 0).length;
 
   const [lastRow] = await db
-    .select({ progressJson: processingJobs.progressJson })
+    .select({
+      progressJson: processingJobs.progressJson,
+      draftPayloadJson: processingJobs.draftPayloadJson,
+    })
     .from(processingJobs)
     .where(eq(processingJobs.id, jobId))
     .limit(1);
+
+  // Preserva respostas manuais salvas pelo usuario em paralelo enquanto os lotes rodavam
+  const latestDbDraft = lastRow?.draftPayloadJson as CompactV2ImportPayload | null | undefined;
+  if (latestDbDraft?.questions?.length) {
+    const dbAnswerByQ = new Map(latestDbDraft.questions.map((item) => [item.n, item.u]));
+    for (const q of draft.questions) {
+      const dbU = dbAnswerByQ.get(q.n);
+      if (
+        dbU &&
+        (dbU.status === 'ANSWERED' || dbU.status === 'BLANK') &&
+        q.u.status === 'NOT_PROVIDED'
+      ) {
+        q.u = dbU;
+      }
+    }
+  }
   const lastSteps = lastRow?.progressJson?.steps ?? {};
   const lastCompleted = lastRow?.progressJson?.completedSteps ?? [];
   const finalClassifySubs = (lastSteps.CLASSIFY?.substeps ?? []).map((s) =>

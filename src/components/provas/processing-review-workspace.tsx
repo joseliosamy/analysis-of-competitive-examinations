@@ -37,6 +37,7 @@ import {
   computeDraftSummary,
   computePerQuestionBreakdown,
   findSuspiciousStatementIssues,
+  mergeBackgroundJobDraft,
   recomputeDraftValidation,
   resolveDraftQuestionWeight,
   sortOptionKeys,
@@ -58,6 +59,9 @@ interface ProcessingReviewWorkspaceProps {
   initialSuggestions: TaxonomySuggestionDto[];
   canonicalCatalog: CanonicalCatalogItemDto[];
   initialAnswerSubMode?: AnswerSubMode;
+  isBackgroundClassifying?: boolean;
+  backgroundProgressText?: string | null;
+  backgroundJobUpdate?: ProcessingJobDto | null;
   onJobUpdated: (job: ProcessingJobDto) => void;
 }
 
@@ -207,6 +211,9 @@ export function ProcessingReviewWorkspace({
   initialSuggestions,
   canonicalCatalog,
   initialAnswerSubMode = 'pending',
+  isBackgroundClassifying = false,
+  backgroundProgressText = null,
+  backgroundJobUpdate = null,
   onJobUpdated,
 }: ProcessingReviewWorkspaceProps) {
   const router = useRouter();
@@ -245,6 +252,116 @@ export function ProcessingReviewWorkspace({
   const [useWeightRules, setUseWeightRules] = React.useState<boolean>(
     () => (initialJob.draftPayloadJson?.exam.scoring?.weight_rules?.length ?? 0) > 0,
   );
+  const [canUndoAnswer, setCanUndoAnswer] = React.useState(false);
+  const [autoSaveState, setAutoSaveState] = React.useState<'idle' | 'saving' | 'saved' | 'error'>(
+    'idle',
+  );
+
+  const dirtyUserAnswersRef = React.useRef<Set<number>>(new Set());
+  const dirtyOfficialKeysRef = React.useRef<Set<number>>(new Set());
+  const dirtyExamRef = React.useRef(false);
+  const answerHistoryRef = React.useRef<
+    Array<{ n: number; prevStatus: string; prevValue: unknown }>
+  >([]);
+  const autoSaveTimerRef = React.useRef<number | null>(null);
+  const autoSaveAbortRef = React.useRef<AbortController | null>(null);
+  const lastMergedUpdateAtRef = React.useRef<string | null>(null);
+  const draftRef = React.useRef(draft);
+  React.useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  // Mescla atualizacoes vindas da classificacao em segundo plano sem perder nenhuma marcacao local
+  React.useEffect(() => {
+    if (!backgroundJobUpdate?.draftPayloadJson) return;
+    const stamp = `${backgroundJobUpdate.updatedAt}:${backgroundJobUpdate.status}:${backgroundJobUpdate.progressJson?.batchesDone ?? 0}`;
+    if (lastMergedUpdateAtRef.current === stamp) return;
+    lastMergedUpdateAtRef.current = stamp;
+    setDraft((prev) =>
+      mergeBackgroundJobDraft(
+        prev,
+        backgroundJobUpdate.draftPayloadJson!,
+        dirtyUserAnswersRef.current,
+        dirtyOfficialKeysRef.current,
+        dirtyExamRef.current,
+      ),
+    );
+  }, [backgroundJobUpdate]);
+
+  const flushAnswersAutoSave = React.useCallback(
+    async (overrideDraft?: CompactV2ImportPayload) => {
+      if (isBackgroundClassifying) return;
+      const dirtyNums = Array.from(dirtyUserAnswersRef.current);
+      if (dirtyNums.length === 0) return;
+
+      const sourceDraft = overrideDraft ?? draftRef.current;
+      const payloadAnswers = dirtyNums
+        .map((n) => sourceDraft.questions.find((q) => q.n === n))
+        .filter((q): q is CompactV2ImportPayload['questions'][number] => Boolean(q))
+        .map((q) => {
+          const st = q.u.status.toUpperCase();
+          return {
+            n: q.n,
+            status: (st === 'ANSWERED' ? 'ANSWERED' : st === 'BLANK' ? 'BLANK' : 'NOT_PROVIDED') as
+              | 'ANSWERED'
+              | 'BLANK'
+              | 'NOT_PROVIDED',
+            value: st === 'ANSWERED' && q.u.value != null ? String(q.u.value) : null,
+          };
+        });
+
+      if (payloadAnswers.length === 0) return;
+
+      autoSaveAbortRef.current?.abort();
+      const controller = new AbortController();
+      autoSaveAbortRef.current = controller;
+      setAutoSaveState('saving');
+
+      try {
+        const res = await fetch(`/api/processing-jobs/${initialJob.id}/answers`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'MANUAL', answers: payloadAnswers }),
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          setAutoSaveState('error');
+          return;
+        }
+        setAutoSaveState('saved');
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setAutoSaveState('error');
+      }
+    },
+    [initialJob.id, isBackgroundClassifying],
+  );
+
+  const scheduleAnswersAutoSave = React.useCallback(() => {
+    if (isBackgroundClassifying) return;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void flushAnswersAutoSave();
+    }, 600);
+  }, [flushAnswersAutoSave, isBackgroundClassifying]);
+
+  // Assim que a classificacao em paralelo termina, envia automaticamente o que o usuario ja marcou
+  React.useEffect(() => {
+    if (!isBackgroundClassifying && dirtyUserAnswersRef.current.size > 0) {
+      void flushAnswersAutoSave();
+    }
+  }, [isBackgroundClassifying, flushAnswersAutoSave]);
+
+  React.useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+      autoSaveAbortRef.current?.abort();
+    };
+  }, []);
 
   const summary = React.useMemo(() => computeDraftSummary(draft), [draft]);
   const perQuestionBreakdown = React.useMemo(() => computePerQuestionBreakdown(draft), [draft]);
@@ -363,6 +480,7 @@ export function ProcessingReviewWorkspace({
     key: K,
     value: CompactV2ImportPayload['exam'][K],
   ) {
+    dirtyExamRef.current = true;
     setDraft((prev) => recomputeDraftValidation({ ...prev, exam: { ...prev.exam, [key]: value } }));
     setIsDirty(true);
   }
@@ -483,18 +601,53 @@ export function ProcessingReviewWorkspace({
       status: 'ANSWERED' | 'BLANK' | 'NOT_PROVIDED',
       value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
     ) => {
-      setDraft((prev) =>
-        recomputeDraftValidation({
+      dirtyUserAnswersRef.current.add(n);
+      setDraft((prev) => {
+        const currentQ = prev.questions.find((q) => q.n === n);
+        if (currentQ) {
+          answerHistoryRef.current = [
+            ...answerHistoryRef.current.slice(-49),
+            { n, prevStatus: currentQ.u.status, prevValue: currentQ.u.value },
+          ];
+          setCanUndoAnswer(true);
+        }
+        return recomputeDraftValidation({
           ...prev,
           questions: prev.questions.map((q) =>
             q.n === n ? { ...q, u: { status, value: status === 'ANSWERED' ? value : null } } : q,
           ),
-        }),
-      );
+        });
+      });
       setIsDirty(true);
+      scheduleAnswersAutoSave();
     },
-    [],
+    [scheduleAnswersAutoSave],
   );
+
+  const handleUndoAnswer = React.useCallback(() => {
+    const last = answerHistoryRef.current.pop();
+    setCanUndoAnswer(answerHistoryRef.current.length > 0);
+    if (!last) return;
+    dirtyUserAnswersRef.current.add(last.n);
+    setDraft((prev) =>
+      recomputeDraftValidation({
+        ...prev,
+        questions: prev.questions.map((q) =>
+          q.n === last.n
+            ? {
+                ...q,
+                u: {
+                  status: last.prevStatus,
+                  value: last.prevStatus.toUpperCase() === 'ANSWERED' ? last.prevValue : null,
+                },
+              }
+            : q,
+        ),
+      }),
+    );
+    setIsDirty(true);
+    scheduleAnswersAutoSave();
+  }, [scheduleAnswersAutoSave]);
 
   const handleMarkRemainingBlank = React.useCallback(() => {
     setDraft((prev) =>
@@ -503,12 +656,14 @@ export function ProcessingReviewWorkspace({
         questions: prev.questions.map((q) => {
           const s = q.u.status.toUpperCase();
           if (s === 'ANSWERED' || s === 'BLANK') return q;
+          dirtyUserAnswersRef.current.add(q.n);
           return { ...q, u: { status: 'BLANK', value: null } };
         }),
       }),
     );
     setIsDirty(true);
-  }, []);
+    scheduleAnswersAutoSave();
+  }, [scheduleAnswersAutoSave]);
 
   const updateOfficialKey = React.useCallback(
     (
@@ -516,6 +671,7 @@ export function ProcessingReviewWorkspace({
       status: 'FINAL' | 'PROVISIONAL' | 'VALID' | 'VOID' | 'UNKNOWN',
       value: 'TRUE' | 'FALSE' | 'A' | 'B' | 'C' | 'D' | 'E' | null,
     ) => {
+      dirtyOfficialKeysRef.current.add(n);
       setDraft((prev) =>
         recomputeDraftValidation({
           ...prev,
@@ -775,6 +931,10 @@ export function ProcessingReviewWorkspace({
         setDraft(recomputeDraftValidation(json.data.job.draftPayloadJson));
       }
       onJobUpdated(json.data.job);
+      dirtyUserAnswersRef.current.clear();
+      dirtyOfficialKeysRef.current.clear();
+      dirtyExamRef.current = false;
+      setAutoSaveState('saved');
       setIsDirty(false);
       setStatusMessage('Alterações salvas com sucesso.');
       return true;
@@ -856,6 +1016,26 @@ export function ProcessingReviewWorkspace({
 
   return (
     <div className="space-y-5 pb-24">
+      {isBackgroundClassifying ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--brand-primary)]/35 bg-[var(--brand-primary)]/10 px-4 py-2.5 text-xs text-[var(--text-primary)]"
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            <span
+              className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[var(--brand-primary)] border-t-transparent"
+              aria-hidden="true"
+            />
+            {backgroundProgressText ||
+              'Organizando matérias com IA em segundo plano...'}
+          </span>
+          <span className="text-[var(--text-secondary)]">
+            Pode preencher seu cartão-resposta agora — nada será perdido.
+          </span>
+        </div>
+      ) : null}
+
       {initialJob.reusedExamSource ? (
         <div className="inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3 py-1.5 text-xs font-medium text-[var(--status-correct-fg)]">
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1445,6 +1625,19 @@ export function ProcessingReviewWorkspace({
                 questions={quickGridQuestions}
                 onChangeAnswer={updateQuestionAnswer}
                 onMarkRemainingBlank={handleMarkRemainingBlank}
+                canUndo={canUndoAnswer}
+                onUndo={handleUndoAnswer}
+                autoSaveLabel={
+                  isBackgroundClassifying
+                    ? 'Aguardando IA para salvar'
+                    : autoSaveState === 'saving'
+                      ? 'Salvando...'
+                      : autoSaveState === 'saved'
+                        ? 'Salvo automaticamente'
+                        : autoSaveState === 'error'
+                          ? 'Clique em Salvar'
+                          : null
+                }
               />
             ) : null}
 
@@ -1884,36 +2077,38 @@ export function ProcessingReviewWorkspace({
       {/* Rodape fixo/limpo de acoes */}
       <div className="sticky bottom-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-3.5 shadow-lg backdrop-blur-md">
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={`/api/processing-jobs/${initialJob.id}/export`}
-            className="inline-flex h-9 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            Baixar JSON v2.0
-          </a>
           <Button
             type="button"
             variant="secondary"
             size="sm"
             loading={isSaving}
             loadingText="Salvando..."
-            disabled={!isDirty || isCommitting}
+            disabled={!isDirty || isCommitting || isBackgroundClassifying}
             onClick={saveDraftToServer}
           >
             <Save className="h-3.5 w-3.5" aria-hidden="true" />
             {isDirty ? 'Salvar alterações' : 'Salvo'}
           </Button>
+          <a
+            href={`/api/processing-jobs/${initialJob.id}/export`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Exportar JSON
+          </a>
         </div>
 
         <Button
           type="button"
-          loading={isCommitting}
-          loadingText="Importando prova..."
+          loading={isCommitting || isBackgroundClassifying}
+          loadingText={
+            isBackgroundClassifying ? 'Finalizando classificação...' : 'Abrindo resultado...'
+          }
           disabled={isSaving}
           onClick={handleCommit}
         >
           <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-          Confirmar e Importar Prova
+          Ver meu resultado
         </Button>
       </div>
     </div>

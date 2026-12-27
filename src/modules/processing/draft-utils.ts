@@ -625,3 +625,43 @@ export function applyBookletKeyToDraft(
     questions: nextQuestions,
   });
 }
+
+/**
+ * Mescla uma atualizacao vinda do servidor (ex.: lotes de classificacao IA finalizados em background)
+ * com o rascunho local em edicao, garantindo que NENHUMA resposta marcada pelo usuario seja perdida.
+ */
+export function mergeBackgroundJobDraft(
+  localDraft: CompactV2ImportPayload,
+  serverDraft: CompactV2ImportPayload,
+  dirtyUserAnswers: ReadonlySet<number>,
+  dirtyOfficialKeys?: ReadonlySet<number>,
+  preserveLocalExam?: boolean,
+): CompactV2ImportPayload {
+  const localByN = new Map(localDraft.questions.map((q) => [q.n, q]));
+
+  const mergedQuestions = serverDraft.questions.map((serverQ) => {
+    const localQ = localByN.get(serverQ.n);
+    if (!localQ) return serverQ;
+
+    const localHasFilledAnswer =
+      localQ.u.status.toUpperCase() === 'ANSWERED' || localQ.u.status.toUpperCase() === 'BLANK';
+    const serverHasNoAnswer = serverQ.u.status.toUpperCase() === 'NOT_PROVIDED';
+
+    const keepLocalU =
+      dirtyUserAnswers.has(serverQ.n) || (localHasFilledAnswer && serverHasNoAnswer);
+    const keepLocalG = dirtyOfficialKeys?.has(serverQ.n) ?? false;
+
+    return {
+      ...serverQ,
+      u: keepLocalU ? localQ.u : serverQ.u,
+      g: keepLocalG ? localQ.g : serverQ.g,
+    };
+  });
+
+  return recomputeDraftValidation({
+    ...serverDraft,
+    exam: preserveLocalExam ? localDraft.exam : serverDraft.exam,
+    booklets: preserveLocalExam ? localDraft.booklets : serverDraft.booklets,
+    questions: mergedQuestions,
+  });
+}

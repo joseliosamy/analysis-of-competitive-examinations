@@ -18,6 +18,7 @@ import {
   Sparkles,
   Type,
   Upload,
+  X,
 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -78,6 +79,12 @@ async function uploadFileToTarget(file: File, target: PresignedTarget): Promise<
   }
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+}
+
 export function AutoProcessingFlow() {
   const [stage, setStage] = React.useState<FlowStage>('upload');
 
@@ -85,6 +92,8 @@ export function AutoProcessingFlow() {
   const [boardHint, setBoardHint] = React.useState<'AUTO' | 'CEBRASPE' | 'FGV' | 'FCC' | 'VUNESP'>(
     'AUTO',
   );
+  const [showAdvancedBoard, setShowAdvancedBoard] = React.useState(false);
+  const [dragOverSlot, setDragOverSlot] = React.useState<'exam' | 'key' | 'omr' | null>(null);
   const [examFile, setExamFile] = React.useState<File | null>(null);
   const [answerKeyFile, setAnswerKeyFile] = React.useState<File | null>(null);
   const [answerKeyVersionType, setAnswerKeyVersionType] = React.useState<'FINAL' | 'PROVISIONAL'>(
@@ -103,6 +112,9 @@ export function AutoProcessingFlow() {
 
   // Passo 2 & 3: job em andamento / revisao
   const [job, setJob] = React.useState<ProcessingJobDto | null>(null);
+  const [backgroundJobUpdate, setBackgroundJobUpdate] = React.useState<ProcessingJobDto | null>(
+    null,
+  );
   const [suggestions, setSuggestions] = React.useState<TaxonomySuggestionDto[]>([]);
   const [canonicalCatalog, setCanonicalCatalog] = React.useState<CanonicalCatalogItemDto[]>([]);
   const [reviewSubMode, setReviewSubMode] = React.useState<'pending' | 'grid' | 'text'>('pending');
@@ -111,6 +123,7 @@ export function AutoProcessingFlow() {
     Partial<Record<StepKey, boolean>>
   >({});
   const lastAutoStepRef = React.useRef<StepKey | null>(null);
+  const openedParallelReviewRef = React.useRef(false);
 
   const stepOrder: StepKey[] = React.useMemo(
     () => ['EXTRACT_EXAM', 'EXTRACT_KEY', 'EXTRACT_ANSWERS', 'CLASSIFY'],
@@ -182,14 +195,18 @@ export function AutoProcessingFlow() {
     }
   }, []);
 
-  // Polling leve enquanto o job estiver em processamento
+  // Polling leve enquanto o job estiver em processamento (continua em background quando grade manual ja abriu!)
   React.useEffect(() => {
-    if (stage !== 'progress' || !job) return;
+    if (!job || stage === 'upload') return;
     if (
       job.status === 'READY_FOR_REVIEW' ||
       job.status === 'COMMITTED' ||
       job.status === 'FAILED'
     ) {
+      return;
+    }
+    // Se a classificacao pausou com aviso, para o polling automatico ate o usuario retomar
+    if (job.status === 'CLASSIFYING' && (job.warningsJson?.length ?? 0) > 0) {
       return;
     }
 
@@ -200,6 +217,33 @@ export function AutoProcessingFlow() {
         if (res.ok && json.ok && json.data?.job) {
           const updated = json.data.job;
           setJob(updated);
+
+          if (stage === 'review') {
+            // Atualiza em background sem perder marcacoes locais do usuario
+            setBackgroundJobUpdate(updated);
+            if (updated.status === 'READY_FOR_REVIEW') {
+              void loadReviewBundle(updated.id).then(() => {
+                setBackgroundJobUpdate(updated);
+              });
+            }
+            return;
+          }
+
+          // Modo paralelo: assim que o caderno + rascunho base existem, abre a Grade Manual imediatamente!
+          if (
+            answerMode === 'MANUAL' &&
+            updated.status === 'CLASSIFYING' &&
+            updated.draftPayloadJson &&
+            !openedParallelReviewRef.current
+          ) {
+            openedParallelReviewRef.current = true;
+            setReviewSubMode('grid');
+            setBackgroundJobUpdate(updated);
+            setStage('review');
+            void loadReviewBundle(updated.id);
+            return;
+          }
+
           if (updated.status === 'READY_FOR_REVIEW') {
             await loadReviewBundle(updated.id);
             setReviewSubMode(answerMode === 'MANUAL' ? 'grid' : 'pending');
@@ -221,6 +265,8 @@ export function AutoProcessingFlow() {
     setShowTechDetails(false);
     setCopiedDiag(false);
     setExpandedStepsOverride({});
+    setBackgroundJobUpdate(null);
+    openedParallelReviewRef.current = false;
 
     if (!examFile) {
       setErrorMessage('Selecione o PDF do caderno de prova para começar.');
@@ -407,6 +453,13 @@ export function AutoProcessingFlow() {
   const isPausedClassifying =
     job?.status === 'CLASSIFYING' && (job.warningsJson?.length ?? 0) > 0;
 
+  const isBackgroundClassifying =
+    stage === 'review' && job?.status === 'CLASSIFYING' && (job.warningsJson?.length ?? 0) === 0;
+  const backgroundProgressText =
+    job?.progressJson?.batchesTotal && job.progressJson.batchesTotal > 0
+      ? `Organizando matérias com IA (${job.progressJson.batchesDone ?? 0}/${job.progressJson.batchesTotal} lotes)...`
+      : job?.progressJson?.message ?? 'Organizando matérias com IA em segundo plano...';
+
   if (stage === 'review' && job?.draftPayloadJson) {
     return (
       <ProcessingReviewWorkspace
@@ -414,6 +467,9 @@ export function AutoProcessingFlow() {
         initialSuggestions={suggestions}
         canonicalCatalog={canonicalCatalog}
         initialAnswerSubMode={reviewSubMode}
+        isBackgroundClassifying={isBackgroundClassifying}
+        backgroundProgressText={backgroundProgressText}
+        backgroundJobUpdate={backgroundJobUpdate}
         onJobUpdated={(updated) => setJob(updated)}
       />
     );
@@ -599,50 +655,144 @@ export function AutoProcessingFlow() {
         </Alert>
       ) : null}
 
-      {/* PASSO 1: UPLOAD */}
+      {/* PASSO 1: UPLOAD INTUITIVO COM DRAG & DROP */}
       {stage === 'upload' ? (
         <form onSubmit={handleStartProcessing} className="space-y-5">
           <Card>
             <CardContent className="space-y-5 pt-6">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                {/* Caderno de prova */}
-                <label className="flex cursor-pointer flex-col gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-4 transition-colors hover:border-[var(--brand-primary)]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                      <FileText className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
-                      Caderno de prova (PDF)
-                    </span>
-                    <Badge variant={examFile ? 'correct' : 'neutral'}>
-                      {examFile ? 'Selecionado' : 'Obrigatório'}
-                    </Badge>
-                  </div>
-                  <p className="truncate text-xs text-[var(--text-secondary)]">
-                    {examFile ? examFile.name : 'Clique para selecionar o PDF da prova'}
-                  </p>
-                  <input
-                    type="file"
-                    accept=".pdf,application/pdf"
-                    onChange={(e) => setExamFile(e.target.files?.[0] ?? null)}
-                    className="sr-only"
-                    aria-label="Upload do caderno de prova em PDF"
-                  />
-                </label>
-
-                {/* Gabarito oficial */}
-                <div className="space-y-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] p-4">
-                  <label className="flex cursor-pointer flex-col gap-1.5">
+                {/* Caderno de prova (Drag & Drop) */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverSlot('exam');
+                  }}
+                  onDragLeave={() => setDragOverSlot(null)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverSlot(null);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) setExamFile(file);
+                  }}
+                  className={`relative rounded-[var(--radius-md)] border-2 border-dashed p-5 transition-colors ${
+                    dragOverSlot === 'exam'
+                      ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10'
+                      : examFile
+                        ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)]'
+                        : 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)]'
+                  }`}
+                >
+                  <label className="flex cursor-pointer flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                        <Upload className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
+                      <span className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                        <FileText
+                          className={`h-4 w-4 ${examFile ? 'text-[var(--status-correct-fg)]' : 'text-[var(--brand-primary)]'}`}
+                          aria-hidden="true"
+                        />
+                        Caderno de prova (PDF)
+                      </span>
+                      <Badge variant={examFile ? 'correct' : 'neutral'}>
+                        {examFile ? 'Pronto ✓' : 'Obrigatório'}
+                      </Badge>
+                    </div>
+                    {examFile ? (
+                      <div className="flex items-center justify-between gap-2 pr-1">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-[var(--text-primary)]">
+                            {examFile.name}
+                          </p>
+                          <p className="text-[11px] text-[var(--text-secondary)]">
+                            {formatFileSize(examFile.size)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Remover caderno de prova"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setExamFile(null);
+                          }}
+                          className="rounded-full p-1 text-[var(--text-secondary)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Arraste o PDF aqui ou <span className="font-medium text-[var(--brand-primary)] underline underline-offset-2">clique para selecionar</span>
+                      </p>
+                    )}
+                    <input
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      onChange={(e) => setExamFile(e.target.files?.[0] ?? null)}
+                      className="sr-only"
+                      aria-label="Upload do caderno de prova em PDF"
+                    />
+                  </label>
+                </div>
+
+                {/* Gabarito oficial (Drag & Drop) */}
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverSlot('key');
+                  }}
+                  onDragLeave={() => setDragOverSlot(null)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverSlot(null);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) setAnswerKeyFile(file);
+                  }}
+                  className={`space-y-2 rounded-[var(--radius-md)] border-2 border-dashed p-5 transition-colors ${
+                    dragOverSlot === 'key'
+                      ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10'
+                      : answerKeyFile
+                        ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)]'
+                        : 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)]'
+                  }`}
+                >
+                  <label className="flex cursor-pointer flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                        <Upload
+                          className={`h-4 w-4 ${answerKeyFile ? 'text-[var(--status-correct-fg)]' : 'text-[var(--brand-primary)]'}`}
+                          aria-hidden="true"
+                        />
                         Gabarito oficial (PDF)
                       </span>
                       <Badge variant={answerKeyFile ? 'correct' : 'neutral'}>
-                        {answerKeyFile ? 'Selecionado' : 'Recomendado'}
+                        {answerKeyFile ? 'Pronto ✓' : 'Recomendado'}
                       </Badge>
                     </div>
-                    <p className="truncate text-xs text-[var(--text-secondary)]">
-                      {answerKeyFile ? answerKeyFile.name : 'Clique para selecionar o PDF do gabarito'}
-                    </p>
+                    {answerKeyFile ? (
+                      <div className="flex items-center justify-between gap-2 pr-1">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-[var(--text-primary)]">
+                            {answerKeyFile.name}
+                          </p>
+                          <p className="text-[11px] text-[var(--text-secondary)]">
+                            {formatFileSize(answerKeyFile.size)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Remover gabarito oficial"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setAnswerKeyFile(null);
+                          }}
+                          className="rounded-full p-1 text-[var(--text-secondary)] hover:bg-black/10 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Arraste o PDF aqui ou <span className="font-medium text-[var(--brand-primary)] underline underline-offset-2">clique para selecionar</span>
+                      </p>
+                    )}
                     <input
                       type="file"
                       accept=".pdf,application/pdf"
@@ -652,12 +802,12 @@ export function AutoProcessingFlow() {
                     />
                   </label>
 
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex items-center gap-2 pt-0.5">
                     <label
                       htmlFor="key-version-type"
                       className="text-[11px] text-[var(--text-secondary)]"
                     >
-                      Tipo do gabarito:
+                      Versão:
                     </label>
                     <select
                       id="key-version-type"
@@ -667,76 +817,41 @@ export function AutoProcessingFlow() {
                       }
                       className="h-7 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
                     >
-                      <option value="FINAL">Definitivo (FINAL)</option>
-                      <option value="PROVISIONAL">Preliminar (PROVISIONAL)</option>
+                      <option value="FINAL">Definitivo</option>
+                      <option value="PROVISIONAL">Preliminar</option>
                     </select>
                   </div>
                 </div>
               </div>
 
-              {/* Seletor discreto de banca (opcional) */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <label
-                    htmlFor="board-hint-select"
-                    className="text-xs font-medium text-[var(--text-primary)]"
-                  >
-                    Banca (opcional)
-                  </label>
-                  <select
-                    id="board-hint-select"
-                    value={boardHint}
-                    onChange={(e) =>
-                      setBoardHint(
-                        e.target.value as 'AUTO' | 'CEBRASPE' | 'FGV' | 'FCC' | 'VUNESP',
-                      )
-                    }
-                    className="h-8 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="AUTO">Detectar automaticamente</option>
-                    <option value="CEBRASPE">Cebraspe (Certo/Errado)</option>
-                    <option value="FGV">FGV</option>
-                    <option value="FCC">FCC</option>
-                    <option value="VUNESP">VUNESP</option>
-                  </select>
-                </div>
-                <span className="text-[11px] text-[var(--text-secondary)]">
-                  Regra sugerida:{' '}
-                  <strong className="text-[var(--text-primary)]">
-                    {isMultipleChoiceBoard ? '+1 / 0 / 0' : '+1 / -1 / 0'}
-                  </strong>{' '}
-                  (editável na revisão)
-                </span>
-              </div>
-
-              {/* 3 opcoes de entrada das respostas do candidato */}
+              {/* 3 opcoes de entrada das respostas do candidato (linguagem humana) */}
               <div className="space-y-3">
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  Como você deseja informar suas respostas?
+                  Como você quer informar suas respostas?
                 </h2>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   {[
                     {
-                      mode: 'OMR' as const,
-                      title: 'Foto / PDF da folha',
-                      desc: 'Leitura automática (OMR)',
-                      icon: Camera,
+                      mode: 'MANUAL' as const,
+                      title: 'Marcar no cartão-resposta',
+                      desc: isMultipleChoiceBoard
+                        ? 'Abre em paralelo · teclas A–E'
+                        : 'Abre em paralelo · teclas C / E',
+                      icon: Grid,
                     },
                     {
                       mode: 'TEXT' as const,
-                      title: 'Entrada por texto',
+                      title: 'Colar minhas respostas',
                       desc: isMultipleChoiceBoard
-                        ? 'Cole ABECD-A ou 1A 2D 3-'
-                        : 'Cole CEECC-E ou 1C 2E 3-',
+                        ? 'Ex.: ABECD ou 1A 2D 3-'
+                        : 'Ex.: CEECC ou 1C 2E 3-',
                       icon: Type,
                     },
                     {
-                      mode: 'MANUAL' as const,
-                      title: 'Grade manual rápida',
-                      desc: isMultipleChoiceBoard
-                        ? 'Preencha com teclas A–E / Espaço'
-                        : 'Preencha com teclas C / E / Espaço',
-                      icon: Grid,
+                      mode: 'OMR' as const,
+                      title: 'Enviar cartão-resposta',
+                      desc: 'Foto ou PDF da folha marcada',
+                      icon: Camera,
                     },
                   ].map((opt) => {
                     const Icon = opt.icon;
@@ -766,35 +881,47 @@ export function AutoProcessingFlow() {
                 </div>
 
                 {answerMode === 'MANUAL' ? (
-                  <div className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4 text-xs text-[var(--text-secondary)]">
+                  <div className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3.5 text-xs text-[var(--text-secondary)]">
                     <Grid
                       className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand-primary)]"
                       aria-hidden="true"
                     />
-                    <div className="space-y-1">
-                      <p className="font-medium text-[var(--text-primary)]">
-                        Como funciona a grade manual rápida
-                      </p>
-                      <p>
-                        Você não precisa marcar nada agora. Primeiro vamos ler o caderno, o gabarito
-                        e classificar os assuntos; assim que o processamento terminar, a{' '}
-                        <strong className="text-[var(--text-primary)]">grade completa</strong> será
-                        aberta automaticamente para você preencher com o teclado ou cliques.
-                      </p>
-                    </div>
+                    <p>
+                      <strong className="text-[var(--text-primary)]">Sem espera pela IA:</strong>{' '}
+                      assim que lermos o caderno (instantâneo se a prova já foi enviada), o
+                      cartão-resposta digital abre automaticamente para você marcar enquanto
+                      classificamos as matérias em segundo plano.
+                    </p>
                   </div>
                 ) : null}
 
                 {answerMode === 'OMR' ? (
-                  <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4">
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverSlot('omr');
+                    }}
+                    onDragLeave={() => setDragOverSlot(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverSlot(null);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) setAnswerSheetFile(file);
+                    }}
+                    className={`space-y-2 rounded-[var(--radius-md)] border-2 border-dashed p-4 transition-colors ${
+                      dragOverSlot === 'omr'
+                        ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]'
+                    }`}
+                  >
                     <label className="flex cursor-pointer items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[var(--text-primary)]">
+                      <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                         {answerSheetFile
-                          ? `Folha selecionada: ${answerSheetFile.name}`
-                          : 'Enviar JPG, PNG, WEBP ou PDF da folha de respostas'}
+                          ? `Cartão selecionado: ${answerSheetFile.name} (${formatFileSize(answerSheetFile.size)})`
+                          : 'Arraste ou clique para enviar JPG, PNG, WEBP ou PDF da folha'}
                       </span>
                       <Badge variant={answerSheetFile ? 'correct' : 'neutral'}>
-                        {answerSheetFile ? 'OK' : 'Selecionar'}
+                        {answerSheetFile ? 'Pronto ✓' : 'Selecionar'}
                       </Badge>
                       <input
                         type="file"
@@ -805,8 +932,8 @@ export function AutoProcessingFlow() {
                       />
                     </label>
                     <p className="text-[11px] text-[var(--text-secondary)]">
-                      Se a leitura automática falhar, você poderá preencher na grade manual ou por
-                      texto sem perder o caderno nem o gabarito.
+                      Se alguma marcação ficar ilegível, você poderá ajustá-la depois sem perder a
+                      prova nem o gabarito.
                     </p>
                   </div>
                 ) : null}
@@ -847,14 +974,66 @@ export function AutoProcessingFlow() {
                 ) : null}
               </div>
 
-              <div className="flex justify-end pt-2">
-                <Button type="submit" disabled={isStarting || !examFile}>
-                  {isStarting ? (
-                    <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
+              {/* Configuracoes opcionais recolhidas (banca detectada automaticamente) */}
+              <div className="border-t border-[var(--border-subtle)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedBoard((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  {showAdvancedBoard ? (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                   ) : (
-                    <Play className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
-                  Processar prova automaticamente
+                  Configurações opcionais (banca detectada automaticamente)
+                </button>
+                {showAdvancedBoard ? (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="board-hint-select"
+                        className="text-xs font-medium text-[var(--text-primary)]"
+                      >
+                        Banca
+                      </label>
+                      <select
+                        id="board-hint-select"
+                        value={boardHint}
+                        onChange={(e) =>
+                          setBoardHint(
+                            e.target.value as 'AUTO' | 'CEBRASPE' | 'FGV' | 'FCC' | 'VUNESP',
+                          )
+                        }
+                        className="h-8 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
+                      >
+                        <option value="AUTO">Detectar automaticamente</option>
+                        <option value="CEBRASPE">Cebraspe (Certo/Errado)</option>
+                        <option value="FGV">FGV</option>
+                        <option value="FCC">FCC</option>
+                        <option value="VUNESP">VUNESP</option>
+                      </select>
+                    </div>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      Regra sugerida:{' '}
+                      <strong className="text-[var(--text-primary)]">
+                        {isMultipleChoiceBoard ? '+1 / 0 / 0' : '+1 / -1 / 0'}
+                      </strong>{' '}
+                      (editável depois)
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <Button
+                  type="submit"
+                  loading={isStarting}
+                  loadingText="Enviando arquivos..."
+                  disabled={!examFile}
+                >
+                  <Play className="h-4 w-4" aria-hidden="true" />
+                  Começar leitura da prova
                 </Button>
               </div>
             </CardContent>

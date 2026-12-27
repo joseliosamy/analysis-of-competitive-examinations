@@ -1679,6 +1679,10 @@ export class ProcessingJobService {
           .update(processingJobs)
           .set({
             status: 'CLASSIFYING',
+            examFileSha256: examSha256,
+            keyFileSha256: keySha256,
+            reusedExamSource,
+            draftPayloadJson: draftPayload as unknown as Record<string, unknown>,
             progressJson: {
               stage: 'CLASSIFYING',
               completedSteps,

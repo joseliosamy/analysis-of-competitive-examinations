@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { CheckCircle2, CircleDashed, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleDashed, Undo2, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 export interface QuickGridQuestion {
@@ -19,6 +19,9 @@ interface QuickAnswerGridProps {
   questions: QuickGridQuestion[];
   onChangeAnswer: (n: number, status: 'ANSWERED' | 'BLANK', value: AnswerValue) => void;
   onMarkRemainingBlank: () => void;
+  canUndo?: boolean;
+  onUndo?: () => void;
+  autoSaveLabel?: string | null;
 }
 
 function isFilled(q: QuickGridQuestion): boolean {
@@ -220,6 +223,9 @@ export function QuickAnswerGrid({
   questions,
   onChangeAnswer,
   onMarkRemainingBlank,
+  canUndo = false,
+  onUndo,
+  autoSaveLabel = null,
 }: QuickAnswerGridProps) {
   const [onlyUnfilled, setOnlyUnfilled] = React.useState(false);
   const [focusedNumber, setFocusedNumber] = React.useState<number>(questions[0]?.n ?? 1);
@@ -235,6 +241,22 @@ export function QuickAnswerGrid({
     [sorted],
   );
   const unfilledCount = React.useMemo(() => sorted.filter((q) => !isFilled(q)).length, [sorted]);
+  const filledCount = sorted.length - unfilledCount;
+  const filledPct = sorted.length > 0 ? Math.round((filledCount / sorted.length) * 100) : 0;
+
+  React.useEffect(() => {
+    if (!onUndo || !canUndo) return;
+    function handleUndoKey(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+        const tag = (event.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        event.preventDefault();
+        onUndo?.();
+      }
+    }
+    window.addEventListener('keydown', handleUndoKey);
+    return () => window.removeEventListener('keydown', handleUndoKey);
+  }, [onUndo, canUndo]);
 
   const visibleRef = React.useRef(visible);
   const sortedRef = React.useRef(sorted);
@@ -346,6 +368,47 @@ export function QuickAnswerGrid({
 
   return (
     <div className="space-y-3">
+      {/* Barra visual de progresso do cartao-resposta */}
+      <div className="space-y-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-[var(--text-primary)] tabular-nums">
+            {filledCount} de {sorted.length} marcadas
+            {unfilledCount > 0 ? (
+              <span className="ml-1.5 font-normal text-[var(--text-secondary)]">
+                · {unfilledCount} {unfilledCount === 1 ? 'restante' : 'restantes'}
+              </span>
+            ) : (
+              <span className="ml-1.5 font-semibold text-[var(--status-correct-fg)]">
+                · Cartão completo!
+              </span>
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            {autoSaveLabel ? (
+              <span className="text-[11px] text-[var(--text-secondary)]">{autoSaveLabel}</span>
+            ) : null}
+            <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+              {filledPct}%
+            </span>
+          </div>
+        </div>
+        <div
+          role="progressbar"
+          aria-label="Progresso do cartão-resposta"
+          aria-valuemin={0}
+          aria-valuemax={sorted.length}
+          aria-valuenow={filledCount}
+          className="h-2 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10"
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-200 ${
+              unfilledCount === 0 ? 'bg-[var(--status-correct-fg)]' : 'bg-[var(--brand-primary)]'
+            }`}
+            style={{ width: `${filledPct}%` }}
+          />
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
           <span className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2 py-1">
@@ -365,6 +428,19 @@ export function QuickAnswerGrid({
               </>
             )}
           </span>
+          {onUndo ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!canUndo}
+              onClick={onUndo}
+              title="Desfazer última marcação (Ctrl+Z)"
+            >
+              <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Desfazer
+            </Button>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
