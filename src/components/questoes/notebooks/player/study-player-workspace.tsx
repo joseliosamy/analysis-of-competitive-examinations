@@ -6,31 +6,34 @@ import Link from 'next/link';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Ban,
-  BarChart3,
-  BookOpenText,
+  BookMarked,
   CheckCircle2,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
-  Grid2x2,
-  ListX,
+  GraduationCap,
+  Link2,
   Loader2,
+  MessagesSquare,
+  MoreVertical,
+  Pencil,
+  PieChart,
   RotateCcw,
   Save,
   Scissors,
+  Shuffle,
+  SlidersHorizontal,
   Sparkles,
   Star,
-  StickyNote,
+  X,
   XCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LoadingButton } from '@/components/ui/loading-button';
 import { cn } from '@/lib/utils';
 import {
-  computeAccuracyPct,
-  formatAccuracyPct,
   formatOptionDisplayKey,
   type AiCommentaryResponseDto,
   type NotebookPlayerBootstrapDto,
@@ -54,12 +57,78 @@ interface StudyPlayerWorkspaceProps {
   initialData: NotebookPlayerBootstrapDto;
 }
 
-type BottomTab = 'AI_COMMENTARY' | 'PERSONAL_NOTE' | null;
+type OnDemandPanel = 'AI_COMMENTARY' | 'INDEX' | 'NOTES_HISTORY' | null;
+
+function PrismCompactLogo() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className="h-5 w-5">
+      <path
+        d="M12 3L21 19H3L12 3Z"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinejoin="round"
+      />
+      <path d="M12 3V19" stroke="currentColor" strokeWidth="1.4" strokeOpacity="0.65" />
+      <path d="M7.5 11L16.5 19" stroke="currentColor" strokeWidth="1.4" strokeOpacity="0.45" />
+    </svg>
+  );
+}
+
+function JumpToSquareIcon() {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" aria-hidden="true" className="h-4 w-4">
+      <path
+        d="M2.5 10H10.5M10.5 10L7.5 7M10.5 10L7.5 13"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="12.5"
+        y="6.5"
+        width="5"
+        height="7"
+        rx="1"
+        stroke="currentColor"
+        strokeWidth="1.6"
+      />
+    </svg>
+  );
+}
+
+const SQUARE_TOOL_BTN =
+  'inline-flex h-8 w-8 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none';
+
+const HEADER_ICON_BTN =
+  'relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-sm border border-transparent transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50';
+
+function buildOriginLine(question: PlayerQuestionDto): string {
+  const parts: string[] = [];
+  if (question.board?.trim()) parts.push(question.board.trim().toUpperCase());
+  if (question.examYear) parts.push(String(question.examYear));
+
+  const role = question.positionName?.trim() || question.contestName?.trim() || '';
+  const inst = question.institution?.trim() || '';
+  if (role && inst) {
+    parts.push(`${role} (${inst})`);
+  } else if (role) {
+    parts.push(role);
+  } else if (inst) {
+    parts.push(inst);
+  }
+  return parts.join(' - ');
+}
 
 interface QuestionCardEditorProps {
   notebookId: string;
+  folderId: string;
   totalQuestions: number;
   question: PlayerQuestionDto;
+  items: PlayerIndexItemDto[];
+  currentIndex: number;
+  indexFilter: IndexFilterMode;
+  onIndexFilterChange: (next: IndexFilterMode) => void;
   strikethroughKeys: string[];
   onToggleStrike: (key: string) => void;
   onToggleFavorite: (questionId: string, nextValue: boolean) => Promise<void>;
@@ -72,14 +141,23 @@ interface QuestionCardEditorProps {
   answerError: string | null;
   onQuestionPatched: (position: number, patch: Partial<PlayerQuestionDto>) => void;
   onNavigate: (nextPosition: number) => void;
+  onNavigateRandom: () => void;
+  onOpenSummary: () => void;
   canGoPrev: boolean;
   canGoNext: boolean;
+  canGoRandom: boolean;
+  initialPanel?: OnDemandPanel;
 }
 
 function QuestionCardEditor({
   notebookId,
+  folderId,
   totalQuestions,
   question,
+  items,
+  currentIndex,
+  indexFilter,
+  onIndexFilterChange,
   strikethroughKeys,
   onToggleStrike,
   onToggleFavorite,
@@ -89,18 +167,19 @@ function QuestionCardEditor({
   answerError,
   onQuestionPatched,
   onNavigate,
+  onNavigateRandom,
+  onOpenSummary,
   canGoPrev,
   canGoNext,
+  canGoRandom,
+  initialPanel = null,
 }: QuestionCardEditorProps) {
   const alreadyAnswered = question.userState.attemptsCount > 0 || question.isVoid;
-  const [selectedOption, setSelectedOption] = React.useState<string | null>(
-    alreadyAnswered ? null : null,
-  );
+  const [selectedOption, setSelectedOption] = React.useState<string | null>(null);
   const [isRetrying, setIsRetrying] = React.useState(false);
   const [showMaterials, setShowMaterials] = React.useState(question.materials.length > 0);
-  const [activeTab, setActiveTab] = React.useState<BottomTab>(
-    question.aiCommentary ? 'AI_COMMENTARY' : null,
-  );
+  const [activePanel, setActivePanel] = React.useState<OnDemandPanel>(initialPanel);
+  const [menuOpen, setMenuOpen] = React.useState(false);
 
   // Comentario IA
   const [aiLoading, setAiLoading] = React.useState(false);
@@ -116,6 +195,9 @@ function QuestionCardEditor({
   const noteDebounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const noteVersionRef = React.useRef(0);
   const noteAbortRef = React.useRef<AbortController | null>(null);
+  const noteTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const jumpInputRef = React.useRef<HTMLInputElement | null>(null);
+  const menuContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     return () => {
@@ -124,9 +206,22 @@ function QuestionCardEditor({
     };
   }, []);
 
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    function handleOutside(event: MouseEvent) {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [menuOpen]);
+
   const showResult = alreadyAnswered && !isRetrying;
   const lastAnswer = question.userState.lastAnswer;
   const officialAnswer = question.officialAnswer;
+  const hasNote = noteDraft.trim().length > 0;
+  const notesBadgeCount = question.userState.attemptsCount + (hasNote ? 1 : 0);
 
   const persistPersonalNote = React.useCallback(
     async (valueToSave: string, version: number) => {
@@ -195,9 +290,15 @@ function QuestionCardEditor({
     }
   }, [alreadyAnswered, isRetrying, onSubmitAnswer, question, selectedOption, submittingAnswer]);
 
-  // Atalhos de teclado: Setas para navegar, Enter para responder
+  // Atalhos de teclado: Setas para navegar, Enter para responder, Escape fecha menu/painel
   React.useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        if (menuOpen) setMenuOpen(false);
+        else if (activePanel !== null) setActivePanel(null);
+        return;
+      }
+
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName?.toUpperCase();
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
@@ -224,11 +325,13 @@ function QuestionCardEditor({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activePanel,
     alreadyAnswered,
     canGoNext,
     canGoPrev,
     handleConfirmAnswer,
     isRetrying,
+    menuOpen,
     onNavigate,
     question.position,
     selectedOption,
@@ -271,477 +374,780 @@ function QuestionCardEditor({
     }
   };
 
-  const metadataBadges = [
-    question.board,
-    question.institution,
-    question.contestName,
-    question.positionName,
-    question.examYear ? String(question.examYear) : null,
-  ].filter((v): v is string => Boolean(v && v.trim()));
+  const openNotesAndFocus = () => {
+    setActivePanel('NOTES_HISTORY');
+    requestAnimationFrame(() => {
+      noteTextareaRef.current?.focus();
+      noteTextareaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
+
+  const toggleIndexAndFocusJump = () => {
+    const opening = activePanel !== 'INDEX';
+    setActivePanel(opening ? 'INDEX' : null);
+    if (opening) {
+      requestAnimationFrame(() => {
+        jumpInputRef.current?.focus();
+      });
+    }
+  };
+
+  const originLine = buildOriginLine(question);
+  const shortCode = `#${String(question.position + 1).padStart(3, '0')}`;
 
   return (
-    <article
-      aria-label={`Questão ${question.position + 1} de ${totalQuestions}`}
-      className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-sm"
-    >
-      {/* Cabecalho da Questao */}
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--brand-primary-soft)] px-2.5 py-1 text-xs font-bold text-[var(--brand-primary)] tabular-nums">
-              Questão {question.position + 1} de {totalQuestions}
-            </span>
+    <div className="space-y-4">
+      {/* CARD PRINCIPAL — PADRAO LIMPO EM 4 FAIXAS */}
+      <article
+        aria-label={`Questão ${question.position + 1} de ${totalQuestions}`}
+        data-testid="study-player-card"
+        className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] shadow-sm"
+      >
+        {/* ================================================================ */}
+        {/* FAIXA 1 — CABECALHO DA QUESTAO                                   */}
+        {/* ================================================================ */}
+        <header className="flex flex-col gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[var(--brand-primary)] to-indigo-600 text-white shadow-sm">
+              <PrismCompactLogo />
+            </div>
 
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-semibold text-[var(--text-primary)] tabular-nums sm:text-[15px]">
+                Questão {question.position + 1} de {totalQuestions}
+              </p>
+              <p className="truncate text-xs text-[var(--text-secondary)]">
+                Matéria:{' '}
+                <span className="font-medium text-blue-600 dark:text-blue-400">
+                  {question.subjectName ?? 'Geral'}
+                </span>
+              </p>
+              <p className="truncate text-xs text-[var(--text-secondary)]">
+                Assunto:{' '}
+                <span className="text-blue-600 dark:text-blue-400">
+                  {question.topicPath ?? 'Geral'}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          {/* Barra compacta de 7 icones com tooltip (sem textos longos) */}
+          <div
+            className="flex flex-wrap items-center gap-0.5 self-end sm:flex-nowrap sm:self-center"
+            role="toolbar"
+            aria-label="Ações da questão"
+          >
+            {/* 1. Comentario IA (chapeu de formatura com brilho) */}
+            <button
+              type="button"
+              onClick={() =>
+                setActivePanel((prev) => (prev === 'AI_COMMENTARY' ? null : 'AI_COMMENTARY'))
+              }
+              aria-pressed={activePanel === 'AI_COMMENTARY'}
+              aria-label="Comentário IA"
+              title="Comentário IA"
+              className={cn(
+                HEADER_ICON_BTN,
+                activePanel === 'AI_COMMENTARY'
+                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
+                  : 'text-slate-700 hover:bg-[var(--bg-surface-subtle)] dark:text-slate-200',
+              )}
+            >
+              <GraduationCap className="h-[19px] w-[19px]" aria-hidden="true" />
+              <Sparkles
+                className={cn(
+                  'absolute top-1 right-1 h-2.5 w-2.5',
+                  question.aiCommentary
+                    ? 'text-emerald-500'
+                    : 'text-slate-400 dark:text-slate-400',
+                )}
+                aria-hidden="true"
+              />
+            </button>
+
+            {/* 2. Indice do caderno (caderno/livro) */}
+            <button
+              type="button"
+              onClick={() => setActivePanel((prev) => (prev === 'INDEX' ? null : 'INDEX'))}
+              aria-pressed={activePanel === 'INDEX'}
+              aria-label="Índice do caderno"
+              title="Índice do caderno"
+              className={cn(
+                HEADER_ICON_BTN,
+                activePanel === 'INDEX'
+                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
+                  : 'text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10',
+              )}
+            >
+              <BookMarked className="h-[18px] w-[18px]" aria-hidden="true" />
+            </button>
+
+            {/* 3. Anotacoes / Historico (baloes com badge numerico) */}
+            <button
+              type="button"
+              onClick={() =>
+                setActivePanel((prev) => (prev === 'NOTES_HISTORY' ? null : 'NOTES_HISTORY'))
+              }
+              aria-pressed={activePanel === 'NOTES_HISTORY'}
+              aria-label="Anotações e histórico da questão"
+              title="Anotações / Histórico"
+              className={cn(
+                HEADER_ICON_BTN,
+                activePanel === 'NOTES_HISTORY'
+                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
+                  : 'text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10',
+              )}
+            >
+              <MessagesSquare className="h-[18px] w-[18px]" aria-hidden="true" />
+              {notesBadgeCount > 0 ? (
+                <span className="absolute -right-0.5 -bottom-0.5 inline-flex min-w-[16px] items-center justify-center rounded-sm bg-emerald-600 px-1 text-[10px] leading-4 font-bold text-white tabular-nums">
+                  {notesBadgeCount > 99 ? '99+' : notesBadgeCount}
+                </span>
+              ) : null}
+            </button>
+
+            {/* 4. Favoritar (estrela) */}
+            <button
+              type="button"
+              onClick={() =>
+                void onToggleFavorite(question.questionId, !question.userState.isFavorite)
+              }
+              disabled={favoritePending}
+              aria-pressed={question.userState.isFavorite}
+              aria-label={
+                question.userState.isFavorite
+                  ? 'Remover questão das favoritas'
+                  : 'Favoritar questão'
+              }
+              title={question.userState.isFavorite ? 'Remover das favoritas' : 'Favoritar'}
+              className={cn(
+                HEADER_ICON_BTN,
+                question.userState.isFavorite
+                  ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10'
+                  : 'text-amber-500/80 hover:bg-amber-50 hover:text-amber-500 dark:text-amber-400/80 dark:hover:bg-amber-500/10',
+              )}
+            >
+              <Star
+                className={cn(
+                  'h-[18px] w-[18px]',
+                  question.userState.isFavorite && 'fill-amber-400 text-amber-500',
+                )}
+                aria-hidden="true"
+              />
+            </button>
+
+            {/* 5. Anotacao rapida / Modo rascunho (lapis) */}
+            <button
+              type="button"
+              onClick={openNotesAndFocus}
+              aria-label="Anotação rápida"
+              title="Anotação rápida / Modo rascunho"
+              className={cn(
+                HEADER_ICON_BTN,
+                'text-purple-600 hover:bg-purple-50 dark:text-purple-400 dark:hover:bg-purple-500/10',
+              )}
+            >
+              <Pencil className="h-[17px] w-[17px]" aria-hidden="true" />
+            </button>
+
+            {/* 6. Desempenho / Resumo (grafico de rosca) */}
+            <button
+              type="button"
+              onClick={onOpenSummary}
+              aria-label="Resumo e desempenho do caderno"
+              title="Desempenho / Resumo"
+              className={cn(
+                HEADER_ICON_BTN,
+                'text-teal-600 hover:bg-teal-50 dark:text-teal-400 dark:hover:bg-teal-500/10',
+              )}
+            >
+              <PieChart className="h-[18px] w-[18px]" aria-hidden="true" />
+            </button>
+
+            {/* 7. Menu mais opcoes */}
+            <div ref={menuContainerRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label="Mais opções"
+                title="Mais opções"
+                className={cn(
+                  HEADER_ICON_BTN,
+                  menuOpen
+                    ? 'bg-[var(--bg-surface-subtle)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                <MoreVertical className="h-[18px] w-[18px]" aria-hidden="true" />
+              </button>
+
+              {menuOpen ? (
+                <div
+                  role="menu"
+                  aria-label="Opções adicionais do caderno"
+                  className="absolute right-0 z-30 mt-1.5 w-52 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] py-1 shadow-lg"
+                >
+                  <Link
+                    href={`/questoes/novo-caderno?editNotebookId=${notebookId}`}
+                    role="menuitem"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                    Editar filtros do caderno
+                  </Link>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={question.isVoid}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setIsRetrying(true);
+                      setSelectedOption(null);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                    Refazer esta questão
+                  </button>
+                  <Link
+                    href={`/questoes/pastas/${folderId}`}
+                    role="menuitem"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-subtle)]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                    Voltar para a pasta
+                  </Link>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </header>
+
+        {/* ================================================================ */}
+        {/* FAIXA 2 — SUB-CABECALHO DE ORIGEM                                */}
+        {/* ================================================================ */}
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-slate-50/90 px-4 py-2.5 sm:px-6 dark:bg-white/[0.03]">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs sm:text-sm">
+            <Link2
+              className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+              aria-hidden="true"
+            />
+            <span className="shrink-0 font-bold text-blue-600 tabular-nums dark:text-blue-400">
+              {shortCode}
+            </span>
+            {originLine ? (
+              <span className="min-w-0 truncate font-semibold text-[var(--text-primary)]">
+                {originLine}
+              </span>
+            ) : null}
             {question.isVoid ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-void-border)] bg-[var(--status-void-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--status-void-fg)]">
-                <Ban className="h-3 w-3" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-void-border)] bg-[var(--status-void-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--status-void-fg)]">
+                <Ban className="h-2.5 w-2.5" aria-hidden="true" />
                 Anulada
               </span>
             ) : null}
-
             {question.isOutdated ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-pending-border)] bg-[var(--status-pending-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--status-pending-fg)]">
-                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-pending-border)] bg-[var(--status-pending-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--status-pending-fg)]">
+                <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
                 Desatualizada
               </span>
             ) : null}
-
-            {question.subjectName ? (
-              <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                {question.subjectName}
-                {question.topicPath ? ` • ${question.topicPath}` : ''}
-              </span>
-            ) : null}
           </div>
 
-          {metadataBadges.length > 0 ? (
-            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-              {metadataBadges.join(' • ')}
-            </p>
-          ) : null}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => void onToggleFavorite(question.questionId, !question.userState.isFavorite)}
-          disabled={favoritePending}
-          aria-pressed={question.userState.isFavorite}
-          aria-label={
-            question.userState.isFavorite
-              ? 'Remover questão das favoritas'
-              : 'Marcar questão como favorita'
-          }
-          className={cn(
-            'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[var(--radius-md)] border px-3 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none',
-            question.userState.isFavorite
-              ? 'border-amber-400/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
-              : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
-          )}
-        >
-          <Star
-            className={cn(
-              'h-4 w-4',
-              question.userState.isFavorite && 'fill-amber-400 text-amber-500',
-            )}
-            aria-hidden="true"
-          />
-          <span className="hidden sm:inline">
-            {question.userState.isFavorite ? 'Favorita' : 'Favoritar'}
-          </span>
-        </button>
-      </header>
-
-      <div className="space-y-5 p-5 sm:p-6">
-        {/* Texto Associado */}
-        {question.materials.length > 0 ? (
-          <div className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              onClick={() => setShowMaterials((v) => !v)}
-              aria-expanded={showMaterials}
-              className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface)]/60 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
-            >
-              <span className="inline-flex items-center gap-2">
-                <BookOpenText className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
-                Texto associado ({question.materials.length})
-              </span>
-              {showMaterials ? (
-                <ChevronUp className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-              )}
-            </button>
-            {showMaterials ? (
-              <div className="space-y-3 border-t border-[var(--border-subtle)] px-4 py-3.5 text-sm leading-relaxed text-[var(--text-secondary)]">
-                {question.materials.map((mat) => (
-                  <div key={mat.id} className="space-y-1">
-                    {mat.title ? (
-                      <p className="text-xs font-semibold text-[var(--text-primary)]">{mat.title}</p>
-                    ) : null}
-                    <p className="whitespace-pre-line">{mat.content}</p>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* Enunciado */}
-        <div className="max-w-3xl text-[15px] leading-relaxed whitespace-pre-line text-[var(--text-primary)] sm:text-base">
-          {question.statement}
-        </div>
-
-        {/* Alternativas + Tesourinha */}
-        <div className="space-y-2.5" role="radiogroup" aria-label="Alternativas da questão">
-          {question.options.map((opt) => {
-            const optionKey = opt.key.trim().toUpperCase();
-            const isStruck = strikethroughKeys.includes(optionKey);
-            const isSelected = selectedOption === optionKey;
-            const isOfficial = showResult && !question.isVoid && officialAnswer === optionKey;
-            const isUserWrongChoice =
-              showResult &&
-              !question.isVoid &&
-              lastAnswer === optionKey &&
-              officialAnswer !== optionKey;
-            const isUserRightChoice =
-              showResult &&
-              !question.isVoid &&
-              lastAnswer === optionKey &&
-              officialAnswer === optionKey;
-
-            const cardClass = isOfficial || isUserRightChoice
-              ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)]'
-              : isUserWrongChoice
-                ? 'border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)]'
-                : isSelected
-                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] ring-1 ring-[var(--brand-primary)]/40'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]';
-
-            const badgeClass = isOfficial || isUserRightChoice
-              ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-fg)] text-white'
-              : isUserWrongChoice
-                ? 'border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-fg)] text-white'
-                : isSelected
-                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
-                  : 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] text-[var(--text-primary)]';
-
-            return (
-              <div
-                key={optionKey}
-                className={cn(
-                  'group flex items-stretch gap-2 rounded-[var(--radius-md)] border p-2 transition-colors',
-                  cardClass,
-                  isStruck && !showResult && 'opacity-60',
-                )}
-              >
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  disabled={showResult || submittingAnswer}
-                  onClick={() => setSelectedOption(optionKey)}
-                  className="flex min-w-0 flex-1 items-start gap-3 rounded-[var(--radius-sm)] px-2 py-1.5 text-left focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none disabled:cursor-default"
-                >
-                  <span
-                    className={cn(
-                      'mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-bold tabular-nums transition-colors',
-                      badgeClass,
-                    )}
-                  >
-                    {optionKey}
-                  </span>
-                  <span
-                    className={cn(
-                      'min-w-0 flex-1 pt-0.5 text-sm leading-relaxed text-[var(--text-primary)]',
-                      isStruck && !showResult && 'line-through decoration-2',
-                    )}
-                  >
-                    {opt.text || formatOptionDisplayKey(optionKey, question.questionType)}
-                  </span>
-                  {isOfficial || isUserRightChoice ? (
-                    <CheckCircle2
-                      className="mt-1 h-4 w-4 shrink-0 text-[var(--status-correct-fg)]"
-                      aria-hidden="true"
-                    />
-                  ) : isUserWrongChoice ? (
-                    <XCircle
-                      className="mt-1 h-4 w-4 shrink-0 text-[var(--status-incorrect-fg)]"
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                </button>
-
-                {!showResult ? (
-                  <button
-                    type="button"
-                    onClick={() => onToggleStrike(optionKey)}
-                    aria-pressed={isStruck}
-                    aria-label={
-                      isStruck
-                        ? `Desriscar alternativa ${optionKey}`
-                        : `Riscar alternativa ${optionKey}`
-                    }
-                    title={isStruck ? 'Restaurar alternativa' : 'Riscar alternativa (tesourinha)'}
-                    className={cn(
-                      'inline-flex h-9 w-9 shrink-0 items-center justify-center self-center rounded-[var(--radius-sm)] border transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none',
-                      isStruck
-                        ? 'border-[var(--status-pending-border)] bg-[var(--status-pending-bg)] text-[var(--status-pending-fg)]'
-                        : 'border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]',
-                    )}
-                  >
-                    <Scissors className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Erro de rede ao responder */}
-        {answerError ? (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] p-3 text-xs text-[var(--status-incorrect-fg)]"
-          >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{answerError}</span>
-          </div>
-        ) : null}
-
-        {/* Banner de Feedback */}
-        {showResult ? (
-          question.isVoid ? (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--status-void-border)] bg-[var(--status-void-bg)] px-4 py-3 text-sm font-medium text-[var(--status-void-fg)]"
-            >
-              <Ban className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Questão anulada pela banca.</span>
-            </div>
-          ) : question.userState.lastIsCorrect ? (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-4 py-3 text-sm font-medium text-[var(--status-correct-fg)]"
-            >
-              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>
-                Você acertou! Gabarito oficial:{' '}
-                <strong>
-                  {officialAnswer
-                    ? formatOptionDisplayKey(officialAnswer, question.questionType)
-                    : '—'}
-                </strong>
-              </span>
-            </div>
-          ) : (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] px-4 py-3 text-sm font-medium text-[var(--status-incorrect-fg)]"
-            >
-              <XCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>
-                Você errou. Sua resposta:{' '}
-                <strong>
-                  {lastAnswer ? formatOptionDisplayKey(lastAnswer, question.questionType) : '—'}
-                </strong>{' '}
-                • Gabarito oficial:{' '}
-                <strong>
-                  {officialAnswer
-                    ? formatOptionDisplayKey(officialAnswer, question.questionType)
-                    : '—'}
-                </strong>
-              </span>
-            </div>
-          )
-        ) : null}
-
-        {/* Barra de acoes e navegacao */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-4">
-          <div className="flex items-center gap-2">
-            {!showResult ? (
-              <LoadingButton
-                type="button"
-                variant="primary"
-                disabled={!selectedOption}
-                loading={submittingAnswer}
-                loadingText="Confirmando..."
-                onClick={() => void handleConfirmAnswer()}
-              >
-                Responder
-              </LoadingButton>
-            ) : !question.isVoid ? (
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => {
-                  setIsRetrying(true);
-                  setSelectedOption(null);
-                }}
-              >
-                <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                Responder novamente
-              </Button>
-            ) : null}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
               disabled={!canGoPrev}
               onClick={() => onNavigate(question.position - 1)}
+              title="Questão anterior (←)"
+              aria-label="Questão anterior"
+              className={SQUARE_TOOL_BTN}
             >
-              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-              Anterior
-            </Button>
-            <Button
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
               type="button"
-              variant="secondary"
               disabled={!canGoNext}
               onClick={() => onNavigate(question.position + 1)}
+              title="Próxima questão (→)"
+              aria-label="Próxima questão"
+              className={SQUARE_TOOL_BTN}
             >
-              Próxima
-              <ChevronRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
         </div>
 
-        {/* Abas colapsaveis: Comentario (IA) e Minha anotacao */}
-        <div className="border-t border-[var(--border-subtle)] pt-4">
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                setActiveTab((prev) => (prev === 'AI_COMMENTARY' ? null : 'AI_COMMENTARY'))
-              }
-              aria-expanded={activeTab === 'AI_COMMENTARY'}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none',
-                activeTab === 'AI_COMMENTARY'
-                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-              )}
-            >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              Comentário (IA)
-              {question.aiCommentary ? (
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-correct-fg)]" />
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setActiveTab((prev) => (prev === 'PERSONAL_NOTE' ? null : 'PERSONAL_NOTE'))
-              }
-              aria-expanded={activeTab === 'PERSONAL_NOTE'}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border px-3 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none',
-                activeTab === 'PERSONAL_NOTE'
-                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-              )}
-            >
-              <StickyNote className="h-3.5 w-3.5" aria-hidden="true" />
-              Minha anotação
-              {noteDraft.trim().length > 0 ? (
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--brand-primary)]" />
-              ) : null}
-            </button>
-          </div>
-
-          {activeTab === 'AI_COMMENTARY' ? (
-            <div className="mt-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4">
-              {question.aiCommentary ? (
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-correct-fg)]">
-                      <Sparkles className="h-3 w-3" aria-hidden="true" />
-                      {aiCachedBadge ? 'Comentário em cache (0 tokens)' : 'Gerado agora por IA'}
-                    </span>
-                    {aiModelLabel ? (
-                      <span className="text-[11px] text-[var(--text-muted)]">{aiModelLabel}</span>
-                    ) : null}
-                  </div>
-                  <div className="text-sm leading-relaxed whitespace-pre-line text-[var(--text-primary)]">
-                    {question.aiCommentary}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                    Gere uma explicação didática sob demanda com IA. Depois de gerado, o comentário
-                    fica salvo para reutilização sem custo adicional.
-                  </p>
-                  {aiError ? (
-                    <div
-                      role="alert"
-                      className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--status-pending-border)] bg-[var(--status-pending-bg)] p-2.5 text-xs text-[var(--status-pending-fg)]"
-                    >
-                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>{aiError}</span>
+        {/* ================================================================ */}
+        {/* FAIXA 3 — CORPO DA QUESTAO (ENUNCIADO E ALTERNATIVAS)            */}
+        {/* ================================================================ */}
+        <div className="px-4 py-6 sm:px-8 sm:py-7">
+          {/* Texto associado (recolhivel, apenas quando existir) */}
+          {question.materials.length > 0 ? (
+            <div className="mb-5 border-l-2 border-blue-500/40 pl-4 dark:border-blue-400/40">
+              <button
+                type="button"
+                onClick={() => setShowMaterials((v) => !v)}
+                aria-expanded={showMaterials}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
+              >
+                <span>Texto associado ({question.materials.length})</span>
+                {showMaterials ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              {showMaterials ? (
+                <div className="mt-2 space-y-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+                  {question.materials.map((mat) => (
+                    <div key={mat.id} className="space-y-1">
+                      {mat.title ? (
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">
+                          {mat.title}
+                        </p>
+                      ) : null}
+                      <p className="whitespace-pre-line">{mat.content}</p>
                     </div>
-                  ) : null}
-                  <LoadingButton
-                    type="button"
-                    variant="secondary"
-                    loading={aiLoading}
-                    loadingText="Gerando comentário..."
-                    onClick={() => void handleGenerateAiCommentary()}
-                  >
-                    <Sparkles className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
-                    Gerar comentário com IA
-                  </LoadingButton>
+                  ))}
                 </div>
-              )}
+              ) : null}
             </div>
           ) : null}
 
-          {activeTab === 'PERSONAL_NOTE' ? (
-            <div className="mt-3 space-y-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor={`note-${question.questionId}`}
-                  className="text-xs font-semibold text-[var(--text-primary)]"
+          {/* Enunciado */}
+          <div className="text-[15px] leading-relaxed whitespace-pre-line text-[var(--text-primary)] sm:text-base">
+            {question.statement}
+          </div>
+
+          {/* Lista de alternativas contiguas com divisor 1px */}
+          <div
+            role="radiogroup"
+            aria-label="Alternativas da questão"
+            className="mt-6 border-t border-[var(--border-subtle)]"
+          >
+            {question.options.map((opt, idx) => {
+              const optionKey = opt.key.trim().toUpperCase();
+              const isStruck = strikethroughKeys.includes(optionKey);
+              const isSelected = selectedOption === optionKey;
+              const isOfficial = showResult && !question.isVoid && officialAnswer === optionKey;
+              const isUserWrongChoice =
+                showResult &&
+                !question.isVoid &&
+                lastAnswer === optionKey &&
+                officialAnswer !== optionKey;
+              const isUserRightChoice =
+                showResult &&
+                !question.isVoid &&
+                lastAnswer === optionKey &&
+                officialAnswer === optionKey;
+
+              const rowBg = isOfficial || isUserRightChoice
+                ? 'bg-emerald-50/90 dark:bg-emerald-500/15'
+                : isUserWrongChoice
+                  ? 'bg-rose-50/90 dark:bg-rose-500/15'
+                  : isSelected
+                    ? 'bg-blue-50/90 dark:bg-blue-500/15'
+                    : idx % 2 === 0
+                      ? 'bg-slate-50/70 hover:bg-slate-100/90 dark:bg-white/[0.03] dark:hover:bg-white/[0.06]'
+                      : 'bg-[var(--bg-surface-solid)] hover:bg-slate-100/70 dark:bg-transparent dark:hover:bg-white/[0.05]';
+
+              const circleClass = isOfficial || isUserRightChoice
+                ? 'border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500'
+                : isUserWrongChoice
+                  ? 'border-rose-600 bg-rose-600 text-white dark:border-rose-500 dark:bg-rose-500'
+                  : isSelected
+                    ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)] text-white'
+                    : 'border-slate-300 bg-white text-slate-700 dark:border-white/20 dark:bg-transparent dark:text-slate-200';
+
+              return (
+                <div
+                  key={optionKey}
+                  className={cn(
+                    'group flex items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-3 transition-colors sm:px-4',
+                    rowBg,
+                    isStruck && !showResult && 'opacity-55',
+                  )}
                 >
-                  Anotação pessoal (privada)
-                </label>
-                <span className="text-[11px] text-[var(--text-muted)]" aria-live="polite">
-                  {noteSaveState === 'saving'
-                    ? 'Salvando...'
-                    : noteSaveState === 'saved'
-                      ? 'Salvo'
-                      : noteSaveState === 'error'
-                        ? 'Erro ao salvar'
-                        : 'Auto-save ativo'}
-                </span>
-              </div>
-              <textarea
-                id={`note-${question.questionId}`}
-                value={noteDraft}
-                onChange={(e) => handleNoteChange(e.target.value)}
-                rows={4}
-                maxLength={10_000}
-                placeholder="Registre macetes, artigos de lei, dúvidas ou pontos de revisão..."
-                className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
-              />
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  disabled={noteSaveState === 'saving'}
-                  onClick={handleSaveNoteNow}
-                >
-                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                  Salvar anotação
-                </Button>
-              </div>
+                  {/* Tesourinha discreta a esquerda */}
+                  {!showResult ? (
+                    <button
+                      type="button"
+                      onClick={() => onToggleStrike(optionKey)}
+                      aria-pressed={isStruck}
+                      aria-label={
+                        isStruck
+                          ? `Desriscar alternativa ${optionKey}`
+                          : `Riscar alternativa ${optionKey}`
+                      }
+                      title={isStruck ? 'Restaurar alternativa' : 'Riscar alternativa (tesourinha)'}
+                      className={cn(
+                        'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none',
+                        isStruck
+                          ? 'text-[var(--status-pending-fg)] opacity-100'
+                          : 'text-[var(--text-muted)] opacity-65 hover:text-[var(--text-primary)] md:opacity-0 md:group-hover:opacity-100',
+                      )}
+                    >
+                      <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={showResult || submittingAnswer}
+                    onClick={() => setSelectedOption(optionKey)}
+                    className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none disabled:cursor-default"
+                  >
+                    <span
+                      className={cn(
+                        'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold tabular-nums transition-colors',
+                        circleClass,
+                      )}
+                    >
+                      {optionKey}
+                    </span>
+                    <span
+                      className={cn(
+                        'min-w-0 flex-1 text-sm leading-relaxed text-[var(--text-primary)]',
+                        isStruck && !showResult && 'line-through decoration-2',
+                      )}
+                    >
+                      {opt.text || formatOptionDisplayKey(optionKey, question.questionType)}
+                    </span>
+                    {isOfficial || isUserRightChoice ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        <span className="hidden sm:inline">Gabarito</span>
+                      </span>
+                    ) : isUserWrongChoice ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-rose-700 dark:text-rose-400">
+                        <XCircle className="h-4 w-4" aria-hidden="true" />
+                        <span className="hidden sm:inline">Sua marcação</span>
+                      </span>
+                    ) : null}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Erro de rede ao responder */}
+          {answerError ? (
+            <div
+              role="alert"
+              className="mt-4 flex items-start gap-2 rounded-sm border border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] p-3 text-xs text-[var(--status-incorrect-fg)]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{answerError}</span>
             </div>
           ) : null}
+
+          {/* ============================================================== */}
+          {/* FAIXA 4 — BARRA DE ACOES INFERIORES (ALINHADA A ESQUERDA)      */}
+          {/* ============================================================== */}
+          <div className="mt-5 space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <LoadingButton
+                type="button"
+                disabled={showResult || !selectedOption}
+                loading={submittingAnswer}
+                loadingText="RESOLVENDO..."
+                onClick={() => void handleConfirmAnswer()}
+                className="rounded-sm bg-emerald-500 px-5 py-2.5 text-xs font-semibold tracking-wide text-white uppercase shadow-none transition-colors hover:bg-emerald-600 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-55"
+              >
+                RESOLVER QUESTÃO
+              </LoadingButton>
+
+              {showResult ? (
+                question.isVoid ? (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--status-void-fg)]"
+                  >
+                    <Ban className="h-4 w-4" aria-hidden="true" />
+                    Questão anulada pela banca.
+                  </span>
+                ) : question.userState.lastIsCorrect ? (
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <span
+                      role="status"
+                      className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400"
+                    >
+                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                      Você acertou! Gabarito:{' '}
+                      <strong>
+                        {officialAnswer
+                          ? formatOptionDisplayKey(officialAnswer, question.questionType)
+                          : '—'}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRetrying(true);
+                        setSelectedOption(null);
+                      }}
+                      className="font-medium text-blue-600 hover:underline dark:text-blue-400"
+                    >
+                      Refazer
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                    <span
+                      role="status"
+                      className="inline-flex items-center gap-1.5 font-semibold text-rose-700 dark:text-rose-400"
+                    >
+                      <XCircle className="h-4 w-4" aria-hidden="true" />
+                      Você errou. Gabarito:{' '}
+                      <strong>
+                        {officialAnswer
+                          ? formatOptionDisplayKey(officialAnswer, question.questionType)
+                          : '—'}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRetrying(true);
+                        setSelectedOption(null);
+                      }}
+                      className="font-medium text-blue-600 hover:underline dark:text-blue-400"
+                    >
+                      Refazer
+                    </button>
+                  </div>
+                )
+              ) : null}
+            </div>
+
+            {/* Fileira horizontal de 4 botoes quadrados compactos */}
+            <div className="flex items-center gap-1.5" role="group" aria-label="Navegação rápida">
+              <button
+                type="button"
+                disabled={!canGoPrev}
+                onClick={() => onNavigate(question.position - 1)}
+                title="Questão anterior (←)"
+                aria-label="Questão anterior"
+                className={SQUARE_TOOL_BTN}
+              >
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={!canGoNext}
+                onClick={() => onNavigate(question.position + 1)}
+                title="Próxima questão (→)"
+                aria-label="Próxima questão"
+                className={SQUARE_TOOL_BTN}
+              >
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={!canGoRandom}
+                onClick={onNavigateRandom}
+                title="Próxima questão aleatória não resolvida"
+                aria-label="Ir para questão aleatória"
+                className={SQUARE_TOOL_BTN}
+              >
+                <Shuffle className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={toggleIndexAndFocusJump}
+                aria-pressed={activePanel === 'INDEX'}
+                title="Pular para número específico / abrir índice do caderno"
+                aria-label="Pular para número específico ou abrir índice"
+                className={cn(
+                  SQUARE_TOOL_BTN,
+                  activePanel === 'INDEX' &&
+                    'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]',
+                )}
+              >
+                <JumpToSquareIcon />
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
-    </article>
+      </article>
+
+      {/* ================================================================== */}
+      {/* PAINEIS SOB DEMANDA (FECHADOS POR PADRAO — ZERO POLUICAO VISUAL)   */}
+      {/* ================================================================== */}
+      {activePanel === 'AI_COMMENTARY' ? (
+        <section
+          aria-label="Comentário por IA"
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-4 shadow-sm sm:p-5"
+        >
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+              <GraduationCap className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
+              Comentário (IA)
+            </h2>
+            <button
+              type="button"
+              onClick={() => setActivePanel(null)}
+              aria-label="Fechar comentário IA"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          {question.aiCommentary ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-correct-fg)]">
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  {aiCachedBadge ? 'Comentário em cache (0 tokens)' : 'Gerado agora por IA'}
+                </span>
+                {aiModelLabel ? (
+                  <span className="text-[11px] text-[var(--text-muted)]">{aiModelLabel}</span>
+                ) : null}
+              </div>
+              <div className="text-sm leading-relaxed whitespace-pre-line text-[var(--text-primary)]">
+                {question.aiCommentary}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                Gere uma explicação didática sob demanda com IA. Depois de gerado, o comentário fica
+                salvo para reutilização sem custo adicional.
+              </p>
+              {aiError ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-sm border border-[var(--status-pending-border)] bg-[var(--status-pending-bg)] p-2.5 text-xs text-[var(--status-pending-fg)]"
+                >
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{aiError}</span>
+                </div>
+              ) : null}
+              <LoadingButton
+                type="button"
+                variant="secondary"
+                loading={aiLoading}
+                loadingText="Gerando comentário..."
+                onClick={() => void handleGenerateAiCommentary()}
+              >
+                <Sparkles className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
+                Gerar comentário com IA
+              </LoadingButton>
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {activePanel === 'INDEX' ? (
+        <QuestionIndexGrid
+          items={items}
+          currentIndex={currentIndex}
+          filter={indexFilter}
+          onFilterChange={onIndexFilterChange}
+          onSelect={(pos) => {
+            setActivePanel(null);
+            onNavigate(pos);
+          }}
+          onClose={() => setActivePanel(null)}
+          jumpInputRef={jumpInputRef}
+        />
+      ) : null}
+
+      {activePanel === 'NOTES_HISTORY' ? (
+        <section
+          aria-label="Anotações e histórico da questão"
+          className="space-y-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-4 shadow-sm sm:p-5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+              <MessagesSquare className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+              Anotações e histórico da questão
+            </h2>
+            <button
+              type="button"
+              onClick={() => setActivePanel(null)}
+              aria-label="Fechar anotações e histórico"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-4 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+            <span className="tabular-nums">
+              Tentativas:{' '}
+              <strong className="font-semibold text-[var(--text-primary)]">
+                {question.userState.attemptsCount}
+              </strong>
+            </span>
+            <span className="tabular-nums">
+              Acertos:{' '}
+              <strong className="font-semibold text-[var(--status-correct-fg)]">
+                {question.userState.correctCount}
+              </strong>
+            </span>
+            <span>
+              Última resposta:{' '}
+              <strong className="font-semibold text-[var(--text-primary)]">
+                {question.userState.lastAnswer
+                  ? formatOptionDisplayKey(question.userState.lastAnswer, question.questionType)
+                  : '—'}
+              </strong>
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={`note-${question.questionId}`}
+                className="text-xs font-semibold text-[var(--text-primary)]"
+              >
+                Anotação pessoal (privada)
+              </label>
+              <span className="text-[11px] text-[var(--text-muted)]" aria-live="polite">
+                {noteSaveState === 'saving'
+                  ? 'Salvando...'
+                  : noteSaveState === 'saved'
+                    ? 'Salvo'
+                    : noteSaveState === 'error'
+                      ? 'Erro ao salvar'
+                      : 'Auto-save ativo'}
+              </span>
+            </div>
+            <textarea
+              ref={noteTextareaRef}
+              id={`note-${question.questionId}`}
+              value={noteDraft}
+              onChange={(e) => handleNoteChange(e.target.value)}
+              rows={4}
+              maxLength={10_000}
+              placeholder="Registre macetes, artigos de lei, dúvidas ou pontos de revisão..."
+              className="w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none"
+            />
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={noteSaveState === 'saving'}
+                onClick={handleSaveNoteNow}
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                Salvar anotação
+              </Button>
+            </div>
+          </div>
+        </section>
+      ) : null}
+    </div>
   );
 }
 
@@ -755,7 +1161,6 @@ export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps)
   const [loadingPosition, setLoadingPosition] = React.useState<number | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [indexFilter, setIndexFilter] = React.useState<IndexFilterMode>('ALL');
-  const [mobileIndexOpen, setMobileIndexOpen] = React.useState(false);
 
   const [favoritePending, setFavoritePending] = React.useState(false);
   const [submittingAnswer, setSubmittingAnswer] = React.useState(false);
@@ -782,31 +1187,12 @@ export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps)
     };
   }, [initialData.initialQuestion]);
 
-  const stats = React.useMemo(() => {
-    let correct = 0;
-    let incorrect = 0;
-    let voidCount = 0;
-    let favorites = 0;
+  const incorrectCount = React.useMemo(() => {
+    let count = 0;
     for (const item of items) {
-      if (item.status === 'CORRECT') correct += 1;
-      else if (item.status === 'INCORRECT') incorrect += 1;
-      else if (item.status === 'VOID') voidCount += 1;
-      if (item.isFavorite) favorites += 1;
+      if (item.status === 'INCORRECT') count += 1;
     }
-    const solvedValid = correct + incorrect;
-    const completed = solvedValid + voidCount;
-    const progressPct = items.length > 0 ? Math.round((completed / items.length) * 100) : 0;
-    return {
-      total: items.length,
-      correct,
-      incorrect,
-      voidCount,
-      favorites,
-      solvedValid,
-      completed,
-      progressPct,
-      accuracyPct: computeAccuracyPct(correct, solvedValid),
-    };
+    return count;
   }, [items]);
 
   const persistProgressDebounced = React.useCallback(
@@ -843,7 +1229,6 @@ export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps)
       if (nextPosition < 0 || nextPosition >= items.length) return;
       setAnswerError(null);
       setLoadError(null);
-      setMobileIndexOpen(false);
       setCurrentIndex(nextPosition);
       persistProgressDebounced(nextPosition);
 
@@ -895,7 +1280,21 @@ export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps)
     [items.length, notebook.id, persistProgressDebounced, prefetchPosition],
   );
 
-  // Pre-busca leve da proxima questao apos hidratacao
+  // Navega para proxima questao aleatoria nao resolvida (fallback: qualquer outra do caderno)
+  const handleNavigateRandom = React.useCallback(() => {
+    if (items.length <= 1) return;
+    const unsolvedCandidates = items
+      .filter((item) => item.status === 'UNSOLVED' && item.position !== currentIndex)
+      .map((item) => item.position);
+    const pool =
+      unsolvedCandidates.length > 0
+        ? unsolvedCandidates
+        : items.filter((item) => item.position !== currentIndex).map((item) => item.position);
+    if (pool.length === 0) return;
+    const picked = pool[Math.floor(Math.random() * pool.length)]!;
+    handleNavigate(picked);
+  }, [currentIndex, handleNavigate, items]);
+
   React.useEffect(() => {
     prefetchPosition(initialData.currentIndex + 1);
     prefetchPosition(initialData.currentIndex - 1);
@@ -1030,8 +1429,8 @@ export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps)
 
   if (items.length === 0) {
     return (
-      <div className="mx-auto w-full max-w-4xl space-y-6 px-4 py-8 sm:px-6">
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center">
+      <div className="scroll-stable mx-auto w-full max-w-4xl px-4 py-8 sm:px-6">
+        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-8 text-center shadow-sm">
           <h1 className="text-lg font-semibold text-[var(--text-primary)]">{notebook.name}</h1>
           <p className="mt-2 text-sm text-[var(--text-secondary)]">
             Este caderno ainda não possui questões.
@@ -1047,192 +1446,85 @@ export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps)
   }
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-6">
-      {/* Breadcrumb e Cabecalho */}
-      <div className="space-y-3">
-        <nav aria-label="Navegação estrutural" className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-          <Link href="/questoes" className="hover:text-[var(--text-primary)]">
-            Questões
-          </Link>
-          <span aria-hidden="true">›</span>
-          <Link href="/questoes" className="hover:text-[var(--text-primary)]">
-            Minhas pastas
-          </Link>
-          <span aria-hidden="true">›</span>
-          <Link
-            href={`/questoes/pastas/${notebook.folderId}`}
-            className="max-w-[180px] truncate hover:text-[var(--text-primary)]"
-          >
-            {notebook.folderName}
-          </Link>
-          <span aria-hidden="true">›</span>
-          <span className="max-w-[240px] truncate font-medium text-[var(--text-primary)]">
-            {notebook.name}
-          </span>
-        </nav>
+    <div className="scroll-stable mx-auto w-full max-w-5xl space-y-3 px-4 py-5 sm:px-6">
+      {/* Breadcrumb discreto */}
+      <nav
+        aria-label="Navegação estrutural"
+        className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-secondary)]"
+      >
+        <Link href="/questoes" className="hover:text-[var(--text-primary)]">
+          Questões
+        </Link>
+        <span aria-hidden="true">›</span>
+        <Link href="/questoes" className="hover:text-[var(--text-primary)]">
+          Minhas pastas
+        </Link>
+        <span aria-hidden="true">›</span>
+        <Link
+          href={`/questoes/pastas/${notebook.folderId}`}
+          className="max-w-[180px] truncate hover:text-[var(--text-primary)]"
+        >
+          {notebook.folderName}
+        </Link>
+        <span aria-hidden="true">›</span>
+        <span className="max-w-[260px] truncate font-medium text-[var(--text-primary)]">
+          {notebook.name}
+        </span>
+      </nav>
 
-        <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <h1 className="truncate text-lg font-bold tracking-tight text-[var(--text-primary)] sm:text-xl">
-                {notebook.name}
-              </h1>
-              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
-                <span className="tabular-nums">
-                  <strong className="font-semibold text-[var(--text-primary)]">
-                    {stats.solvedValid}
-                  </strong>
-                  /{stats.total} resolvidas
-                </span>
-                {stats.voidCount > 0 ? (
-                  <span className="inline-flex items-center gap-1 font-medium text-[var(--status-void-fg)] tabular-nums">
-                    <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-                    {stats.voidCount} {stats.voidCount === 1 ? 'anulada' : 'anuladas'}
-                  </span>
-                ) : null}
-                <span className="inline-flex items-center gap-1 font-medium text-[var(--status-correct-fg)] tabular-nums">
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  {stats.correct} {stats.correct === 1 ? 'acerto' : 'acertos'}
-                </span>
-                <span className="inline-flex items-center gap-1 font-medium text-[var(--status-incorrect-fg)] tabular-nums">
-                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  {stats.incorrect} {stats.incorrect === 1 ? 'erro' : 'erros'}
-                </span>
-                <span className="tabular-nums">
-                  Aproveitamento:{' '}
-                  <strong className="font-semibold text-[var(--text-primary)]">
-                    {formatAccuracyPct(stats.accuracyPct)}
-                  </strong>
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {stats.incorrect > 0 ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setWrongModalOpen(true)}
-                >
-                  <ListX className="h-4 w-4" aria-hidden="true" />
-                  Só com as erradas ({stats.incorrect})
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => setSummaryOpen(true)}
-              >
-                <BarChart3 className="h-4 w-4" aria-hidden="true" />
-                Resumo
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                className="lg:hidden"
-                aria-expanded={mobileIndexOpen}
-                onClick={() => setMobileIndexOpen((v) => !v)}
-              >
-                <Grid2x2 className="h-4 w-4" aria-hidden="true" />
-                Índice ({currentIndex + 1}/{stats.total})
-              </Button>
-            </div>
+      {loadError ? (
+        <div
+          role="alert"
+          className="flex flex-col items-start gap-3 rounded-md border border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] p-6 text-sm text-[var(--status-incorrect-fg)]"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{loadError}</span>
           </div>
-
-          <div
-            className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--bg-surface-subtle)]"
-            role="progressbar"
-            aria-valuenow={stats.progressPct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="Progresso de resolução do caderno"
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            onClick={() => handleNavigate(currentIndex)}
           >
-            <div
-              className="h-full rounded-full bg-[var(--brand-primary)] transition-all duration-300"
-              style={{ width: `${stats.progressPct}%` }}
-            />
-          </div>
+            Tentar novamente
+          </Button>
         </div>
-      </div>
-
-      {/* Indice mobile expansivel */}
-      {mobileIndexOpen ? (
-        <div className="lg:hidden">
-          <QuestionIndexGrid
-            items={items}
-            currentIndex={currentIndex}
-            filter={indexFilter}
-            onFilterChange={setIndexFilter}
-            onSelect={handleNavigate}
+      ) : loadingPosition !== null || !activeQuestion ? (
+        <div className="flex min-h-[340px] flex-col items-center justify-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-8 text-sm text-[var(--text-secondary)] shadow-sm">
+          <Loader2
+            className="h-5 w-5 animate-spin text-[var(--brand-primary)]"
+            aria-hidden="true"
           />
+          <span>Carregando questão {currentIndex + 1}...</span>
         </div>
-      ) : null}
-
-      {/* Grid principal: Questao + Indice Lateral */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_290px]">
-        <div className="min-w-0">
-          {loadError ? (
-            <div
-              role="alert"
-              className="flex flex-col items-start gap-3 rounded-[var(--radius-lg)] border border-[var(--status-incorrect-border)] bg-[var(--status-incorrect-bg)] p-6 text-sm text-[var(--status-incorrect-fg)]"
-            >
-              <div className="flex items-center gap-2 font-semibold">
-                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{loadError}</span>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => handleNavigate(currentIndex)}
-              >
-                Tentar novamente
-              </Button>
-            </div>
-          ) : loadingPosition !== null || !activeQuestion ? (
-            <div className="flex min-h-[340px] flex-col items-center justify-center gap-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-sm text-[var(--text-secondary)]">
-              <Loader2
-                className="h-5 w-5 animate-spin text-[var(--brand-primary)]"
-                aria-hidden="true"
-              />
-              <span>Carregando questão {currentIndex + 1}...</span>
-            </div>
-          ) : (
-            <QuestionCardEditor
-              key={activeQuestion.questionId}
-              notebookId={notebook.id}
-              totalQuestions={stats.total}
-              question={activeQuestion}
-              strikethroughKeys={strikeMap[activeQuestion.questionId] ?? []}
-              onToggleStrike={handleToggleStrike}
-              onToggleFavorite={handleToggleFavorite}
-              favoritePending={favoritePending}
-              onSubmitAnswer={handleSubmitAnswer}
-              submittingAnswer={submittingAnswer}
-              answerError={answerError}
-              onQuestionPatched={handleQuestionPatched}
-              onNavigate={handleNavigate}
-              canGoPrev={currentIndex > 0}
-              canGoNext={currentIndex < stats.total - 1}
-            />
-          )}
-        </div>
-
-        <div className="hidden lg:block">
-          <div className="sticky top-20">
-            <QuestionIndexGrid
-              items={items}
-              currentIndex={currentIndex}
-              filter={indexFilter}
-              onFilterChange={setIndexFilter}
-              onSelect={handleNavigate}
-            />
-          </div>
-        </div>
-      </div>
+      ) : (
+        <QuestionCardEditor
+          key={activeQuestion.questionId}
+          notebookId={notebook.id}
+          folderId={notebook.folderId}
+          totalQuestions={items.length}
+          question={activeQuestion}
+          items={items}
+          currentIndex={currentIndex}
+          indexFilter={indexFilter}
+          onIndexFilterChange={setIndexFilter}
+          strikethroughKeys={strikeMap[activeQuestion.questionId] ?? []}
+          onToggleStrike={handleToggleStrike}
+          onToggleFavorite={handleToggleFavorite}
+          favoritePending={favoritePending}
+          onSubmitAnswer={handleSubmitAnswer}
+          submittingAnswer={submittingAnswer}
+          answerError={answerError}
+          onQuestionPatched={handleQuestionPatched}
+          onNavigate={handleNavigate}
+          onNavigateRandom={handleNavigateRandom}
+          onOpenSummary={() => setSummaryOpen(true)}
+          canGoPrev={currentIndex > 0}
+          canGoNext={currentIndex < items.length - 1}
+          canGoRandom={items.length > 1}
+        />
+      )}
 
       {/* Modais sob demanda (next/dynamic) */}
       <NotebookSummaryModal
@@ -1249,7 +1541,7 @@ export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps)
         notebookName={notebook.name}
         defaultFolderId={notebook.folderId}
         folders={folders}
-        wrongCount={stats.incorrect}
+        wrongCount={incorrectCount}
         onClose={() => setWrongModalOpen(false)}
       />
     </div>
