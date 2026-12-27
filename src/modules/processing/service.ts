@@ -1565,15 +1565,15 @@ export class ProcessingJobService {
       extractedMetadata.titulo ||
       keys.examFileName?.replace(/\.pdf$/i, '') ||
       'Prova processada';
-    // Por padrão, todas as provas começam com peso uniforme (1 pt/questão).
-    // O usuário pode ativar "Usar pesos por faixa de questões" manualmente na revisão quando desejar.
+    // Por padrão, todas as provas começam com peso uniforme (1 pt/questão) e anuladas somando ponto para todos.
+    // O usuário pode alterar a regra de anuladas ou ativar "Usar pesos por faixa de questões" na revisão.
     const defaultScoring =
       detectedMode === 'SINGLE_CHOICE'
         ? {
             correct: 1,
             wrong: 0,
             blank: 0,
-            void_policy: 'EXCLUDE_FROM_TOTAL',
+            void_policy: 'AWARD_TO_ALL',
             allow_negative: false,
           }
         : {

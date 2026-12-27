@@ -206,10 +206,11 @@ describe('Fase 4.1 (Integração PGlite) — FGV/Múltipla Escolha (+1 / 0 / 0),
     expect(draftAfterStart.exam.scoring?.correct).toBe(1);
     expect(draftAfterStart.exam.scoring?.wrong).toBe(0);
     expect(draftAfterStart.exam.scoring?.blank).toBe(0);
+    expect(draftAfterStart.exam.scoring?.void_policy).toBe('AWARD_TO_ALL');
     expect(draftAfterStart.questions[0]?.t).toBe('SINGLE_CHOICE');
     expect(draftAfterStart.questions[0]?.a?.length).toBe(5);
 
-    // Preenche via TEXT: 1=A (certo), 2=B (certo — B nao e branco!), 3=E (errado, 0 pts), 4=A (anulada), 5=- (branco)
+    // Preenche via TEXT: 1=A (certo), 2=B (certo — B nao e branco!), 3=E (errado, 0 pts), 4=A (anulada -> +1 pt), 5=- (branco)
     const textRes = await service.updateAnswers(userId, created.job.id, {
       mode: 'TEXT',
       rawText: 'ABEA-',
@@ -221,25 +222,25 @@ describe('Fase 4.1 (Integração PGlite) — FGV/Múltipla Escolha (+1 / 0 / 0),
     expect(previewSummary.incorrectCount).toBe(1);
     expect(previewSummary.blankCount).toBe(1);
     expect(previewSummary.voidCount).toBe(1);
-    expect(previewSummary.netScore).toBe(2);
+    expect(previewSummary.netScore).toBe(3);
 
-    // Atualiza Q3 para C via MANUAL -> nota sobe para 3
+    // Atualiza Q3 para C via MANUAL -> nota sobe para 4 (3 certas + 1 anulada)
     const manualRes = await service.updateAnswers(userId, created.job.id, {
       mode: 'MANUAL',
       answers: [{ n: 3, status: 'ANSWERED', value: 'C' }],
     });
     const draftAfterManual = compactV2ImportSchema.parse(manualRes.job.draftPayloadJson);
-    expect(computeDraftSummary(draftAfterManual).netScore).toBe(3);
+    expect(computeDraftSummary(draftAfterManual).netScore).toBe(4);
 
     // Export JSON v2.0 valido
     const exported = await service.exportJobDraft(userId, created.job.id);
     expect(compactV2ImportSchema.safeParse(exported.payload).success).toBe(true);
 
-    // Commit e snapshot oficial via engine.ts (+1/0/0, EXCLUDE_FROM_TOTAL)
+    // Commit e snapshot oficial via engine.ts (+1/0/0, AWARD_TO_ALL -> AWARD_ALL)
     const commitRes = await service.commitJob(userId, created.job.id);
     const assessment = new AssessmentService(handle.db);
     const detail = await assessment.getExamAssessmentDetail(userId, commitRes.examId);
-    expect(detail.summary.netScore).toBe(3);
+    expect(detail.summary.netScore).toBe(4);
     expect(detail.summary.correctCount).toBe(3);
     expect(detail.summary.incorrectCount).toBe(0);
     expect(detail.summary.blankCount).toBe(1);
