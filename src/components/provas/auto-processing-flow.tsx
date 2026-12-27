@@ -125,6 +125,19 @@ export function AutoProcessingFlow() {
   const lastAutoStepRef = React.useRef<StepKey | null>(null);
   const openedParallelReviewRef = React.useRef(false);
   const openingParallelReviewRef = React.useRef(false);
+  const activeJobIdRef = React.useRef<string | null>(null);
+  const isMountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    activeJobIdRef.current = job?.id ?? null;
+  }, [job?.id]);
 
   const stepOrder: StepKey[] = React.useMemo(
     () => ['EXTRACT_EXAM', 'EXTRACT_KEY', 'EXTRACT_ANSWERS', 'CLASSIFY'],
@@ -214,30 +227,35 @@ export function AutoProcessingFlow() {
     [],
   );
 
+  const activeJobId = job?.id ?? null;
+  const activeJobStatus = job?.status ?? null;
+  const activeJobWarningsCount = job?.warningsJson?.length ?? 0;
+
   // Polling leve enquanto o job estiver em processamento (continua em background quando grade manual ja abriu!)
   React.useEffect(() => {
-    if (!job || stage === 'upload') return;
+    if (!activeJobId || stage === 'upload') return;
     if (
-      job.status === 'READY_FOR_REVIEW' ||
-      job.status === 'COMMITTED' ||
-      job.status === 'FAILED'
+      activeJobStatus === 'READY_FOR_REVIEW' ||
+      activeJobStatus === 'COMMITTED' ||
+      activeJobStatus === 'FAILED'
     ) {
       return;
     }
     // Se a classificacao pausou com aviso, para o polling automatico ate o usuario retomar
-    if (job.status === 'CLASSIFYING' && (job.warningsJson?.length ?? 0) > 0) {
+    if (activeJobStatus === 'CLASSIFYING' && activeJobWarningsCount > 0) {
       return;
     }
 
     let cancelled = false;
-    const timer = setInterval(async () => {
+    const pollOnce = async () => {
       try {
-        const res = await fetch(`/api/processing-jobs/${job.id}`, { cache: 'no-store' });
+        const res = await fetch(`/api/processing-jobs/${activeJobId}`, { cache: 'no-store' });
         const json = (await res.json()) as {
           ok: boolean;
           data?: { job: ProcessingJobDto; hasDraft?: boolean };
         };
-        if (cancelled || !res.ok || !json.ok || !json.data?.job) return;
+        if (cancelled || !isMountedRef.current || activeJobIdRef.current !== activeJobId) return;
+        if (!res.ok || !json.ok || !json.data?.job) return;
         const updated = json.data.job;
         const hasDraft = Boolean(
           json.data.hasDraft ?? updated.hasDraft ?? updated.draftPayloadJson,
@@ -272,7 +290,11 @@ export function AutoProcessingFlow() {
           openingParallelReviewRef.current = true;
           try {
             const bundleJob = await loadReviewBundle(updated.id);
-            if (!cancelled && bundleJob?.draftPayloadJson) {
+            if (
+              isMountedRef.current &&
+              activeJobIdRef.current === updated.id &&
+              bundleJob?.draftPayloadJson
+            ) {
               openedParallelReviewRef.current = true;
               setReviewSubMode('grid');
               setBackgroundJobUpdate(bundleJob);
@@ -286,7 +308,11 @@ export function AutoProcessingFlow() {
 
         if (updated.status === 'READY_FOR_REVIEW' && !openedParallelReviewRef.current) {
           const bundleJob = await loadReviewBundle(updated.id);
-          if (!cancelled && bundleJob?.draftPayloadJson) {
+          if (
+            isMountedRef.current &&
+            activeJobIdRef.current === updated.id &&
+            bundleJob?.draftPayloadJson
+          ) {
             openedParallelReviewRef.current = true;
             setReviewSubMode(answerMode === 'MANUAL' ? 'grid' : 'pending');
             setStage('review');
@@ -295,13 +321,24 @@ export function AutoProcessingFlow() {
       } catch {
         // Ignora erro transitorio no polling
       }
-    }, 1200);
+    };
+
+    const timer = setInterval(() => {
+      void pollOnce();
+    }, 1000);
 
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [stage, job, answerMode, loadReviewBundle]);
+  }, [
+    stage,
+    activeJobId,
+    activeJobStatus,
+    activeJobWarningsCount,
+    answerMode,
+    loadReviewBundle,
+  ]);
 
   async function handleStartProcessing(event: React.FormEvent) {
     event.preventDefault();
