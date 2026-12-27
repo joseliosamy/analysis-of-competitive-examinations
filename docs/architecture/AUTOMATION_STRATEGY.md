@@ -1,6 +1,6 @@
 # Estratégia de Automação Segura — Ingestão Histórica de Provas
 
-> **Status:** Aprovado | **Ondas 1, 2 e 3:** Implementadas em `services/local-ingestor/`  
+> **Status:** Aprovado | **Ondas 1, 2, 3 e 4:** Implementadas (`services/local-ingestor/` + Study Player Next.js)  
 > **Escopo:** Automação ponta-a-ponta do pipeline local-first + GitOps para coleta, extração, validação de qualidade e publicação contínua de provas públicas de concursos brasileiros.
 
 ---
@@ -142,6 +142,27 @@ Fontes registradas em `spiders/registry.py` (`SPIDER_REGISTRY`):
 - **Camada 2 — 2 Agregadores Públicos Abertos (zero login, zero bypass):** `pci_public`, `gov_archive` (com inferência da banca oficial para deduplicação natural de `exam_key` contra a Camada 1).
 - **Saúde e Auto-Pausa (`spider_health`):** 1ª falha marca `DEGRADED`; após `SPIDER_AUTO_PAUSE_FAILURES` (padrão `2`) ou falha em canary, o conector é pausado isoladamente por `SPIDER_AUTO_PAUSE_HOURS` (padrão `168h` / 7 dias) e pulado automaticamente no `run-cycle`.
 
+### Pipeline de Imagens e Gráficos — Cloudflare R2 (Onda 4)
+
+```powershell
+# Simular promoção dos recortes WebP em quarentena (sem enviar à rede)
+services\local-ingestor\.venv\Scripts\ingestor.exe promote-media --dry-run
+
+# Enviar WebPs para o R2 e reintegrar questões como IMAGE_REF no JSON v2.0
+services\local-ingestor\.venv\Scripts\ingestor.exe promote-media
+
+# Incluir promoção R2 automaticamente durante o ciclo autônomo
+services\local-ingestor\.venv\Scripts\ingestor.exe run-cycle --promote-media --auto-publish
+```
+
+Variáveis opcionais no `services/local-ingestor/.env` (apenas valores locais, nunca versionar):
+- `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_BASE_URL`, `R2_KEY_PREFIX` (padrão `questions`).
+
+Garantias:
+- **Zero binários no Neon PostgreSQL e no GitOps:** apenas a URL pública HTTPS (`type: "IMAGE_REF"`) entra em `materials`.
+- **Upload idempotente sem SDK pesado:** assinatura AWS SigV4 via stdlib Python (`r2_uploader.py`), `HEAD` antes do `PUT` e `Cache-Control: public, max-age=31536000, immutable`.
+- **Renderização segura no Study Player:** `QuestionImageGallery` valida URLs (`https://` ou `/`), exibe fallback com retry e abre lightbox acessível com zoom (`100%`–`250%`, `Escape`, `.scroll-stable`).
+
 ### Exemplos de Agendamento Local
 
 - **Windows Task Scheduler (recomendado para máquina local):**
@@ -167,5 +188,5 @@ Fontes registradas em `spiders/registry.py` (`SPIDER_REGISTRY`):
 | **Onda 1** | **Fechar o Loop Autônomo Ponta-a-Ponta:** `ingestor run-cycle`, Quality Score Gate `0..100`, DLQ com backoff, lockfile anti-sobreposição, `ingestor report` e agendamento local seguro. | **Concluída** | Os scores por dimensão, filas `NEEDS_REVIEW` e falhas em `DLQ` passam a medir objetivamente exatamente onde o extrator atual perde pontos, guiando a Onda 2 com dados reais. |
 | **Onda 2** | **Extrator Universal de Layout + OCR Local Robusto + Golden Regression Suite:** ordenação espacial de 2 colunas/híbrido via PyMuPDF, OCR local com ordenação de boxes e retry `300 DPI`, suíte fixa de 15 cenários (`ingestor verify-golden`, incl. INSS 2016 real) e `pairer.py` multi-caderno/multi-cargo com penalização de conflitos. | **Concluída** | Uma vez que o núcleo de extração alcançou 15/15 na suíte Golden com score médio `100/100`, adicionar novas bancas na Onda 3 passa a exigir apenas conectores de descoberta leves e *canary tests*. |
 | **Onda 3** | **Expansão Controlada de Fontes:** `SPIDER_REGISTRY` com 8 bancas oficiais (`CEBRASPE`, `FGV`, `FCC`, `VUNESP`, `Cesgranrio`, `IBFC`, `AOCP`, `Quadrix`) + 2 agregadores públicos abertos (`pci_public`, `gov_archive`) + *Spider Canary Tests* semanais (`ingestor spider-canary`) com auto-pausa isolada (`spider_health`). | **Concluída** | Com 10 fontes públicas alimentando o ciclo diário, o principal resíduo em quarentena passa a ser questões com figuras/tabelas/gráficos, justificando o upload automático R2 da Onda 4. |
-| **Onda 4** | **Pipeline de Imagens e Gráficos (R2 + Player):** upload automático dos recortes WebP da quarentena para Cloudflare R2, referência via `IMAGE_REF` em `materials` e renderização responsiva com zoom no `/questoes/cadernos/[notebookId]`. | Planejada | Com cobertura textual e visual escalando, a última fronteira é a governança operacional de longo prazo e o controle de armazenamento na nuvem. |
+| **Onda 4** | **Pipeline de Imagens e Gráficos (R2 + Player):** uploader S3-compatível SigV4 para Cloudflare R2 (`r2_uploader.py`), promotor `promote-media` reintegrando recortes WebP como `IMAGE_REF` no JSON v2.0 e `QuestionImageGallery` com zoom acessível (`100%`–`250%`) no `/questoes/cadernos/[notebookId]`. | **Concluída** | Com cobertura textual e visual completas e automáticas, a última fronteira é a governança operacional de longo prazo e a proteção contínua do orçamento `512 MB` do Neon na Onda 5. |
 | **Onda 5** | **Governança, Deduplicação Contínua e Escala:** reconciliação periódica de `taxonomy_suggestions`, limpeza (*pruning*) de telemetria antiga (`> 90` dias) para proteger o limite de `512 MB` do Neon e painel de saúde GitOps no `/admin`. | Planejada | Consolida operação contínua de baixo custo e baixa manutenção em escala nacional. |

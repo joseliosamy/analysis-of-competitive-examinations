@@ -35,6 +35,10 @@ import { Button } from '@/components/ui/button';
 import { LoadingButton } from '@/components/ui/loading-button';
 import { cn } from '@/lib/utils';
 import {
+  QuestionImageGallery,
+  splitQuestionMaterials,
+} from './question-image-gallery';
+import {
   formatOptionDisplayKey,
   formatUniqueQuestionCode,
   type AiCommentaryResponseDto,
@@ -798,38 +802,49 @@ function QuestionCardEditor({
         {/* FAIXA 3 — CORPO DA QUESTAO (ENUNCIADO E ALTERNATIVAS)            */}
         {/* ================================================================ */}
         <div className="px-4 py-6 sm:px-8 sm:py-7">
-          {/* Texto associado (recolhivel, apenas quando existir) */}
-          {question.materials.length > 0 ? (
-            <div className="mb-5 border-l-2 border-blue-500/40 pl-4 dark:border-blue-400/40">
-              <button
-                type="button"
-                onClick={() => setShowMaterials((v) => !v)}
-                aria-expanded={showMaterials}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
-              >
-                <span>Texto associado ({question.materials.length})</span>
-                {showMaterials ? (
-                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-              </button>
-              {showMaterials ? (
-                <div className="mt-2 space-y-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
-                  {question.materials.map((mat) => (
-                    <div key={mat.id} className="space-y-1">
-                      {mat.title ? (
-                        <p className="text-xs font-semibold text-[var(--text-primary)]">
-                          {mat.title}
-                        </p>
-                      ) : null}
-                      <p className="whitespace-pre-line">{mat.content}</p>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          {/* Texto associado (recolhivel) + Figuras/Graficos R2 visiveis acima do enunciado */}
+          {(() => {
+            const { imageMaterials, textMaterials } = splitQuestionMaterials(question.materials);
+            return (
+              <>
+                {textMaterials.length > 0 ? (
+                  <div className="mb-5 border-l-2 border-blue-500/40 pl-4 dark:border-blue-400/40">
+                    <button
+                      type="button"
+                      onClick={() => setShowMaterials((v) => !v)}
+                      aria-expanded={showMaterials}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
+                    >
+                      <span>Texto associado ({textMaterials.length})</span>
+                      {showMaterials ? (
+                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                    {showMaterials ? (
+                      <div className="mt-2 space-y-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+                        {textMaterials.map((mat) => (
+                          <div key={mat.id} className="space-y-1">
+                            {mat.title ? (
+                              <p className="text-xs font-semibold text-[var(--text-primary)]">
+                                {mat.title}
+                              </p>
+                            ) : null}
+                            <p className="whitespace-pre-line">{mat.content}</p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {imageMaterials.length > 0 ? (
+                  <QuestionImageGallery images={imageMaterials} />
+                ) : null}
+              </>
+            );
+          })()}
 
           {/* Enunciado */}
           <div className="text-[15px] leading-relaxed whitespace-pre-line text-[var(--text-primary)] sm:text-base">
