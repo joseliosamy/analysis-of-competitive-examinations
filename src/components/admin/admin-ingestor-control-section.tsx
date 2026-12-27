@@ -360,6 +360,8 @@ export function AdminIngestorControlSection() {
   const [autoScroll, setAutoScroll] = React.useState(true);
   const [copiedLog, setCopiedLog] = React.useState(false);
   const terminalRef = React.useRef<HTMLDivElement | null>(null);
+  const lastActiveRunIdRef = React.useRef<string | null>(null);
+  const autoPinnedRunIdRef = React.useRef<string | null>(null);
 
   // Formulario do lancador de comandos
   const [selectedCommand, setSelectedCommand] = React.useState<IngestorRemoteCommand>('MARATHON_COLLECT');
@@ -397,6 +399,21 @@ export function AdminIngestorControlSection() {
   const [resumingKey, setResumingKey] = React.useState<string | null>(null);
   const [exceptionTab, setExceptionTab] = React.useState<'review' | 'dlq'>('review');
 
+  const pinRunDetail = React.useCallback(async (runId: string) => {
+    try {
+      const resp = await fetch(`/api/admin/ingestor/runs/${runId}`, { cache: 'no-store' });
+      const json = (await resp.json()) as {
+        ok?: boolean;
+        data?: IngestorRemoteRunDetailDto;
+      };
+      if (resp.ok && json.ok && json.data) {
+        setInspectedRun(json.data);
+      }
+    } catch {
+      // Silencioso — usuario ainda pode abrir manualmente pelo historico
+    }
+  }, []);
+
   const fetchControlState = React.useCallback(async (opts?: { manual?: boolean; signal?: AbortSignal }) => {
     if (opts?.manual) setRefreshing(true);
     try {
@@ -412,8 +429,19 @@ export function AdminIngestorControlSection() {
       if (!resp.ok || !json.ok || !json.data) {
         throw new Error(json.error || 'Falha ao consultar estado do ingestor remoto.');
       }
-      setState(json.data);
+      const nextData = json.data;
+      setState(nextData);
       setErrorMsg(null);
+
+      if (nextData.activeRun) {
+        lastActiveRunIdRef.current = nextData.activeRun.id;
+      } else if (lastActiveRunIdRef.current) {
+        // Execucao ativa acabou de finalizar -> fixa automaticamente o log final no terminal
+        const finishedId = lastActiveRunIdRef.current;
+        lastActiveRunIdRef.current = null;
+        autoPinnedRunIdRef.current = finishedId;
+        void pinRunDetail(finishedId);
+      }
     } catch (err) {
       if (opts?.signal?.aborted) return;
       const msg = err instanceof Error ? err.message : 'Erro ao consultar ingestor remoto.';
@@ -424,7 +452,7 @@ export function AdminIngestorControlSection() {
         setRefreshing(false);
       }
     }
-  }, []);
+  }, [pinRunDetail]);
 
   // Carga inicial + polling adaptativo (3s ativo / 15s ocioso, pausado em aba oculta)
   const hasActiveRun = Boolean(state?.activeRun && isActiveStatus(state.activeRun.status));
@@ -445,8 +473,16 @@ export function AdminIngestorControlSection() {
           throw new Error(json.error || 'Falha ao consultar estado do ingestor remoto.');
         }
         if (!controller.signal.aborted) {
-          setState(json.data);
+          const nextData = json.data;
+          setState(nextData);
           setErrorMsg(null);
+          if (nextData.activeRun) {
+            lastActiveRunIdRef.current = nextData.activeRun.id;
+          } else if (!autoPinnedRunIdRef.current && nextData.recentRuns.length > 0) {
+            const latestId = nextData.recentRuns[0]!.id;
+            autoPinnedRunIdRef.current = latestId;
+            void pinRunDetail(latestId);
+          }
         }
       })
       .catch((err) => {
@@ -461,7 +497,7 @@ export function AdminIngestorControlSection() {
         }
       });
     return () => controller.abort();
-  }, []);
+  }, [pinRunDetail]);
 
   React.useEffect(() => {
     const intervalMs = hasActiveRun ? ACTIVE_POLL_MS : IDLE_POLL_MS;
