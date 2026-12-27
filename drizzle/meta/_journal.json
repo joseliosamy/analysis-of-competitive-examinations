@@ -134,6 +134,13 @@
       "when": 1798350430326,
       "tag": "0018_outgoing_titanium_man",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798389746471,
+      "tag": "0019_nebulous_ted_forrester",
+      "breakpoints": true
     }
   ]
 }
