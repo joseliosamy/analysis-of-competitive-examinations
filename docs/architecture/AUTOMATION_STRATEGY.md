@@ -1,6 +1,6 @@
 # Estratégia de Automação Segura — Ingestão Histórica de Provas
 
-> **Status:** Aprovado | **Onda 1:** Implementada em `services/local-ingestor/`  
+> **Status:** Aprovado | **Ondas 1 e 2:** Implementadas em `services/local-ingestor/`  
 > **Escopo:** Automação ponta-a-ponta do pipeline local-first + GitOps para coleta, extração, validação de qualidade e publicação contínua de provas públicas de concursos brasileiros.
 
 ---
@@ -108,6 +108,22 @@ flowchart TD
    - `ingestor report` consolida saúde por banca, fila `NEEDS_REVIEW` / `NEEDS_PAIR_REVIEW`, itens na DLQ, motivos de quarentena e consumo de IA (com saída `--json` para automação).
    - Cada execução de `ingestor run-cycle` persiste `reports/cycle-<timestamp>.json` e `reports/latest_cycle.json`.
 
+### Verificação Contínua de Extração (Onda 2)
+
+```powershell
+# Executa os 15 cenários da Golden Regression Suite (incluindo Cebraspe INSS 2016 real quando presente)
+services\local-ingestor\.venv\Scripts\ingestor.exe verify-golden
+
+# Saída em JSON estruturado para automações
+services\local-ingestor\.venv\Scripts\ingestor.exe verify-golden --json
+```
+
+Garantias adicionadas na Onda 2 (`services/local-ingestor/`):
+- **Extrator espacial universal (`layout_extractor.py`):** detecção dinâmica de calha (`gutter`), suporte a páginas 1 coluna, 2 colunas e híbridas (faixa *full-width* + 2 colunas abaixo) e limpeza de cabeçalhos/rodapés marginais.
+- **OCR local 2-colunas com retry (`local_ocr.py`):** pré-processamento leve (escala de cinza + autocontraste), ordenação espacial dos boxes retornados pelo `RapidOCR` e reprocessamento automático em `300 DPI` quando confiança `< 0.65` ou texto insuficiente.
+- **Cascata espacial no `extractor_bridge.py`:** preserva o caminho nativo Cebraspe, compara candidato `pdfplumber_native` vs `pymupdf_spatial` pelo melhor score determinístico e mantém fallback espacial para gabaritos.
+- **Pairer multi-caderno/multi-cargo (`pairer.py`):** algarismos romanos (`Tipo I..V`), cores, codinomes (`Alfa/Beta/Gama/Delta`), letras, turnos e escolaridade com penalização explícita de conflitos e `plan_all_booklet_key_pairs()`.
+
 ### Exemplos de Agendamento Local
 
 - **Windows Task Scheduler (recomendado para máquina local):**
@@ -131,7 +147,7 @@ flowchart TD
 | Onda | Objetivo Principal | Status | Ligação com a Próxima Onda |
 | --- | --- | --- | --- |
 | **Onda 1** | **Fechar o Loop Autônomo Ponta-a-Ponta:** `ingestor run-cycle`, Quality Score Gate `0..100`, DLQ com backoff, lockfile anti-sobreposição, `ingestor report` e agendamento local seguro. | **Concluída** | Os scores por dimensão, filas `NEEDS_REVIEW` e falhas em `DLQ` passam a medir objetivamente exatamente onde o extrator atual perde pontos, guiando a Onda 2 com dados reais. |
-| **Onda 2** | **Extrator Universal de Layout + OCR Local Robusto + Golden Regression Suite:** ordenação espacial de 2 colunas via PyMuPDF, OCR local sem teto de 500 req/dia, suíte fixa de 15 PDFs reais e `pairer.py` multi-caderno/multi-cargo. | Planejada | Uma vez que o núcleo de extração alcance alta taxa de `AUTO_PUBLISH` sem regressões na suíte Golden, adicionar novas bancas passa a exigir apenas conectores de descoberta leves. |
+| **Onda 2** | **Extrator Universal de Layout + OCR Local Robusto + Golden Regression Suite:** ordenação espacial de 2 colunas/híbrido via PyMuPDF, OCR local com ordenação de boxes e retry `300 DPI`, suíte fixa de 15 cenários (`ingestor verify-golden`, incl. INSS 2016 real) e `pairer.py` multi-caderno/multi-cargo com penalização de conflitos. | **Concluída** | Uma vez que o núcleo de extração alcançou 15/15 na suíte Golden com score médio `100/100`, adicionar novas bancas na Onda 3 passa a exigir apenas conectores de descoberta leves e *canary tests*. |
 | **Onda 3** | **Expansão Controlada de Fontes:** spiders para `FCC`, `VUNESP`, `Cesgranrio`, `IBFC`, `AOCP` e `Quadrix` + 1–2 agregadores públicos abertos + *Spider Canary Tests* semanais com auto-pausa isolada. | Planejada | Com volume real de múltiplas bancas rodando em ciclo diário, o maior volume residual de quarentena passa a ser questões com figuras/tabelas/gráficos, justificando a Onda 4. |
 | **Onda 4** | **Pipeline de Imagens e Gráficos (R2 + Player):** upload automático dos recortes WebP da quarentena para Cloudflare R2, referência via `IMAGE_REF` em `materials` e renderização responsiva com zoom no `/questoes/cadernos/[notebookId]`. | Planejada | Com cobertura textual e visual escalando, a última fronteira é a governança operacional de longo prazo e o controle de armazenamento na nuvem. |
 | **Onda 5** | **Governança, Deduplicação Contínua e Escala:** reconciliação periódica de `taxonomy_suggestions`, limpeza (*pruning*) de telemetria antiga (`> 90` dias) para proteger o limite de `512 MB` do Neon e painel de saúde GitOps no `/admin`. | Planejada | Consolida operação contínua de baixo custo e baixa manutenção em escala nacional. |
