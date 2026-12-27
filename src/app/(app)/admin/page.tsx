@@ -5,6 +5,7 @@ import { CardBlockSkeleton, KpiRowSkeleton, Skeleton } from '@/components/ui/ske
 import { buildGlobalCacheKey, CACHE_TAGS, cachedQuery } from '@/lib/cache/tags';
 import { measureServerOp } from '@/lib/perf/measure';
 import { PageAccessService } from '@/modules/analytics/access-service';
+import { TelemetryGovernanceService } from '@/modules/governance/service';
 import { getMaintenanceConfig } from '@/modules/maintenance/service';
 import { AdminTaxonomySuggestionsService } from '@/modules/taxonomy/admin-suggestions.service';
 import { UsageTelemetryService } from '@/modules/usage/service';
@@ -32,13 +33,13 @@ function AdminPanelStreamFallback() {
 }
 
 async function AdminPanelStreamContent() {
-  const [initialConfig, initialSuggestions, initialUsage, initialAccess] = await measureServerOp(
-    'route:/admin',
-    async () => {
+  const [initialConfig, initialSuggestions, initialUsage, initialAccess, initialGovernance] =
+    await measureServerOp('route:/admin', async () => {
       const db = await getDb();
       const suggestionsService = new AdminTaxonomySuggestionsService(db);
       const usageService = new UsageTelemetryService(db);
       const accessService = new PageAccessService(db);
+      const governanceService = new TelemetryGovernanceService(db);
       return Promise.all([
         getMaintenanceConfig(),
         suggestionsService.list({ status: 'PENDING', page: 1, pageSize: 20 }),
@@ -51,9 +52,9 @@ async function AdminPanelStreamContent() {
           },
         ),
         accessService.getAdminAccessSummary('1d'),
+        governanceService.getGitOpsHealthSummary(90),
       ]);
-    },
-  );
+    });
 
   return (
     <AdminPanelTabs
@@ -61,6 +62,7 @@ async function AdminPanelStreamContent() {
       initialSuggestions={initialSuggestions}
       initialUsage={initialUsage}
       initialAccess={initialAccess}
+      initialGovernance={initialGovernance}
     />
   );
 }

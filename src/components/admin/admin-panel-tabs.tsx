@@ -2,9 +2,10 @@
 
 import * as React from 'react';
 import dynamic from 'next/dynamic';
-import { Activity, BarChart3, Loader2, Tags, Wrench } from 'lucide-react';
+import { Activity, BarChart3, Database, Loader2, Tags, Wrench } from 'lucide-react';
 import { CardBlockSkeleton } from '@/components/ui/skeleton';
 import type { AdminAccessSummaryDto } from '@/modules/analytics/access-types';
+import type { GitOpsHealthSummaryDto } from '@/modules/governance/types';
 import type { SystemMaintenanceConfig } from '@/modules/maintenance/types';
 import type { AdminSuggestionsListResultDto } from '@/modules/taxonomy/admin-suggestions.service';
 import type { UsageDashboardSummaryDto } from '@/modules/usage/types';
@@ -25,20 +26,27 @@ const AdminAccessPanel = dynamic(
   { loading: () => <CardBlockSkeleton /> },
 );
 
+const AdminGitOpsPanel = dynamic(
+  () => import('./admin-gitops-panel').then((m) => m.AdminGitOpsPanel),
+  { loading: () => <CardBlockSkeleton /> },
+);
+
 interface AdminPanelTabsProps {
   initialConfig: SystemMaintenanceConfig;
   initialSuggestions: AdminSuggestionsListResultDto;
   initialUsage: UsageDashboardSummaryDto;
   initialAccess?: AdminAccessSummaryDto;
+  initialGovernance?: GitOpsHealthSummaryDto;
 }
 
-type AdminTabKey = 'maintenance' | 'taxonomy' | 'usage' | 'access';
+type AdminTabKey = 'maintenance' | 'taxonomy' | 'usage' | 'access' | 'governance';
 
 export function AdminPanelTabs({
   initialConfig,
   initialSuggestions,
   initialUsage,
   initialAccess,
+  initialGovernance,
 }: AdminPanelTabsProps) {
   const [activeTab, setActiveTab] = React.useState<AdminTabKey>('maintenance');
   const [isTabPending, startTabTransition] = React.useTransition();
@@ -142,6 +150,24 @@ export function AdminPanelTabs({
           )}
           Acessos
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'governance'}
+          onClick={() => selectTab('governance')}
+          className={`inline-flex items-center gap-2 rounded-[var(--radius-md)] px-4 py-2 text-sm font-medium transition-colors ${
+            activeTab === 'governance'
+              ? 'bg-[var(--brand-primary)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          {isTabPending && pendingTab === 'governance' ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Database className="h-4 w-4" aria-hidden="true" />
+          )}
+          GitOps &amp; Escala
+        </button>
       </div>
 
       {activeTab === 'maintenance' ? (
@@ -153,8 +179,10 @@ export function AdminPanelTabs({
         />
       ) : activeTab === 'usage' ? (
         <AdminUsagePanel initialSummary={initialUsage} />
-      ) : (
+      ) : activeTab === 'access' ? (
         <AdminAccessPanel initialSummary={initialAccess} />
+      ) : (
+        <AdminGitOpsPanel initialSummary={initialGovernance} />
       )}
     </div>
   );
