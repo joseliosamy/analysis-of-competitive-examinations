@@ -504,7 +504,21 @@ export class NotebookPlayerService {
       ),
     }));
 
-    const safeIndex = clampIndex(notebook.currentIndex, items.length);
+    const rawIndex = clampIndex(notebook.currentIndex, items.length);
+    let safeIndex = rawIndex;
+    if (items.length > 0 && items[rawIndex]?.status !== 'UNSOLVED') {
+      const nextForward = items.findIndex(
+        (item, idx) => idx > rawIndex && item.status === 'UNSOLVED',
+      );
+      const nextWrap =
+        nextForward >= 0
+          ? nextForward
+          : items.findIndex((item, idx) => idx < rawIndex && item.status === 'UNSOLVED');
+      if (nextWrap >= 0) {
+        safeIndex = nextWrap;
+      }
+    }
+
     const currentItem = items[safeIndex];
     const initialQuestion = currentItem
       ? await this.loadFullQuestion(ctx, currentItem.position, currentItem.questionId)
