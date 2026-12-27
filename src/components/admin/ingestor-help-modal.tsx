@@ -159,6 +159,16 @@ export function IngestorHelpModal({ open, onClose }: IngestorHelpModalProps) {
 
         {activeTab === 'commands' ? (
           <div className="space-y-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+              <p className="font-semibold text-[var(--text-primary)]">Maratona contínua (MARATHON_COLLECT)</p>
+              <p className="mt-1">
+                Executa micro-lotes isolados em rodízio entre as bancas ativas por <strong>2h a 12h</strong>{' '}
+                (reciclando 100% da RAM a cada lote e impedindo suspensão do Windows). Por padrão usa{' '}
+                <strong>0 IA (Dry-AI)</strong> e salva <strong>apenas no PC</strong> para classificar
+                externamente antes de publicar. Encerra sozinha se atingir o tempo, faltar disco livre
+                (&lt; 5 GB) ou ocorrerem N lotes vazios seguidos.
+              </p>
+            </div>
             <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-3">
               <p className="font-semibold text-[var(--text-primary)]">Executar ciclo completo (RUN_CYCLE)</p>
               <p className="mt-1">

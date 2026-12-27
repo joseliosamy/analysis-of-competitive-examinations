@@ -86,6 +86,53 @@ export const spiderResumeArgsSchema = z
 
 export const reportSnapshotArgsSchema = z.object({}).strict();
 
+export const marathonCollectArgsSchema = z
+  .object({
+    maxDurationMinutes: z.coerce.number().int().min(15).max(720).default(600),
+    batchMaxExams: z.coerce.number().int().min(1).max(25).default(10),
+    batchTimeoutMinutes: z.coerce.number().int().min(5).max(45).default(20),
+    cooldownSeconds: z.coerce.number().int().min(10).max(300).default(60),
+    maxConsecutiveEmptyBatches: z.coerce.number().int().min(1).max(10).default(3),
+    minFreeDiskGb: z.coerce.number().min(1).max(50).default(5),
+    boards: z.array(ALLOWED_SPIDER_KEY_ENUM).max(10).optional(),
+    since: z.coerce.number().int().min(1990).max(2100).optional(),
+    discoverLimit: z.coerce.number().int().min(1).max(100).default(30),
+    maxAiCallsPerBatch: z.coerce.number().int().min(0).max(100).default(0),
+    dryAi: z.boolean().default(true),
+    autoPublish: z.boolean().default(false),
+    promoteMedia: z.boolean().default(false),
+    dryRun: z.boolean().default(false),
+  })
+  .strict();
+
+export type MarathonCollectArgs = z.infer<typeof marathonCollectArgsSchema>;
+
+export const MARATHON_PHASES = [
+  'RUNNING_BATCH',
+  'COOLDOWN',
+  'WAITING_NETWORK',
+  'STOPPING',
+  'DONE',
+] as const;
+
+export const marathonProgressSchema = z.object({
+  batchesCompleted: z.number().int().min(0).optional(),
+  currentBatch: z.number().int().min(0).optional(),
+  currentBoard: z.string().max(40).nullable().optional(),
+  elapsedSeconds: z.number().min(0).optional(),
+  remainingSeconds: z.number().min(0).optional(),
+  maxDurationSeconds: z.number().min(0).optional(),
+  examsProcessed: z.number().int().min(0).optional(),
+  questionsExtracted: z.number().int().min(0).optional(),
+  emptyBatchesStreak: z.number().int().min(0).optional(),
+  freeDiskGb: z.number().min(0).nullable().optional(),
+  nextBatchInSeconds: z.number().int().min(0).nullable().optional(),
+  phase: z.enum(MARATHON_PHASES).optional(),
+  stopReason: z.string().max(240).nullable().optional(),
+});
+
+export type MarathonProgress = z.infer<typeof marathonProgressSchema>;
+
 export const enqueueRunInputSchema = z.discriminatedUnion('command', [
   z.object({ command: z.literal('RUN_CYCLE'), args: runCycleArgsSchema.default({
     maxExams: 10,
@@ -94,6 +141,20 @@ export const enqueueRunInputSchema = z.discriminatedUnion('command', [
     promoteMedia: false,
     dryRun: false,
     dryAi: false,
+  }) }),
+  z.object({ command: z.literal('MARATHON_COLLECT'), args: marathonCollectArgsSchema.default({
+    maxDurationMinutes: 600,
+    batchMaxExams: 10,
+    batchTimeoutMinutes: 20,
+    cooldownSeconds: 60,
+    maxConsecutiveEmptyBatches: 3,
+    minFreeDiskGb: 5,
+    discoverLimit: 30,
+    maxAiCallsPerBatch: 0,
+    dryAi: true,
+    autoPublish: false,
+    promoteMedia: false,
+    dryRun: false,
   }) }),
   z.object({ command: z.literal('SPIDER_CANARY'), args: spiderCanaryArgsSchema.default({
     live: false,
@@ -136,6 +197,8 @@ export type WorkerHeartbeatInput = z.infer<typeof workerHeartbeatInputSchema>;
 export const appendRunLogInputSchema = z.object({
   workerId: z.string().trim().min(1).max(80).default('default'),
   chunk: z.string().max(32 * 1024),
+  summaryJson: z.record(z.string(), z.unknown()).optional().nullable(),
+  reportSnapshot: z.record(z.string(), z.unknown()).optional().nullable(),
 });
 
 export type AppendRunLogInput = z.infer<typeof appendRunLogInputSchema>;

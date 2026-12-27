@@ -82,6 +82,11 @@ export const COMMAND_META: Record<
     shortLabel: 'Ciclo',
     description: 'Descobre novas provas, baixa PDFs, extrai, enriquece e valida no Quality Gate.',
   },
+  MARATHON_COLLECT: {
+    label: 'Maratona contínua',
+    shortLabel: 'Maratona',
+    description: 'Executa micro-lotes isolados em rodízio por horas com reciclagem de RAM e 0 IA por padrão.',
+  },
   SPIDER_CANARY: {
     label: 'Testar spiders (Canary)',
     shortLabel: 'Canary',
@@ -286,6 +291,109 @@ export function formatDateTimeShortPtBr(iso: string | null | undefined): string 
     minute: '2-digit',
     second: '2-digit',
   });
+}
+
+export type MarathonPhase =
+  | 'RUNNING_BATCH'
+  | 'COOLDOWN'
+  | 'WAITING_NETWORK'
+  | 'STOPPING'
+  | 'DONE';
+
+export interface ParsedMarathonProgress {
+  batchesCompleted: number;
+  currentBatch: number;
+  currentBoard: string | null;
+  elapsedSeconds: number;
+  remainingSeconds: number;
+  maxDurationSeconds: number;
+  progressPct: number;
+  examsProcessed: number;
+  questionsExtracted: number;
+  emptyBatchesStreak: number;
+  freeDiskGb: number | null;
+  nextBatchInSeconds: number | null;
+  phase: MarathonPhase;
+  stopReason: string | null;
+}
+
+export const MARATHON_PHASE_LABELS: Record<MarathonPhase, string> = {
+  RUNNING_BATCH: 'Executando lote',
+  COOLDOWN: 'Em pausa',
+  WAITING_NETWORK: 'Aguardando rede',
+  STOPPING: 'Encerrando...',
+  DONE: 'Concluída',
+};
+
+export const MARATHON_STOP_REASON_LABELS: Record<string, string> = {
+  DURATION_LIMIT_REACHED: 'Tempo máximo atingido',
+  EMPTY_STREAK: 'Sem novas provas disponíveis',
+  LOW_DISK_SPACE: 'Espaço em disco abaixo do mínimo',
+  ALL_BOARDS_PAUSED: 'Todas as bancas pausadas',
+  CANCELLED_BY_ADMIN: 'Cancelada pelo administrador',
+};
+
+export function parseMarathonProgress(
+  raw: Record<string, unknown> | null | undefined,
+): ParsedMarathonProgress | null {
+  if (!raw) return null;
+  const cmd = asString(raw.command)?.toUpperCase();
+  const hasMarathonField =
+    cmd === 'MARATHON_COLLECT' ||
+    typeof raw.batchesCompleted === 'number' ||
+    typeof raw.maxDurationSeconds === 'number' ||
+    typeof raw.phase === 'string';
+  if (!hasMarathonField) return null;
+
+  const rawPhase = asString(raw.phase)?.toUpperCase();
+  const phase: MarathonPhase =
+    rawPhase === 'RUNNING_BATCH' ||
+    rawPhase === 'COOLDOWN' ||
+    rawPhase === 'WAITING_NETWORK' ||
+    rawPhase === 'STOPPING' ||
+    rawPhase === 'DONE'
+      ? rawPhase
+      : 'RUNNING_BATCH';
+
+  const maxDurationSeconds = asNumber(raw.maxDurationSeconds, 0);
+  const elapsedSeconds = asNumber(raw.elapsedSeconds, 0);
+  const remainingSeconds =
+    raw.remainingSeconds !== undefined
+      ? asNumber(raw.remainingSeconds, 0)
+      : Math.max(0, maxDurationSeconds - elapsedSeconds);
+  const progressPct =
+    phase === 'DONE' && raw.stopReason === 'DURATION_LIMIT_REACHED'
+      ? 100
+      : maxDurationSeconds > 0
+        ? Math.min(100, Math.max(0, (elapsedSeconds / maxDurationSeconds) * 100))
+        : 0;
+
+  return {
+    batchesCompleted: asNumber(raw.batchesCompleted, 0),
+    currentBatch: asNumber(raw.currentBatch, 0),
+    currentBoard: asString(raw.currentBoard),
+    elapsedSeconds,
+    remainingSeconds,
+    maxDurationSeconds,
+    progressPct,
+    examsProcessed: asNumber(raw.examsProcessed, 0),
+    questionsExtracted: asNumber(raw.questionsExtracted, 0),
+    emptyBatchesStreak: asNumber(raw.emptyBatchesStreak, 0),
+    freeDiskGb: asNullableNumber(raw.freeDiskGb),
+    nextBatchInSeconds: asNullableNumber(raw.nextBatchInSeconds),
+    phase,
+    stopReason: asString(raw.stopReason),
+  };
+}
+
+export function formatElapsedHm(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${m.toString().padStart(2, '0')}m`;
+  if (m > 0) return `${m}m ${s.toString().padStart(2, '0')}s`;
+  return `${s}s`;
 }
 
 export type LogLineTone = 'worker' | 'error' | 'warn' | 'success' | 'default';
