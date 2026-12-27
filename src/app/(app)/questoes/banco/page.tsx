@@ -1,7 +1,10 @@
 import type { Metadata } from 'next';
 import { QuestoesWorkspace } from '@/components/questoes/questoes-workspace';
 import { measureServerOp } from '@/lib/perf/measure';
-import { decodeQuestionShortCode } from '@/lib/question-short-link';
+import {
+  decodeQuestionShortCode,
+  parseQuestionPublicId,
+} from '@/lib/question-short-link';
 import { QuestionBankService } from '@/modules/question-bank/service';
 import { requireUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
@@ -24,10 +27,13 @@ export default async function QuestoesBancoPage({ searchParams }: QuestoesBancoP
       searchParams,
     ]);
     const rawQId = Array.isArray(resolvedParams.qId) ? resolvedParams.qId[0] : resolvedParams.qId;
-    const validQuestionId = rawQId ? decodeQuestionShortCode(rawQId) : null;
+    const validPublicId = rawQId ? parseQuestionPublicId(rawQId) : null;
+    const validQuestionId =
+      rawQId && validPublicId === null ? decodeQuestionShortCode(rawQId) : null;
 
     const service = new QuestionBankService(db);
     const initialData = await service.listQuestions(user.id, {
+      publicId: validPublicId ?? undefined,
       questionId: validQuestionId ?? undefined,
       page: 1,
       pageSize: 20,
@@ -36,7 +42,11 @@ export default async function QuestoesBancoPage({ searchParams }: QuestoesBancoP
     return (
       <QuestoesWorkspace
         initialData={initialData}
-        initialQuestionId={validQuestionId ?? undefined}
+        initialQuestionId={
+          validPublicId !== null
+            ? String(validPublicId)
+            : (validQuestionId ?? undefined)
+        }
       />
     );
   });

@@ -218,7 +218,13 @@ export function QuestoesWorkspace({ initialData, initialQuestionId }: QuestoesWo
       setErrorMessage(null);
 
       const params = new URLSearchParams();
-      if (nextQuestionId) params.set('questionId', nextQuestionId);
+      if (nextQuestionId) {
+        if (/^\d+$/.test(nextQuestionId)) {
+          params.set('publicId', nextQuestionId);
+        } else {
+          params.set('questionId', nextQuestionId);
+        }
+      }
       if (nextQ.trim()) params.set('q', nextQ.trim());
       if (nextStatus !== 'ALL') params.set('status', nextStatus);
       if (nextSubject) params.set('subject', nextSubject);
@@ -356,9 +362,9 @@ export function QuestoesWorkspace({ initialData, initialQuestionId }: QuestoesWo
     }
   }, [currentIdx, data.items.length, data.page, data.totalPages, fetchQuestions]);
 
-  const handleCopyQuestionLink = React.useCallback(async (questionId: string) => {
+  const handleCopyQuestionLink = React.useCallback(async (questionIdOrPublicId: string | number) => {
     if (typeof window === 'undefined') return;
-    const shareUrl = `${window.location.origin}${buildQuestionShortPath(questionId)}`;
+    const shareUrl = `${window.location.origin}${buildQuestionShortPath(questionIdOrPublicId)}`;
     let copied = false;
     try {
       if (navigator.clipboard?.writeText) {
@@ -871,7 +877,7 @@ export function QuestoesWorkspace({ initialData, initialQuestionId }: QuestoesWo
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-bold text-blue-600 tabular-nums dark:text-blue-400">
-                      #{item.questionNumber}
+                      #{item.publicId ?? item.questionNumber}
                     </span>
                     <span className="font-semibold text-[var(--text-primary)]">
                       {item.subjectName ?? 'Geral'}
@@ -1053,9 +1059,13 @@ export function QuestoesWorkspace({ initialData, initialQuestionId }: QuestoesWo
                 <div className="flex min-w-0 items-center gap-1.5 text-xs sm:text-sm">
                   <button
                     type="button"
-                    onClick={() => void handleCopyQuestionLink(currentQuestion.questionId)}
+                    onClick={() =>
+                      void handleCopyQuestionLink(
+                        currentQuestion.publicId ?? currentQuestion.questionId,
+                      )
+                    }
                     title="Copiar link reduzido desta questão"
-                    aria-label={`Copiar link reduzido da questão #${currentQuestion.questionNumber}`}
+                    aria-label={`Copiar link reduzido da questão #${currentQuestion.publicId ?? currentQuestion.questionNumber}`}
                     className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 font-bold text-blue-600 tabular-nums transition-colors hover:bg-blue-500/10 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
                   >
                     {linkCopied ? (
@@ -1069,7 +1079,7 @@ export function QuestoesWorkspace({ initialData, initialQuestionId }: QuestoesWo
                         aria-hidden="true"
                       />
                     )}
-                    <span>#{currentQuestion.questionNumber}</span>
+                    <span>#{currentQuestion.publicId ?? currentQuestion.questionNumber}</span>
                     {linkCopied ? (
                       <span className="ml-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                         Copiado!

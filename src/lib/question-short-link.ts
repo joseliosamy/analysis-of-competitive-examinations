@@ -1,5 +1,27 @@
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHORT_UUID_REGEX = /^[A-Za-z0-9_-]{22}$/;
+const PUBLIC_ID_REGEX = /^#?(\d{1,10})$/;
+
+/**
+ * Converte um codigo numerico global (ex.: "100042" ou "#100042") em inteiro positivo seguro.
+ * Retorna null se nao for um public_id numerico valido.
+ */
+export function parseQuestionPublicId(code: string): number | null {
+  const match = PUBLIC_ID_REGEX.exec(code.trim());
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1]!, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 2_147_483_647) {
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Formata o ID numerico global para exibicao na interface (ex.: #100042).
+ */
+export function formatQuestionPublicId(publicId: number): string {
+  return `#${publicId}`;
+}
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -64,7 +86,11 @@ export function decodeQuestionShortCode(code: string): string | null {
 
 /**
  * Gera o caminho relativo reduzido que redireciona para a questao no Banco de Questoes.
+ * Prefere o ID numerico global (`/q/100042`); cai para base64url do UUID quando nao disponivel.
  */
-export function buildQuestionShortPath(questionId: string): string {
-  return `/q/${encodeQuestionShortCode(questionId)}`;
+export function buildQuestionShortPath(questionIdOrPublicId: string | number): string {
+  if (typeof questionIdOrPublicId === 'number' && Number.isSafeInteger(questionIdOrPublicId) && questionIdOrPublicId > 0) {
+    return `/q/${questionIdOrPublicId}`;
+  }
+  return `/q/${encodeQuestionShortCode(String(questionIdOrPublicId))}`;
 }

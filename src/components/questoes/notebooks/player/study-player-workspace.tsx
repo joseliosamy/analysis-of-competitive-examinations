@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LoadingButton } from '@/components/ui/loading-button';
+import { buildQuestionShortPath } from '@/lib/question-short-link';
 import { cn } from '@/lib/utils';
 import {
   QuestionImageGallery,
@@ -428,7 +429,9 @@ function QuestionCardEditor({
 
   const handleCopyQuestionLink = async () => {
     if (typeof window === 'undefined') return;
-    const shareUrl = `${window.location.origin}/questoes/cadernos/${notebookId}?q=${question.questionId}`;
+    const shareUrl = `${window.location.origin}${buildQuestionShortPath(
+      question.publicId ?? question.questionId,
+    )}`;
     let copied = false;
     try {
       if (navigator.clipboard?.writeText) {
@@ -475,7 +478,7 @@ function QuestionCardEditor({
   }, [items]);
 
   const originLine = buildOriginLine(question);
-  const uniqueCode = formatUniqueQuestionCode(question.questionId);
+  const uniqueCode = formatUniqueQuestionCode(question.questionId, question.publicId);
 
   return (
     <div className="space-y-4">

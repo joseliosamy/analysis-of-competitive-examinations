@@ -119,6 +119,9 @@ export const qbQuestions = pgTable(
   'qb_questions',
   {
     id: uuid('id').defaultRandom().primaryKey(),
+    publicId: integer('public_id')
+      .generatedByDefaultAsIdentity({ startWith: 100001 })
+      .notNull(),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -148,6 +151,7 @@ export const qbQuestions = pgTable(
       'qb_questions_difficulty_check',
       sql`${table.difficultyLevel} IS NULL OR ${table.difficultyLevel} IN ('VERY_EASY', 'EASY', 'MEDIUM', 'HARD', 'VERY_HARD')`,
     ),
+    unique('qb_questions_public_id_unique').on(table.publicId),
     index('qb_questions_user_hash_idx').on(table.userId, table.contentHash),
     index('qb_questions_filter_idx').on(
       table.userId,

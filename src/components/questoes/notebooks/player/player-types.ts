@@ -31,6 +31,7 @@ export interface PlayerQuestionUserStateDto {
 export interface PlayerQuestionDto {
   position: number;
   questionId: string;
+  publicId?: number | null;
   questionType: string;
   statement: string;
   options: PlayerQuestionOptionDto[];
@@ -155,10 +156,16 @@ export function formatOptionDisplayKey(key: string, questionType: string): strin
 }
 
 /**
- * Converte um UUID de questao em um codigo numerico unico deterministico de 7 digitos
- * (ex.: `#3206489`), estavel em qualquer caderno sem exigir migration.
+ * Formata o ID numerico global unico da questao (ex.: `#100042`), vindo de
+ * `qb_questions.public_id`. Mantem fallback deterministico apenas se ausente em dados legados.
  */
-export function formatUniqueQuestionCode(questionId: string): string {
+export function formatUniqueQuestionCode(
+  questionId: string,
+  publicId?: number | null,
+): string {
+  if (typeof publicId === 'number' && Number.isSafeInteger(publicId) && publicId > 0) {
+    return `#${publicId}`;
+  }
   const cleanHex = questionId.replace(/-/g, '').slice(0, 8);
   const parsed = Number.parseInt(cleanHex, 16);
   if (!Number.isFinite(parsed)) return `#${cleanHex.toUpperCase() || '0000000'}`;

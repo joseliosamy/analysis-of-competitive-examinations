@@ -288,6 +288,7 @@ export class NotebookPlayerService {
       this.db
         .select({
           id: qbQuestions.id,
+          publicId: qbQuestions.publicId,
           questionType: qbQuestions.questionType,
           statement: qbQuestions.statement,
           optionsJson: qbQuestions.optionsJson,
@@ -409,6 +410,7 @@ export class NotebookPlayerService {
     return {
       position,
       questionId: q.id,
+      publicId: q.publicId,
       questionType: q.questionType,
       statement: q.statement,
       options: normalizeQuestionOptions(q.optionsJson, q.questionType),
