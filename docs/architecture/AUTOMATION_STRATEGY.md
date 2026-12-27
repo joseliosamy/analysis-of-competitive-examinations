@@ -1,6 +1,6 @@
 # Estratégia de Automação Segura — Ingestão Histórica de Provas
 
-> **Status:** Aprovado | **Ondas 1 e 2:** Implementadas em `services/local-ingestor/`  
+> **Status:** Aprovado | **Ondas 1, 2 e 3:** Implementadas em `services/local-ingestor/`  
 > **Escopo:** Automação ponta-a-ponta do pipeline local-first + GitOps para coleta, extração, validação de qualidade e publicação contínua de provas públicas de concursos brasileiros.
 
 ---
@@ -124,6 +124,24 @@ Garantias adicionadas na Onda 2 (`services/local-ingestor/`):
 - **Cascata espacial no `extractor_bridge.py`:** preserva o caminho nativo Cebraspe, compara candidato `pdfplumber_native` vs `pymupdf_spatial` pelo melhor score determinístico e mantém fallback espacial para gabaritos.
 - **Pairer multi-caderno/multi-cargo (`pairer.py`):** algarismos romanos (`Tipo I..V`), cores, codinomes (`Alfa/Beta/Gama/Delta`), letras, turnos e escolaridade com penalização explícita de conflitos e `plan_all_booklet_key_pairs()`.
 
+### Verificação de Fontes e Canary Tests (Onda 3)
+
+```powershell
+# Executa Spider Canary Tests (offline, 10 fontes)
+services\local-ingestor\.venv\Scripts\ingestor.exe spider-canary
+
+# Checagem live educada (1 requisição por index_url respeitando robots.txt) com auto-pausa isolada
+services\local-ingestor\.venv\Scripts\ingestor.exe spider-canary --live
+
+# Reativar um spider pausado (ou --all para todos)
+services\local-ingestor\.venv\Scripts\ingestor.exe spider-resume --spider vunesp
+```
+
+Fontes registradas em `spiders/registry.py` (`SPIDER_REGISTRY`):
+- **Camada 1 — 8 Bancas Oficiais:** `cebraspe`, `fgv`, `fcc`, `vunesp`, `cesgranrio`, `ibfc`, `aocp`, `quadrix`.
+- **Camada 2 — 2 Agregadores Públicos Abertos (zero login, zero bypass):** `pci_public`, `gov_archive` (com inferência da banca oficial para deduplicação natural de `exam_key` contra a Camada 1).
+- **Saúde e Auto-Pausa (`spider_health`):** 1ª falha marca `DEGRADED`; após `SPIDER_AUTO_PAUSE_FAILURES` (padrão `2`) ou falha em canary, o conector é pausado isoladamente por `SPIDER_AUTO_PAUSE_HOURS` (padrão `168h` / 7 dias) e pulado automaticamente no `run-cycle`.
+
 ### Exemplos de Agendamento Local
 
 - **Windows Task Scheduler (recomendado para máquina local):**
@@ -148,6 +166,6 @@ Garantias adicionadas na Onda 2 (`services/local-ingestor/`):
 | --- | --- | --- | --- |
 | **Onda 1** | **Fechar o Loop Autônomo Ponta-a-Ponta:** `ingestor run-cycle`, Quality Score Gate `0..100`, DLQ com backoff, lockfile anti-sobreposição, `ingestor report` e agendamento local seguro. | **Concluída** | Os scores por dimensão, filas `NEEDS_REVIEW` e falhas em `DLQ` passam a medir objetivamente exatamente onde o extrator atual perde pontos, guiando a Onda 2 com dados reais. |
 | **Onda 2** | **Extrator Universal de Layout + OCR Local Robusto + Golden Regression Suite:** ordenação espacial de 2 colunas/híbrido via PyMuPDF, OCR local com ordenação de boxes e retry `300 DPI`, suíte fixa de 15 cenários (`ingestor verify-golden`, incl. INSS 2016 real) e `pairer.py` multi-caderno/multi-cargo com penalização de conflitos. | **Concluída** | Uma vez que o núcleo de extração alcançou 15/15 na suíte Golden com score médio `100/100`, adicionar novas bancas na Onda 3 passa a exigir apenas conectores de descoberta leves e *canary tests*. |
-| **Onda 3** | **Expansão Controlada de Fontes:** spiders para `FCC`, `VUNESP`, `Cesgranrio`, `IBFC`, `AOCP` e `Quadrix` + 1–2 agregadores públicos abertos + *Spider Canary Tests* semanais com auto-pausa isolada. | Planejada | Com volume real de múltiplas bancas rodando em ciclo diário, o maior volume residual de quarentena passa a ser questões com figuras/tabelas/gráficos, justificando a Onda 4. |
+| **Onda 3** | **Expansão Controlada de Fontes:** `SPIDER_REGISTRY` com 8 bancas oficiais (`CEBRASPE`, `FGV`, `FCC`, `VUNESP`, `Cesgranrio`, `IBFC`, `AOCP`, `Quadrix`) + 2 agregadores públicos abertos (`pci_public`, `gov_archive`) + *Spider Canary Tests* semanais (`ingestor spider-canary`) com auto-pausa isolada (`spider_health`). | **Concluída** | Com 10 fontes públicas alimentando o ciclo diário, o principal resíduo em quarentena passa a ser questões com figuras/tabelas/gráficos, justificando o upload automático R2 da Onda 4. |
 | **Onda 4** | **Pipeline de Imagens e Gráficos (R2 + Player):** upload automático dos recortes WebP da quarentena para Cloudflare R2, referência via `IMAGE_REF` em `materials` e renderização responsiva com zoom no `/questoes/cadernos/[notebookId]`. | Planejada | Com cobertura textual e visual escalando, a última fronteira é a governança operacional de longo prazo e o controle de armazenamento na nuvem. |
 | **Onda 5** | **Governança, Deduplicação Contínua e Escala:** reconciliação periódica de `taxonomy_suggestions`, limpeza (*pruning*) de telemetria antiga (`> 90` dias) para proteger o limite de `512 MB` do Neon e painel de saúde GitOps no `/admin`. | Planejada | Consolida operação contínua de baixo custo e baixa manutenção em escala nacional. |
