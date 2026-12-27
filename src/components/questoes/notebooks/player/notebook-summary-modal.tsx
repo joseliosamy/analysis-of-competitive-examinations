@@ -172,7 +172,7 @@ function NotebookSummaryContent({
           <h3 className="text-xs font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
             Desempenho por matéria
           </h3>
-          <div className="max-h-56 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
+          <div className="scroll-stable max-h-56 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)]">
                 <tr>

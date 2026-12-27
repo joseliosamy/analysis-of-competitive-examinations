@@ -694,7 +694,7 @@ export function TaxonomyManager({ initialTree }: TaxonomyManagerProps) {
                   Nenhuma matéria ou assunto encontrado para &ldquo;{searchQuery.trim()}&rdquo;.
                 </p>
               ) : (
-                <ul className="m-0 max-h-60 space-y-1.5 overflow-y-auto p-0">
+                <ul className="scroll-stable m-0 max-h-60 space-y-1.5 overflow-y-auto p-0">
                   {searchResults.map((item) => (
                     <li key={`${item.kind}-${item.id}`} className="list-none">
                       <button

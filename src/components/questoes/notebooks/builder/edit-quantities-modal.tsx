@@ -144,7 +144,7 @@ function EditQuantitiesInner({
           <p className="text-xs font-semibold text-[var(--text-primary)]">
             Distribuição por matéria (prévia)
           </p>
-          <ul className="max-h-40 space-y-1.5 overflow-y-auto pr-1 text-xs">
+          <ul className="scroll-stable max-h-40 space-y-1.5 overflow-y-auto pr-1 text-xs">
             {subjectBreakdown.map((item) => {
               const pct = totalFound > 0 ? Math.round((item.count / totalFound) * 100) : 0;
               return (

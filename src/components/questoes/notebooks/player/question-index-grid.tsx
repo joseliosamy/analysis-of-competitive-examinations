@@ -157,7 +157,7 @@ export function QuestionIndexGrid({
           Nenhuma questão neste filtro.
         </p>
       ) : (
-        <div className="grid max-h-[420px] grid-cols-5 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-6 lg:grid-cols-5">
+        <div className="scroll-stable grid max-h-[420px] grid-cols-5 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-6 lg:grid-cols-5">
           {filteredItems.map((item) => (
             <QuestionIndexCell
               key={item.questionId}

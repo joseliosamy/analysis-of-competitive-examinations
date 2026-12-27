@@ -350,7 +350,7 @@ export function QuestionViewer({
       aria-modal="true"
       aria-label={`Visualizador da Questão ${question.questionNumber}`}
       onClick={onClose}
-      className="fixed inset-0 z-[60] overflow-y-auto bg-[var(--bg-canvas)]/95 px-2.5 py-3 backdrop-blur-sm sm:px-5 sm:py-5"
+      className="scroll-stable fixed inset-0 z-[60] overflow-y-auto bg-[var(--bg-canvas)]/95 px-2.5 py-3 backdrop-blur-sm sm:px-5 sm:py-5"
     >
       <div
         onClick={(ev) => ev.stopPropagation()}

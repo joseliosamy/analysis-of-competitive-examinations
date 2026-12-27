@@ -708,7 +708,7 @@ export function NotebookBuilderWorkspace({
             ) : null}
           </header>
 
-          <div className="max-h-[460px] flex-1 overflow-y-auto p-3">
+          <div className="scroll-stable max-h-[460px] flex-1 overflow-y-auto p-3">
             {currentTreeData ? (
               <CatalogTreeList
                 nodes={currentTreeData.nodes}
@@ -831,7 +831,7 @@ export function NotebookBuilderWorkspace({
           </div>
 
           {/* Lista rolavel de chips */}
-          <div className="max-h-[260px] min-h-[160px] flex-1 overflow-y-auto p-3">
+          <div className="scroll-stable max-h-[260px] min-h-[160px] flex-1 overflow-y-auto p-3">
             {activeChips.length === 0 ? (
               <p className="py-8 text-center text-xs text-[var(--text-secondary)]">
                 Nenhum filtro aplicado. Todas as questões disponíveis serão consideradas.

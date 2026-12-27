@@ -233,6 +233,10 @@ Toda nova feature, rota ou refatoração do Concurso Analytics deve seguir obrig
    - Campos de busca e auto-save devem aplicar **debounce** (`400–600ms`) e cancelar requisições obsoletas com `AbortController`.
    - Listas com mais de `30` itens (ex.: grades de 50–120 questões) devem isolar linhas em componentes `React.memo` com callbacks estáveis (`useCallback`) e derivações memoizadas (`useMemo`).
    - Gráficos, modais avançados, visualizadores extensos e abas secundárias pesadas devem ser carregados sob demanda com `next/dynamic` e skeleton de altura equivalente.
+   - **Estabilidade Global de Scroll (`0px` layout shift):**
+     - Usar sempre `w-full` / `inset-x-0` em cabeçalhos fixos, barras globais e banners (proibido `100vw` / `w-screen` para layout).
+     - Manter `scrollbar-gutter: stable;` e `overflow-x: clip;` no `html` (`src/app/globals.css`) e aplicar a classe `.scroll-stable` em qualquer painel interno com `overflow-y: auto` para evitar deslocamentos horizontais quando a barra de rolagem aparecer/desaparecer.
+     - Validar abertura/fechamento de modais e transições entre telas curtas e longas garantindo `deltaX === 0px` no cabeçalho e no container principal.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

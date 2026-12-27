@@ -170,7 +170,7 @@ export function ImportHistoryPanel({ history, onRefresh }: ImportHistoryPanelPro
               ) : null}
             </dl>
 
-            <div className="max-h-60 space-y-1.5 overflow-y-auto">
+            <div className="scroll-stable max-h-60 space-y-1.5 overflow-y-auto">
               <p className="font-semibold text-[var(--text-primary)]">
                 Itens ({selectedDetail.items.length})
               </p>

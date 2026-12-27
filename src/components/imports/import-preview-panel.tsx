@@ -269,7 +269,7 @@ export function ImportPreviewPanel({
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                 Relatório de Validação ({preview.issues.length} ocorrência(s))
               </h3>
-              <ul className="m-0 max-h-64 space-y-2 overflow-y-auto p-0">
+              <ul className="scroll-stable m-0 max-h-64 space-y-2 overflow-y-auto p-0">
                 {preview.issues.map((issue, idx) => (
                   <li
                     key={`${issue.code}-${issue.fieldPath}-${idx}`}

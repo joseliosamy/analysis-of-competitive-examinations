@@ -222,7 +222,7 @@ function LoadPresetTabs({
             Você ainda não salvou nenhum filtro.
           </p>
         ) : (
-          <ul className="max-h-72 space-y-2 overflow-y-auto pr-1">
+          <ul className="scroll-stable max-h-72 space-y-2 overflow-y-auto pr-1">
             {presets.map((p) => (
               <li
                 key={p.id}
@@ -261,7 +261,7 @@ function LoadPresetTabs({
           Nenhum caderno ativo encontrado para copiar filtros.
         </p>
       ) : (
-        <ul className="max-h-72 space-y-2 overflow-y-auto pr-1">
+        <ul className="scroll-stable max-h-72 space-y-2 overflow-y-auto pr-1">
           {notebooks.map((nb) => (
             <li
               key={nb.id}
