@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -19,6 +20,11 @@ import type {
   NeonStorageStatus,
   TelemetryPruneResultDto,
 } from '@/modules/governance/types';
+
+const AdminIngestorControlSection = dynamic(
+  () => import('./admin-ingestor-control-section').then((m) => m.AdminIngestorControlSection),
+  { loading: () => <CardBlockSkeleton /> },
+);
 
 interface AdminGitOpsPanelProps {
   initialSummary?: GitOpsHealthSummaryDto;
@@ -210,6 +216,9 @@ export function AdminGitOpsPanel({ initialSummary }: AdminGitOpsPanelProps) {
 
   return (
     <div className="space-y-6">
+      {/* Plano de Controle Remoto do Local Ingestor (Etapa 3) */}
+      <AdminIngestorControlSection />
+
       {errorMsg ? (
         <div
           role="alert"
@@ -369,7 +378,7 @@ export function AdminGitOpsPanel({ initialSummary }: AdminGitOpsPanelProps) {
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
             <p className="text-xs text-[var(--text-secondary)]">Eventos de integração</p>
             <p className="mt-1 text-lg font-bold text-[var(--text-primary)] tabular-nums">
@@ -386,6 +395,12 @@ export function AdminGitOpsPanel({ initialSummary }: AdminGitOpsPanelProps) {
             <p className="text-xs text-[var(--text-secondary)]">Rascunhos JSONB (jobs)</p>
             <p className="mt-1 text-lg font-bold text-[var(--text-primary)] tabular-nums">
               {summary.pruningCandidates.processingJobDraftsCount}
+            </p>
+          </div>
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+            <p className="text-xs text-[var(--text-secondary)]">Execuções remotas</p>
+            <p className="mt-1 text-lg font-bold text-[var(--text-primary)] tabular-nums">
+              {summary.pruningCandidates.remoteRunsCount}
             </p>
           </div>
         </div>
@@ -423,8 +438,9 @@ export function AdminGitOpsPanel({ initialSummary }: AdminGitOpsPanelProps) {
               {lastPruneResult.dryRun ? 'Simulação concluída:' : 'Pruning concluído:'}
             </strong>{' '}
             {lastPruneResult.usageEventsDeleted} evento(s) de uso,{' '}
-            {lastPruneResult.pageAccessEventsDeleted} acesso(s) e{' '}
-            {lastPruneResult.processingJobDraftsCompacted} payload(s) de job{' '}
+            {lastPruneResult.pageAccessEventsDeleted} acesso(s),{' '}
+            {lastPruneResult.processingJobDraftsCompacted} payload(s) de job e{' '}
+            {lastPruneResult.remoteRunsDeleted} execução(ões) remota(s){' '}
             {lastPruneResult.dryRun ? 'seriam processados' : 'processados'} (corte &lt;{' '}
             {formatDatePtBr(lastPruneResult.cutoffIso)}).
           </div>
