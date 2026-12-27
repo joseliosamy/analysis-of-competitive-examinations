@@ -79,18 +79,23 @@ export async function DELETE(
   if (notebookId instanceof NextResponse) return notebookId;
 
   try {
+    const { searchParams } = new URL(request.url);
+    const permanent = searchParams.get('permanent') === 'true';
     const db = await getDb();
     const service = new StudyNotebooksService(db);
-    const result = await service.softDeleteNotebook(
-      { tenantId: auth.context.user.id, userId: auth.context.user.id },
-      notebookId,
-    );
+    const ctx = { tenantId: auth.context.user.id, userId: auth.context.user.id };
+    const result = permanent
+      ? await service.permanentlyDeleteNotebook(ctx, notebookId)
+      : await service.softDeleteNotebook(ctx, notebookId);
 
     return NextResponse.json(
       { ok: true, data: result },
       { status: 200, headers: NOTEBOOKS_API_HEADERS },
     );
   } catch (err) {
-    return handleNotebooksApiError(err, 'Não foi possível mover o caderno para a lixeira.');
+    return handleNotebooksApiError(
+      err,
+      'Não foi possível excluir o caderno.',
+    );
   }
 }

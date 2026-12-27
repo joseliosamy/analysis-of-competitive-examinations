@@ -51,18 +51,23 @@ export async function DELETE(
   if (folderId instanceof NextResponse) return folderId;
 
   try {
+    const { searchParams } = new URL(request.url);
+    const permanent = searchParams.get('permanent') === 'true';
     const db = await getDb();
     const service = new StudyNotebooksService(db);
-    const result = await service.softDeleteFolder(
-      { tenantId: auth.context.user.id, userId: auth.context.user.id },
-      folderId,
-    );
+    const ctx = { tenantId: auth.context.user.id, userId: auth.context.user.id };
+    const result = permanent
+      ? await service.permanentlyDeleteFolder(ctx, folderId)
+      : await service.softDeleteFolder(ctx, folderId);
 
     return NextResponse.json(
       { ok: true, data: result },
       { status: 200, headers: NOTEBOOKS_API_HEADERS },
     );
   } catch (err) {
-    return handleNotebooksApiError(err, 'Não foi possível mover a pasta para a lixeira.');
+    return handleNotebooksApiError(
+      err,
+      'Não foi possível excluir a pasta.',
+    );
   }
 }

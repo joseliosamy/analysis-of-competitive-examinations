@@ -238,6 +238,262 @@ export class StudyNotebooksService {
     return deleted;
   }
 
+  async restoreFolder(ctx: NotebookTenantContext, folderId: string) {
+    const now = new Date();
+    const restored = await withTransaction(this.db, async (tx) => {
+      const [folder] = await tx
+        .update(studyFolders)
+        .set({ deletedAt: null, updatedAt: now })
+        .where(
+          and(
+            eq(studyFolders.id, folderId),
+            eq(studyFolders.tenantId, ctx.tenantId),
+            eq(studyFolders.userId, ctx.userId),
+          ),
+        )
+        .returning({
+          id: studyFolders.id,
+          name: studyFolders.name,
+          icon: studyFolders.icon,
+          deletedAt: studyFolders.deletedAt,
+          createdAt: studyFolders.createdAt,
+          updatedAt: studyFolders.updatedAt,
+        });
+
+      if (!folder) return null;
+
+      await tx
+        .update(studyNotebooks)
+        .set({ deletedAt: null, updatedAt: now })
+        .where(
+          and(
+            eq(studyNotebooks.folderId, folderId),
+            eq(studyNotebooks.tenantId, ctx.tenantId),
+            eq(studyNotebooks.userId, ctx.userId),
+            isNotNull(studyNotebooks.deletedAt),
+          ),
+        );
+
+      return folder;
+    });
+
+    if (!restored) {
+      throw new NotebookDomainError('NOT_FOUND', 'Pasta não encontrada.', 404);
+    }
+
+    invalidateTenantNotebooksCache(ctx.tenantId);
+    return restored;
+  }
+
+  async permanentlyDeleteFolder(ctx: NotebookTenantContext, folderId: string) {
+    const [deleted] = await this.db
+      .delete(studyFolders)
+      .where(
+        and(
+          eq(studyFolders.id, folderId),
+          eq(studyFolders.tenantId, ctx.tenantId),
+          eq(studyFolders.userId, ctx.userId),
+        ),
+      )
+      .returning({ id: studyFolders.id });
+
+    if (!deleted) {
+      throw new NotebookDomainError('NOT_FOUND', 'Pasta não encontrada.', 404);
+    }
+
+    invalidateTenantNotebooksCache(ctx.tenantId);
+    return { id: deleted.id, deletedPermanently: true };
+  }
+
+  async getFolderById(ctx: NotebookTenantContext, folderId: string) {
+    const [folder] = await this.db
+      .select({
+        id: studyFolders.id,
+        name: studyFolders.name,
+        icon: studyFolders.icon,
+        deletedAt: studyFolders.deletedAt,
+        createdAt: studyFolders.createdAt,
+        updatedAt: studyFolders.updatedAt,
+      })
+      .from(studyFolders)
+      .where(
+        and(
+          eq(studyFolders.id, folderId),
+          eq(studyFolders.tenantId, ctx.tenantId),
+          eq(studyFolders.userId, ctx.userId),
+          isNull(studyFolders.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!folder) {
+      throw new NotebookDomainError('NOT_FOUND', 'Pasta não encontrada.', 404);
+    }
+    return folder;
+  }
+
+  async getTrashCount(ctx: NotebookTenantContext): Promise<number> {
+    const [folderCountRows, nbCountRows] = await Promise.all([
+      this.db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(studyFolders)
+        .where(
+          and(
+            eq(studyFolders.tenantId, ctx.tenantId),
+            eq(studyFolders.userId, ctx.userId),
+            isNotNull(studyFolders.deletedAt),
+          ),
+        ),
+      this.db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(studyNotebooks)
+        .where(
+          and(
+            eq(studyNotebooks.tenantId, ctx.tenantId),
+            eq(studyNotebooks.userId, ctx.userId),
+            isNotNull(studyNotebooks.deletedAt),
+          ),
+        ),
+    ]);
+
+    return Number(folderCountRows[0]?.total ?? 0) + Number(nbCountRows[0]?.total ?? 0);
+  }
+
+  async listTrashSummary(ctx: NotebookTenantContext) {
+    const [deletedFolders, deletedNotebooks, allFolders] = await Promise.all([
+      this.db
+        .select({
+          id: studyFolders.id,
+          name: studyFolders.name,
+          icon: studyFolders.icon,
+          deletedAt: studyFolders.deletedAt,
+          createdAt: studyFolders.createdAt,
+          updatedAt: studyFolders.updatedAt,
+        })
+        .from(studyFolders)
+        .where(
+          and(
+            eq(studyFolders.tenantId, ctx.tenantId),
+            eq(studyFolders.userId, ctx.userId),
+            isNotNull(studyFolders.deletedAt),
+          ),
+        )
+        .orderBy(desc(studyFolders.deletedAt)),
+      this.db
+        .select({
+          id: studyNotebooks.id,
+          folderId: studyNotebooks.folderId,
+          name: studyNotebooks.name,
+          filtersJson: studyNotebooks.filtersJson,
+          totalQuestions: studyNotebooks.totalQuestions,
+          currentIndex: studyNotebooks.currentIndex,
+          deletedAt: studyNotebooks.deletedAt,
+          createdAt: studyNotebooks.createdAt,
+          updatedAt: studyNotebooks.updatedAt,
+        })
+        .from(studyNotebooks)
+        .where(
+          and(
+            eq(studyNotebooks.tenantId, ctx.tenantId),
+            eq(studyNotebooks.userId, ctx.userId),
+            isNotNull(studyNotebooks.deletedAt),
+          ),
+        )
+        .orderBy(desc(studyNotebooks.deletedAt)),
+      this.db
+        .select({
+          id: studyFolders.id,
+          name: studyFolders.name,
+          deletedAt: studyFolders.deletedAt,
+        })
+        .from(studyFolders)
+        .where(and(eq(studyFolders.tenantId, ctx.tenantId), eq(studyFolders.userId, ctx.userId))),
+    ]);
+
+    const folderNameById = new Map(allFolders.map((f) => [f.id, f.name]));
+    const folderNbCounts = new Map<string, { count: number; totalQuestions: number }>();
+    for (const nb of deletedNotebooks) {
+      const cur = folderNbCounts.get(nb.folderId) ?? { count: 0, totalQuestions: 0 };
+      cur.count += 1;
+      cur.totalQuestions += nb.totalQuestions;
+      folderNbCounts.set(nb.folderId, cur);
+    }
+
+    return {
+      folders: deletedFolders.map((f) => ({
+        ...f,
+        notebooksCount: folderNbCounts.get(f.id)?.count ?? 0,
+        totalQuestions: folderNbCounts.get(f.id)?.totalQuestions ?? 0,
+      })),
+      notebooks: deletedNotebooks.map((nb) => ({
+        ...nb,
+        folderName: folderNameById.get(nb.folderId) ?? 'Pasta removida',
+      })),
+      totalCount: deletedFolders.length + deletedNotebooks.length,
+    };
+  }
+
+  async listNotebooksWithProgress(
+    ctx: NotebookTenantContext,
+    options?: { folderId?: string },
+  ) {
+    const notebooks = await this.listNotebooks(ctx, { folderId: options?.folderId });
+    if (notebooks.length === 0) return [];
+
+    const notebookIds = notebooks.map((n) => n.id);
+    const notebookUuidList = sql.join(
+      notebookIds.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    );
+
+    const hasUqs = sql`EXISTS (
+      SELECT 1 FROM ${userQuestionStates} uqs
+      WHERE uqs.tenant_id = ${ctx.tenantId}::uuid
+        AND uqs.user_id = ${ctx.userId}::uuid
+        AND uqs.question_id = sni.question_id
+        AND uqs.attempts_count > 0
+        AND uqs.last_is_correct IS NOT NULL
+    )`;
+    const hasUqr = sql`EXISTS (
+      SELECT 1 FROM ${qbQuestionOccurrences} occ
+      INNER JOIN ${userQuestionResponses} uqr
+        ON uqr.source_question_id = occ.legacy_exam_question_id
+      WHERE occ.question_id = sni.question_id
+        AND uqr.user_id = ${ctx.userId}::uuid
+        AND uqr.answer_state = 'ANSWERED'
+    )`;
+    const hasExam = sql`EXISTS (
+      SELECT 1 FROM ${qbQuestionOccurrences} occ
+      INNER JOIN ${examQuestions} eq ON eq.id = occ.legacy_exam_question_id
+      WHERE occ.question_id = sni.question_id
+        AND eq.user_id = ${ctx.userId}::uuid
+        AND eq.answer_state = 'ANSWERED'
+        AND eq.is_void = false
+        AND eq.official_answer IS NOT NULL
+    )`;
+
+    const execResult = (await this.db.execute(sql`
+      SELECT
+        sni.notebook_id,
+        count(*) FILTER (WHERE ${hasUqs} OR ${hasUqr} OR ${hasExam})::int AS solved_count
+      FROM ${studyNotebookItems} sni
+      WHERE sni.notebook_id IN (${notebookUuidList})
+      GROUP BY sni.notebook_id
+    `)) as {
+      rows?: Array<{ notebook_id: string; solved_count: number }>;
+    };
+
+    const solvedByNb = new Map<string, number>();
+    for (const r of execResult.rows ?? []) {
+      solvedByNb.set(r.notebook_id, Number(r.solved_count ?? 0));
+    }
+
+    return notebooks.map((nb) => ({
+      ...nb,
+      solvedCount: solvedByNb.get(nb.id) ?? 0,
+    }));
+  }
+
   /**
    * Desempenho sob demanda de uma pasta ("Carregar desempenho"), retornando `accuracyPct: null`
    * quando o denominador for zero (BR-008).
@@ -651,6 +907,26 @@ export class StudyNotebooksService {
 
     invalidateTenantNotebooksCache(ctx.tenantId);
     return deleted;
+  }
+
+  async permanentlyDeleteNotebook(ctx: NotebookTenantContext, notebookId: string) {
+    const [deleted] = await this.db
+      .delete(studyNotebooks)
+      .where(
+        and(
+          eq(studyNotebooks.id, notebookId),
+          eq(studyNotebooks.tenantId, ctx.tenantId),
+          eq(studyNotebooks.userId, ctx.userId),
+        ),
+      )
+      .returning({ id: studyNotebooks.id });
+
+    if (!deleted) {
+      throw new NotebookDomainError('NOT_FOUND', 'Caderno não encontrado.', 404);
+    }
+
+    invalidateTenantNotebooksCache(ctx.tenantId);
+    return { id: deleted.id, deletedPermanently: true };
   }
 
   async restoreNotebook(
