@@ -1,6 +1,6 @@
 # Estratégia de Automação Segura — Ingestão Histórica de Provas
 
-> **Status:** Aprovado | **Ondas 1, 2, 3 e 4:** Implementadas (`services/local-ingestor/` + Study Player Next.js)  
+> **Status:** Aprovado | **Todas as 5 Ondas Concluídas** (`services/local-ingestor/` + Next.js `/admin` + Study Player)  
 > **Escopo:** Automação ponta-a-ponta do pipeline local-first + GitOps para coleta, extração, validação de qualidade e publicação contínua de provas públicas de concursos brasileiros.
 
 ---
@@ -163,6 +163,24 @@ Garantias:
 - **Upload idempotente sem SDK pesado:** assinatura AWS SigV4 via stdlib Python (`r2_uploader.py`), `HEAD` antes do `PUT` e `Cache-Control: public, max-age=31536000, immutable`.
 - **Renderização segura no Study Player:** `QuestionImageGallery` valida URLs (`https://` ou `/`), exibe fallback com retry e abre lightbox acessível com zoom (`100%`–`250%`, `Escape`, `.scroll-stable`).
 
+### Governança, Reconciliação e Pruning de Telemetria (Onda 5)
+
+```powershell
+# Reconciliar sugestões de taxonomia contra o catálogo canônico e consolidar duplicatas
+services\local-ingestor\.venv\Scripts\ingestor.exe reconcile-taxonomy
+
+# Pruning semanal de telemetria > 90 dias (protege o limite de 512 MB do Neon)
+curl -X POST https://analysis-of-competitive-examination.vercel.app/api/internal/prune-telemetry `
+  -H "Authorization: Bearer $INGESTION_API_TOKEN" `
+  -H "Content-Type: application/json" `
+  -d '{"retentionDays": 90, "dryRun": false}'
+```
+
+Recursos entregues:
+- **Reconciliador de Taxonomia (`taxonomy_reconciler.py`):** auto-merge normalizado contra `catalog_snapshot.json`, consolidação de duplicatas somando `occurrences` e ranking priorizado em `reports/taxonomy_reconciliation.json`.
+- **Serviço de Governança (`TelemetryGovernanceService`):** `GET /api/admin/governance`, `POST /api/admin/governance/prune` e `POST /api/internal/prune-telemetry` com remoção segura de `integration_usage_events` / `page_access_events` antigos e compactação de `draft_payload_json` apenas em `processing_jobs` terminais (`COMMITTED`/`FAILED`).
+- **Aba `/admin → GitOps & Escala`:** barra de uso do Neon `512 MB` (cor + ícone + rótulo WCAG AA), KPIs de escala, simulação/execução de pruning e tabela das últimas provas ingeridas via GitOps.
+
 ### Exemplos de Agendamento Local
 
 - **Windows Task Scheduler (recomendado para máquina local):**
@@ -189,4 +207,4 @@ Garantias:
 | **Onda 2** | **Extrator Universal de Layout + OCR Local Robusto + Golden Regression Suite:** ordenação espacial de 2 colunas/híbrido via PyMuPDF, OCR local com ordenação de boxes e retry `300 DPI`, suíte fixa de 15 cenários (`ingestor verify-golden`, incl. INSS 2016 real) e `pairer.py` multi-caderno/multi-cargo com penalização de conflitos. | **Concluída** | Uma vez que o núcleo de extração alcançou 15/15 na suíte Golden com score médio `100/100`, adicionar novas bancas na Onda 3 passa a exigir apenas conectores de descoberta leves e *canary tests*. |
 | **Onda 3** | **Expansão Controlada de Fontes:** `SPIDER_REGISTRY` com 8 bancas oficiais (`CEBRASPE`, `FGV`, `FCC`, `VUNESP`, `Cesgranrio`, `IBFC`, `AOCP`, `Quadrix`) + 2 agregadores públicos abertos (`pci_public`, `gov_archive`) + *Spider Canary Tests* semanais (`ingestor spider-canary`) com auto-pausa isolada (`spider_health`). | **Concluída** | Com 10 fontes públicas alimentando o ciclo diário, o principal resíduo em quarentena passa a ser questões com figuras/tabelas/gráficos, justificando o upload automático R2 da Onda 4. |
 | **Onda 4** | **Pipeline de Imagens e Gráficos (R2 + Player):** uploader S3-compatível SigV4 para Cloudflare R2 (`r2_uploader.py`), promotor `promote-media` reintegrando recortes WebP como `IMAGE_REF` no JSON v2.0 e `QuestionImageGallery` com zoom acessível (`100%`–`250%`) no `/questoes/cadernos/[notebookId]`. | **Concluída** | Com cobertura textual e visual completas e automáticas, a última fronteira é a governança operacional de longo prazo e a proteção contínua do orçamento `512 MB` do Neon na Onda 5. |
-| **Onda 5** | **Governança, Deduplicação Contínua e Escala:** reconciliação periódica de `taxonomy_suggestions`, limpeza (*pruning*) de telemetria antiga (`> 90` dias) para proteger o limite de `512 MB` do Neon e painel de saúde GitOps no `/admin`. | Planejada | Consolida operação contínua de baixo custo e baixa manutenção em escala nacional. |
+| **Onda 5** | **Governança, Deduplicação Contínua e Escala:** reconciliador `ingestor reconcile-taxonomy`, serviço `TelemetryGovernanceService` com pruning seguro `> 90d` (`POST /api/internal/prune-telemetry`), compactação de `draft_payload_json` e aba **`/admin → GitOps & Escala`** monitorando o limite de `512 MB` do Neon. | **Concluída** | Pipeline autônomo completo em operação contínua de baixo custo e baixa manutenção em escala nacional. |

@@ -13,6 +13,7 @@ const eslintConfig = [
       '.tmp/**',
       'poc/**',
       'services/extractor/.venv/**',
+      'services/local-ingestor/.venv/**',
     ],
   },
   ...nextVitals,
