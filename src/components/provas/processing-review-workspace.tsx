@@ -1627,6 +1627,7 @@ export function ProcessingReviewWorkspace({
                 onMarkRemainingBlank={handleMarkRemainingBlank}
                 canUndo={canUndoAnswer}
                 onUndo={handleUndoAnswer}
+                autoFocusOnMount={initialAnswerSubMode === 'grid'}
                 autoSaveLabel={
                   isBackgroundClassifying
                     ? 'Aguardando IA para salvar'

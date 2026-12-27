@@ -22,6 +22,7 @@ interface QuickAnswerGridProps {
   canUndo?: boolean;
   onUndo?: () => void;
   autoSaveLabel?: string | null;
+  autoFocusOnMount?: boolean;
 }
 
 function isFilled(q: QuickGridQuestion): boolean {
@@ -226,10 +227,13 @@ export function QuickAnswerGrid({
   canUndo = false,
   onUndo,
   autoSaveLabel = null,
+  autoFocusOnMount = false,
 }: QuickAnswerGridProps) {
   const [onlyUnfilled, setOnlyUnfilled] = React.useState(false);
   const [focusedNumber, setFocusedNumber] = React.useState<number>(questions[0]?.n ?? 1);
+  const gridContainerRef = React.useRef<HTMLDivElement | null>(null);
   const rowRefs = React.useRef<Map<number, HTMLDivElement>>(new Map());
+  const didAutoFocusRef = React.useRef(false);
 
   const sorted = React.useMemo(() => [...questions].sort((a, b) => a.n - b.n), [questions]);
   const visible = React.useMemo(
@@ -269,6 +273,33 @@ export function QuickAnswerGrid({
     if (el) rowRefs.current.set(n, el);
     else rowRefs.current.delete(n);
   }, []);
+
+  React.useEffect(() => {
+    if (!autoFocusOnMount || didAutoFocusRef.current) return;
+    didAutoFocusRef.current = true;
+    const targetQ = sortedRef.current.find((q) => !isFilled(q)) ?? sortedRef.current[0];
+    if (targetQ) {
+      setFocusedNumber(targetQ.n);
+    }
+
+    const timer = window.setTimeout(() => {
+      const container = gridContainerRef.current;
+      if (container) {
+        const prefersReduced =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        container.scrollIntoView({
+          behavior: prefersReduced ? 'auto' : 'smooth',
+          block: 'start',
+        });
+      }
+      if (targetQ) {
+        rowRefs.current.get(targetQ.n)?.focus({ preventScroll: true });
+      }
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [autoFocusOnMount]);
 
   const focusQuestion = React.useCallback((n: number) => {
     setFocusedNumber(n);
@@ -367,7 +398,7 @@ export function QuickAnswerGrid({
   }, [hasMultipleChoice, visible]);
 
   return (
-    <div className="space-y-3">
+    <div ref={gridContainerRef} className="scroll-mt-24 space-y-3">
       {/* Barra visual de progresso do cartao-resposta */}
       <div className="space-y-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
