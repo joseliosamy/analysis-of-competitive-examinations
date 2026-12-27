@@ -11,3 +11,4 @@ export * from './processing';
 export * from './usage';
 export * from './access';
 export * from './notebooks';
+export * from './community';

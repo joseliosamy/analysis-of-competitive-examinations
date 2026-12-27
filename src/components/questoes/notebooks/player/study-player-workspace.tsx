@@ -42,6 +42,7 @@ import {
   type SubmitAnswerResponseDto,
 } from './player-types';
 import { QuestionIndexGrid, type IndexFilterMode } from './question-index-grid';
+import { QuestionCommentsPanel } from './question-comments-panel';
 
 const NotebookSummaryModal = dynamic(
   () => import('./notebook-summary-modal').then((mod) => mod.NotebookSummaryModal),
@@ -57,7 +58,7 @@ interface StudyPlayerWorkspaceProps {
   initialData: NotebookPlayerBootstrapDto;
 }
 
-type OnDemandPanel = 'AI_COMMENTARY' | 'INDEX' | 'NOTES_HISTORY' | null;
+type OnDemandPanel = 'AI_COMMENTARY' | 'INDEX' | 'COMMUNITY_COMMENTS' | 'PRIVATE_NOTES' | null;
 
 function PrismCompactLogo() {
   return (
@@ -185,7 +186,13 @@ function QuestionCardEditor({
   const [aiLoading, setAiLoading] = React.useState(false);
   const [aiError, setAiError] = React.useState<string | null>(null);
   const [aiCachedBadge, setAiCachedBadge] = React.useState(Boolean(question.aiCommentary));
-  const [aiModelLabel, setAiModelLabel] = React.useState<string | null>(null);
+  const [aiModelLabel, setAiModelLabel] = React.useState<string | null>(
+    question.aiCommentaryModel ?? null,
+  );
+  const [aiGeneratedAt, setAiGeneratedAt] = React.useState<string | null>(
+    question.aiCommentaryGeneratedAt ?? null,
+  );
+  const [commentsCount, setCommentsCount] = React.useState<number>(question.commentsCount ?? 0);
 
   // Anotacao pessoal com auto-save debounce 600ms
   const [noteDraft, setNoteDraft] = React.useState(question.userState.personalNote ?? '');
@@ -220,8 +227,6 @@ function QuestionCardEditor({
   const showResult = alreadyAnswered && !isRetrying;
   const lastAnswer = question.userState.lastAnswer;
   const officialAnswer = question.officialAnswer;
-  const hasNote = noteDraft.trim().length > 0;
-  const notesBadgeCount = question.userState.attemptsCount + (hasNote ? 1 : 0);
 
   const persistPersonalNote = React.useCallback(
     async (valueToSave: string, version: number) => {
@@ -364,8 +369,11 @@ function QuestionCardEditor({
 
       setAiCachedBadge(json.data.cached);
       setAiModelLabel(json.data.modelUsed);
+      setAiGeneratedAt(json.data.generatedAt ?? null);
       onQuestionPatched(question.position, {
         aiCommentary: json.data.commentary,
+        aiCommentaryModel: json.data.modelUsed,
+        aiCommentaryGeneratedAt: json.data.generatedAt ?? null,
       });
     } catch {
       setAiError('Falha de conexão ao solicitar comentário por IA.');
@@ -375,7 +383,7 @@ function QuestionCardEditor({
   };
 
   const openNotesAndFocus = () => {
-    setActivePanel('NOTES_HISTORY');
+    setActivePanel('PRIVATE_NOTES');
     requestAnimationFrame(() => {
       noteTextareaRef.current?.focus();
       noteTextareaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -482,26 +490,28 @@ function QuestionCardEditor({
               <BookMarked className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>
 
-            {/* 3. Anotacoes / Historico (baloes com badge numerico) */}
+            {/* 3. Comentarios da Comunidade (baloes com badge numerico) */}
             <button
               type="button"
               onClick={() =>
-                setActivePanel((prev) => (prev === 'NOTES_HISTORY' ? null : 'NOTES_HISTORY'))
+                setActivePanel((prev) =>
+                  prev === 'COMMUNITY_COMMENTS' ? null : 'COMMUNITY_COMMENTS',
+                )
               }
-              aria-pressed={activePanel === 'NOTES_HISTORY'}
-              aria-label="Anotações e histórico da questão"
-              title="Anotações / Histórico"
+              aria-pressed={activePanel === 'COMMUNITY_COMMENTS'}
+              aria-label="Comentários da comunidade"
+              title="Comentários da comunidade"
               className={cn(
                 HEADER_ICON_BTN,
-                activePanel === 'NOTES_HISTORY'
+                activePanel === 'COMMUNITY_COMMENTS'
                   ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
                   : 'text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10',
               )}
             >
               <MessagesSquare className="h-[18px] w-[18px]" aria-hidden="true" />
-              {notesBadgeCount > 0 ? (
+              {commentsCount > 0 ? (
                 <span className="absolute -right-0.5 -bottom-0.5 inline-flex min-w-[16px] items-center justify-center rounded-sm bg-emerald-600 px-1 text-[10px] leading-4 font-bold text-white tabular-nums">
-                  {notesBadgeCount > 99 ? '99+' : notesBadgeCount}
+                  {commentsCount > 99 ? '99+' : commentsCount}
                 </span>
               ) : null}
             </button>
@@ -536,15 +546,18 @@ function QuestionCardEditor({
               />
             </button>
 
-            {/* 5. Anotacao rapida / Modo rascunho (lapis) */}
+            {/* 5. Minhas anotacoes privadas (lapis) */}
             <button
               type="button"
               onClick={openNotesAndFocus}
-              aria-label="Anotação rápida"
-              title="Anotação rápida / Modo rascunho"
+              aria-pressed={activePanel === 'PRIVATE_NOTES'}
+              aria-label="Minhas anotações privadas"
+              title="Minhas anotações (visível apenas para você)"
               className={cn(
                 HEADER_ICON_BTN,
-                'text-purple-600 hover:bg-purple-50 dark:text-purple-400 dark:hover:bg-purple-500/10',
+                activePanel === 'PRIVATE_NOTES'
+                  ? 'border-[var(--brand-primary)] bg-[var(--brand-primary-soft)] text-[var(--brand-primary)]'
+                  : 'text-purple-600 hover:bg-purple-50 dark:text-purple-400 dark:hover:bg-purple-500/10',
               )}
             >
               <Pencil className="h-[17px] w-[17px]" aria-hidden="true" />
@@ -1006,10 +1019,15 @@ function QuestionCardEditor({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-correct-fg)]">
                   <Sparkles className="h-3 w-3" aria-hidden="true" />
-                  {aiCachedBadge ? 'Comentário em cache (0 tokens)' : 'Gerado agora por IA'}
+                  {aiCachedBadge ? 'Explicação compartilhada (0 tokens)' : 'Gerado agora por IA'}
                 </span>
                 {aiModelLabel ? (
                   <span className="text-[11px] text-[var(--text-muted)]">{aiModelLabel}</span>
+                ) : null}
+                {aiGeneratedAt ? (
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    · {new Date(aiGeneratedAt).toLocaleDateString('pt-BR')}
+                  </span>
                 ) : null}
               </div>
               <div className="text-sm leading-relaxed whitespace-pre-line text-[var(--text-primary)]">
@@ -1039,7 +1057,7 @@ function QuestionCardEditor({
                 onClick={() => void handleGenerateAiCommentary()}
               >
                 <Sparkles className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
-                Gerar comentário com IA
+                Gerar explicação com IA
               </LoadingButton>
             </div>
           )}
@@ -1061,20 +1079,36 @@ function QuestionCardEditor({
         />
       ) : null}
 
-      {activePanel === 'NOTES_HISTORY' ? (
+      {activePanel === 'COMMUNITY_COMMENTS' ? (
+        <QuestionCommentsPanel
+          questionId={question.questionId}
+          onClose={() => setActivePanel(null)}
+          onCountChange={(count) => {
+            setCommentsCount(count);
+            onQuestionPatched(question.position, { commentsCount: count });
+          }}
+        />
+      ) : null}
+
+      {activePanel === 'PRIVATE_NOTES' ? (
         <section
-          aria-label="Anotações e histórico da questão"
+          aria-label="Minhas anotações privadas"
           className="space-y-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-solid)] p-4 shadow-sm sm:p-5"
         >
           <div className="flex items-center justify-between gap-2">
-            <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-              <MessagesSquare className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-              Anotações e histórico da questão
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <Pencil className="h-4 w-4 text-purple-600 dark:text-purple-400" aria-hidden="true" />
+                Minhas anotações
+              </h2>
+              <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                Visível apenas para você
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => setActivePanel(null)}
-              aria-label="Fechar anotações e histórico"
+              aria-label="Fechar minhas anotações"
               className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" aria-hidden="true" />

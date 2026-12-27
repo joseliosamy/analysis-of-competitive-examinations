@@ -16,10 +16,10 @@ import type {
 } from '@/components/questoes/notebooks/player/player-types';
 import { invalidateTenantNotebooksCache } from '@/lib/cache/tags';
 import {
-  callGeminiWithRetry,
-  resolveGeminiFallbackModels,
-} from '@/modules/processing/gemini-client';
-import { UsageTelemetryService } from '@/modules/usage/service';
+  CommunityDomainError,
+  QuestionCommunityService,
+} from '@/modules/questions/community-service';
+import { buildQuestionFingerprint } from '@/modules/questions/fingerprint';
 import { withTransaction, type AppDatabase } from '@/server/db';
 import {
   examQuestions,
@@ -37,7 +37,6 @@ import {
   topicNodes,
   userQuestionStates,
 } from '@/server/db/schema';
-import { parseServerEnv } from '@/server/env';
 import type { NotebookTenantContext } from './filter-engine';
 import type {
   CreateWrongQuestionsNotebookInput,
@@ -392,6 +391,18 @@ export class NotebookPlayerService {
       personalNote: rawState?.personalNote ?? null,
     };
 
+    // Busca comentario IA compartilhado e contagem publica de comentarios em paralelo
+    const communityService = new QuestionCommunityService(this.db);
+    const questionFingerprint = buildQuestionFingerprint({
+      stem: q.statement,
+      board: q.board,
+      year: q.examYear,
+    });
+    const [sharedAi, commentsCount] = await Promise.all([
+      communityService.getSharedAiCommentary(q.id, questionFingerprint),
+      communityService.countActiveComments(q.id, questionFingerprint),
+    ]);
+
     // Ocultar o gabarito oficial ate o usuario responder (evita vazar no Network tab).
     const revealAnswer = userState.attemptsCount > 0 || keyInfo.isVoid;
 
@@ -413,7 +424,10 @@ export class NotebookPlayerService {
       isVoid: keyInfo.isVoid,
       difficultyLevel: q.difficultyLevel,
       officialAnswer: revealAnswer ? keyInfo.officialAnswer : null,
-      aiCommentary: q.aiCommentary,
+      aiCommentary: sharedAi?.content ?? q.aiCommentary,
+      aiCommentaryModel: sharedAi?.modelUsed ?? null,
+      aiCommentaryGeneratedAt: sharedAi?.generatedAt ?? null,
+      commentsCount,
       userState,
     };
   }
@@ -748,185 +762,23 @@ export class NotebookPlayerService {
     await this.requireOwnedNotebook(ctx, notebookId);
     await this.assertQuestionInNotebook(notebookId, questionId);
 
-    const rows = await this.db
-      .select({
-        id: qbQuestions.id,
-        questionType: qbQuestions.questionType,
-        statement: qbQuestions.statement,
-        optionsJson: qbQuestions.optionsJson,
-        board: qbQuestions.board,
-        institution: qbQuestions.institution,
-        examYear: qbQuestions.examYear,
-        aiCommentary: qbQuestions.aiCommentary,
-      })
-      .from(qbQuestions)
-      .where(eq(qbQuestions.id, questionId))
-      .limit(1);
-
-    const q = rows[0];
-    if (!q) {
-      throw new NotebookDomainError('NOT_FOUND', 'Questão não encontrada.', 404);
-    }
-
-    // Reutilizacao zero-custo quando ja existe comentario persistido
-    if (q.aiCommentary && q.aiCommentary.trim().length > 0) {
+    const communityService = new QuestionCommunityService(this.db);
+    try {
+      const result = await communityService.getOrGenerateSharedAiCommentary(questionId, deps);
       return {
-        commentary: q.aiCommentary.trim(),
-        cached: true,
-        modelUsed: null,
-      };
-    }
-
-    const usageService = new UsageTelemetryService(this.db);
-    const quota = await usageService.checkGeminiQuota();
-    if (!quota.allowed) {
-      await usageService.recordEvent({
-        provider: 'GEMINI',
-        operation: 'AI_COMMENTARY',
-        status: 'BLOCKED_BY_LIMIT',
-        requestsCount: 1,
-        metadata: {
-          questionId,
-          requestsToday: quota.requestsToday,
-          tokensToday: quota.tokensToday,
-        },
-      });
-      throw new NotebookDomainError(
-        'RATE_LIMITED',
-        quota.reason ?? 'Cota diária do Gemini atingida (trava de segurança ativa).',
-        429,
-      );
-    }
-
-    const env = parseServerEnv();
-    const apiKey = deps?.apiKey !== undefined ? deps.apiKey : (env.GEMINI_API_KEY ?? null);
-    if (!apiKey) {
-      throw new NotebookDomainError(
-        'SERVICE_UNAVAILABLE',
-        'A geração de comentário por IA não está configurada neste ambiente (GEMINI_API_KEY ausente).',
-        503,
-      );
-    }
-
-    const [keyInfo, materialRows] = await Promise.all([
-      this.resolveOfficialKey(questionId),
-      this.db
-        .select({ content: qbMaterials.content })
-        .from(qbQuestionMaterials)
-        .innerJoin(qbMaterials, eq(qbQuestionMaterials.materialId, qbMaterials.id))
-        .where(eq(qbQuestionMaterials.questionId, questionId))
-        .orderBy(asc(qbQuestionMaterials.sortOrder))
-        .limit(2),
-    ]);
-
-    const options = normalizeQuestionOptions(q.optionsJson, q.questionType);
-    const optionsText = options.map((opt) => `${opt.key}) ${opt.text}`).join('\n');
-    const associatedText = materialRows
-      .map((m) => m.content.trim())
-      .filter(Boolean)
-      .join('\n\n')
-      .slice(0, 2500);
-
-    const officialLabel = keyInfo.isVoid
-      ? 'ANULADA pela banca'
-      : keyInfo.officialAnswer
-        ? q.questionType === 'TRUE_FALSE'
-          ? keyInfo.officialAnswer === 'C'
-            ? 'Certo'
-            : 'Errado'
-          : keyInfo.officialAnswer
-        : 'Não informado';
-
-    const promptParts = [
-      'Você é um professor especialista em concursos públicos no Brasil.',
-      'Escreva um comentário didático, direto e objetivo (máximo ~220 palavras) em português para a questão abaixo:',
-      '- Indique o gabarito oficial e o conceito central cobrado.',
-      '- Explique claramente por que a resposta correta está correta.',
-      q.questionType === 'SINGLE_CHOICE'
-        ? '- Resuma brevemente o erro das demais alternativas.'
-        : '- Explique por que a assertiva é certa ou errada segundo a doutrina, lei ou interpretação exigida.',
-      'Não use Markdown complexo nem tabelas; use apenas parágrafos curtos e marcadores simples.',
-      '',
-      `Metadados: ${[q.board, q.institution, q.examYear].filter(Boolean).join(' • ') || 'Não informados'}`,
-      `Gabarito oficial: ${officialLabel}`,
-      associatedText ? `Texto associado (resumo):\n${associatedText}\n` : '',
-      `Enunciado:\n${q.statement}`,
-      optionsText ? `\nAlternativas:\n${optionsText}` : '',
-    ];
-
-    const primaryModel = deps?.model ?? env.GEMINI_CLASSIFIER_MODEL ?? 'gemini-2.5-flash-lite';
-    const startMs = Date.now();
-    const result = await callGeminiWithRetry({
-      apiKey,
-      model: primaryModel,
-      fallbackModels: resolveGeminiFallbackModels(primaryModel),
-      operation: 'AI_COMMENTARY',
-      fetchFn: deps?.fetchFn,
-      payload: {
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: promptParts.filter((line) => line !== undefined).join('\n') }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 550,
-        },
-      },
-    });
-    const durationMs = Date.now() - startMs;
-
-    await usageService.recordEvent({
-      provider: 'GEMINI',
-      operation: 'AI_COMMENTARY',
-      status: result.ok ? 'SUCCESS' : result.errorStatus,
-      requestsCount: 1,
-      inputTokens: result.inputTokens,
-      outputTokens: result.outputTokens,
-      durationMs,
-      metadata: {
-        questionId,
+        commentary: result.commentary,
+        cached: result.cached,
         modelUsed: result.modelUsed,
-        retriesCount: result.retriesCount,
-        fallbackModelUsed: result.fallbackModelUsed,
-      },
-    });
-
-    if (!result.ok || !result.body) {
-      throw new NotebookDomainError(
-        result.errorStatus === 'RATE_LIMITED' ? 'RATE_LIMITED' : 'SERVICE_UNAVAILABLE',
-        result.error ?? 'Não foi possível gerar o comentário com IA no momento.',
-        result.errorStatus === 'RATE_LIMITED' ? 429 : 503,
-      );
+        generatedAt: result.generatedAt,
+      };
+    } catch (err) {
+      if (err instanceof CommunityDomainError) {
+        const mappedCode =
+          err.code === 'FORBIDDEN' ? 'INVALID_INPUT' : err.code;
+        throw new NotebookDomainError(mappedCode, err.message, err.statusCode);
+      }
+      throw err;
     }
-
-    const parts = result.body.candidates?.[0]?.content?.parts ?? [];
-    const commentary = parts
-      .filter((p) => !p.thought && typeof p.text === 'string')
-      .map((p) => p.text!.trim())
-      .filter(Boolean)
-      .join('\n')
-      .trim();
-
-    if (!commentary) {
-      throw new NotebookDomainError(
-        'SERVICE_UNAVAILABLE',
-        'A IA retornou um comentário vazio. Tente novamente em instantes.',
-        503,
-      );
-    }
-
-    await this.db
-      .update(qbQuestions)
-      .set({ aiCommentary: commentary, updatedAt: new Date() })
-      .where(eq(qbQuestions.id, questionId));
-
-    return {
-      commentary,
-      cached: false,
-      modelUsed: result.modelUsed,
-    };
   }
 
   async createWrongQuestionsNotebook(

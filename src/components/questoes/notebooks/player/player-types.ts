@@ -50,6 +50,9 @@ export interface PlayerQuestionDto {
    */
   officialAnswer: string | null;
   aiCommentary: string | null;
+  aiCommentaryModel?: string | null;
+  aiCommentaryGeneratedAt?: string | null;
+  commentsCount?: number;
   userState: PlayerQuestionUserStateDto;
 }
 
@@ -90,6 +93,23 @@ export interface AiCommentaryResponseDto {
   commentary: string;
   cached: boolean;
   modelUsed: string | null;
+  generatedAt?: string | null;
+}
+
+export interface QuestionCommentClientDto {
+  id: string;
+  questionId: string;
+  authorDisplayName: string;
+  authorInitials: string;
+  content: string;
+  upvotesCount: number;
+  downvotesCount: number;
+  score: number;
+  userVote: -1 | 0 | 1;
+  canEdit: boolean;
+  canDelete: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface NotebookSummarySubjectDto {

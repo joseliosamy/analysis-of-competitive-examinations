@@ -4,6 +4,7 @@ import { DesempenhoWorkspace } from '@/components/desempenho/desempenho-workspac
 import { CardBlockSkeleton, KpiRowSkeleton, PageHeaderSkeleton, Skeleton } from '@/components/ui/skeleton';
 import { buildTenantCacheKey, CACHE_TAGS, cachedQuery } from '@/lib/cache/tags';
 import { measureServerOp } from '@/lib/perf/measure';
+import { PlatformQuestionsAnalyticsService } from '@/modules/analytics/platform-questions-service';
 import { AnalyticsService } from '@/modules/analytics/service';
 import { requireUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
@@ -36,24 +37,44 @@ function DesempenhoStreamFallback() {
 }
 
 async function DesempenhoStreamContent({ userId }: { userId: string }) {
-  const initialData = await measureServerOp('route:/desempenho', async () => {
+  const [initialData, initialPlatformData] = await measureServerOp('route:/desempenho', async () => {
     const db = await getDb();
-    const service = new AnalyticsService(db);
-    return cachedQuery(
-      () => service.getDashboardAnalytics(userId, {}),
-      buildTenantCacheKey(userId, 'performance-default'),
-      {
-        tags: [
-          CACHE_TAGS.tenantPerformance(userId),
-          CACHE_TAGS.tenantExams(userId),
-          CACHE_TAGS.tenantTaxonomy(userId),
-        ],
-        revalidate: 120,
-      },
-    );
+    const examsService = new AnalyticsService(db);
+    const platformService = new PlatformQuestionsAnalyticsService(db);
+
+    return Promise.all([
+      cachedQuery(
+        () => examsService.getDashboardAnalytics(userId, {}),
+        buildTenantCacheKey(userId, 'performance-default'),
+        {
+          tags: [
+            CACHE_TAGS.tenantPerformance(userId),
+            CACHE_TAGS.tenantExams(userId),
+            CACHE_TAGS.tenantTaxonomy(userId),
+          ],
+          revalidate: 120,
+        },
+      ),
+      cachedQuery(
+        () => platformService.getAnalytics(userId, { period: 'all' }),
+        buildTenantCacheKey(userId, 'platform-performance-default'),
+        {
+          tags: [
+            CACHE_TAGS.tenantPlatformPerformance(userId),
+            CACHE_TAGS.tenantNotebooks(userId),
+          ],
+          revalidate: 120,
+        },
+      ),
+    ]);
   });
 
-  return <DesempenhoWorkspace initialData={initialData} />;
+  return (
+    <DesempenhoWorkspace
+      initialData={initialData}
+      initialPlatformData={initialPlatformData}
+    />
+  );
 }
 
 export default async function DesempenhoPage() {

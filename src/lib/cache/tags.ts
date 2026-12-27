@@ -27,6 +27,8 @@ export const CACHE_TAGS = {
     `tenant:${assertNonEmptyTenantId(tenantId)}:exam:${assertNonEmptySegment(examId, 'examId')}`,
   tenantPerformance: (tenantId: string) =>
     `tenant:${assertNonEmptyTenantId(tenantId)}:performance`,
+  tenantPlatformPerformance: (tenantId: string) =>
+    `tenant:${assertNonEmptyTenantId(tenantId)}:platform-performance`,
   tenantCutoffCatalog: (tenantId: string) =>
     `tenant:${assertNonEmptyTenantId(tenantId)}:cutoff-catalog`,
   tenantTaxonomy: (tenantId: string) => `tenant:${assertNonEmptyTenantId(tenantId)}:taxonomy`,
@@ -129,6 +131,7 @@ export function invalidateFilterCatalogCache(): void {
 
 export function invalidateTenantNotebooksCache(tenantId: string): void {
   safeRevalidateTag(CACHE_TAGS.tenantNotebooks(tenantId));
+  safeRevalidateTag(CACHE_TAGS.tenantPlatformPerformance(tenantId));
 }
 
 export function invalidateMaintenanceCache(): void {
