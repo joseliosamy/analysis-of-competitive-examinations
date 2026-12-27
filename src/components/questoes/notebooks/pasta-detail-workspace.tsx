@@ -24,12 +24,14 @@ interface PastaDetailWorkspaceProps {
   };
   allFolders: FolderItemClientDto[];
   initialNotebooks: NotebookItemClientDto[];
+  createdSeriesCount?: number;
 }
 
 export function PastaDetailWorkspace({
   initialFolder,
   allFolders,
   initialNotebooks,
+  createdSeriesCount = 0,
 }: PastaDetailWorkspaceProps) {
   const [folder, setFolder] = React.useState(initialFolder);
   const [notebooks, setNotebooks] = React.useState<NotebookItemClientDto[]>(initialNotebooks);
@@ -47,6 +49,7 @@ export function PastaDetailWorkspace({
   const [undoToast, setUndoToast] = React.useState<{
     notebook: NotebookItemClientDto;
   } | null>(null);
+  const [seriesBannerVisible, setSeriesBannerVisible] = React.useState(createdSeriesCount > 0);
 
   const visibleNotebooks = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -233,6 +236,23 @@ export function PastaDetailWorkspace({
           </Link>
         </div>
       </div>
+
+      {seriesBannerVisible && createdSeriesCount > 0 ? (
+        <Alert variant="success" role="status">
+          <div className="flex items-center justify-between gap-2">
+            <span>
+              <strong>{createdSeriesCount}</strong> cadernos criados em série nesta pasta.
+            </span>
+            <button
+              type="button"
+              onClick={() => setSeriesBannerVisible(false)}
+              aria-label="Fechar aviso"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </Alert>
+      ) : null}
 
       {errorMsg ? (
         <Alert variant="error" role="alert">

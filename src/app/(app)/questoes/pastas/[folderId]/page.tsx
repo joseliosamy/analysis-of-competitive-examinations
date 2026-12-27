@@ -15,7 +15,15 @@ export const metadata: Metadata = {
   title: 'Pasta — Questões — Concurso Analytics',
 };
 
-async function PastaContent({ userId, folderId }: { userId: string; folderId: string }) {
+async function PastaContent({
+  userId,
+  folderId,
+  createdSeriesCount = 0,
+}: {
+  userId: string;
+  folderId: string;
+  createdSeriesCount?: number;
+}) {
   const db = await getDb();
   const service = new StudyNotebooksService(db);
   const ctx = { tenantId: userId, userId };
@@ -50,22 +58,26 @@ async function PastaContent({ userId, folderId }: { userId: string; folderId: st
         createdAt: nb.createdAt.toISOString(),
         updatedAt: nb.updatedAt.toISOString(),
       }))}
+      createdSeriesCount={createdSeriesCount}
     />
   );
 }
 
 export default async function PastaDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ folderId: string }>;
+  searchParams: Promise<{ createdSeries?: string }>;
 }) {
   return measureServerOp('route:/questoes/pastas/[folderId]', async () => {
-    const { folderId } = await params;
+    const [{ folderId }, sp] = await Promise.all([params, searchParams]);
     const parsedId = uuidSchema.safeParse(folderId);
     if (!parsedId.success) {
       notFound();
     }
 
+    const createdSeriesCount = sp.createdSeries ? Number(sp.createdSeries) : 0;
     const { user } = await requireUser(`/questoes/pastas/${folderId}`);
 
     return (
@@ -78,7 +90,13 @@ export default async function PastaDetailPage({
           </div>
         }
       >
-        <PastaContent userId={user.id} folderId={parsedId.data} />
+        <PastaContent
+          userId={user.id}
+          folderId={parsedId.data}
+          createdSeriesCount={
+            Number.isFinite(createdSeriesCount) && createdSeriesCount > 0 ? createdSeriesCount : 0
+          }
+        />
       </Suspense>
     );
   });

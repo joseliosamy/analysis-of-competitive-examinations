@@ -1,66 +1,85 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
-import { ArrowLeft, ChevronRight, SlidersHorizontal } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { NotebookBuilderWorkspace } from '@/components/questoes/notebooks/builder/notebook-builder-workspace';
+import { measureServerOp } from '@/lib/perf/measure';
+import { getQuestionsCatalog } from '@/modules/notebooks/catalog-service';
+import { previewFilteredQuestions } from '@/modules/notebooks/filter-engine';
+import { NotebookFiltersSchema, uuidSchema } from '@/modules/notebooks/schemas';
+import { StudyNotebooksService } from '@/modules/notebooks/service';
 import { requireUser } from '@/server/auth/session';
+import { getDb } from '@/server/db';
 
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: 'Novo Caderno — Questões — Concurso Analytics',
+  title: 'Filtrar Questões — Novo Caderno — Concurso Analytics',
 };
 
 export default async function NovoCadernoPage({
   searchParams,
 }: {
-  searchParams: Promise<{ folderId?: string }>;
+  searchParams: Promise<{ folderId?: string; cloneFrom?: string; editNotebookId?: string }>;
 }) {
-  await requireUser('/questoes/novo-caderno');
-  const { folderId } = await searchParams;
-  const backHref = folderId ? `/questoes/pastas/${folderId}` : '/questoes';
+  return measureServerOp('route:/questoes/novo-caderno', async () => {
+    const [{ user }, sp, db] = await Promise.all([
+      requireUser('/questoes/novo-caderno'),
+      searchParams,
+      getDb(),
+    ]);
 
-  return (
-    <div className="space-y-6">
-      <nav
-        aria-label="Navegação estrutural"
-        className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]"
-      >
-        <Link href="/questoes" className="hover:text-[var(--text-primary)]">
-          Questões
-        </Link>
-        <ChevronRight className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
-        <Link href="/questoes" className="hover:text-[var(--text-primary)]">
-          Minhas pastas
-        </Link>
-        <ChevronRight className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
-        <span className="font-medium text-[var(--text-primary)]">Novo caderno</span>
-      </nav>
+    const service = new StudyNotebooksService(db);
+    const ctx = { tenantId: user.id, userId: user.id };
 
-      <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center">
-        <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-full bg-[var(--brand-primary)]/10 text-[var(--brand-primary)]">
-          <SlidersHorizontal className="h-6 w-6" aria-hidden="true" />
-        </div>
-        <h1 className="mt-4 text-xl font-semibold text-[var(--text-primary)]">
-          Construtor de Cadernos (em breve — Fase C)
-        </h1>
-        <p className="mx-auto mt-2 max-w-md text-sm text-[var(--text-secondary)]">
-          Os 11 filtros especializados, geração em série e presets salvos já estão prontos no
-          backend e serão liberados na interface na próxima etapa.
-        </p>
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-          <Link href={backHref}>
-            <Button type="button" variant="outline">
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-              Voltar para {folderId ? 'a pasta' : 'Minhas pastas'}
-            </Button>
-          </Link>
-          <Link href="/questoes/banco">
-            <Button type="button" variant="secondary">
-              Explorar todas as questões
-            </Button>
-          </Link>
-        </div>
-      </div>
-    </div>
-  );
+    const cloneOrEditId = sp.cloneFrom ?? sp.editNotebookId ?? null;
+    const validCloneId =
+      cloneOrEditId && uuidSchema.safeParse(cloneOrEditId).success ? cloneOrEditId : null;
+
+    const [catalog, folders, presets, notebooks, sourceNotebook] = await Promise.all([
+      getQuestionsCatalog(db, ctx),
+      service.listFolders(ctx),
+      service.listPresets(ctx),
+      service.listNotebooks(ctx),
+      validCloneId ? service.getNotebookById(ctx, validCloneId).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const initialFiltersJson = sourceNotebook?.filtersJson ?? null;
+    const parsedInitialFilters = NotebookFiltersSchema.safeParse(initialFiltersJson ?? {});
+    const initialPreview = await previewFilteredQuestions(
+      db,
+      ctx,
+      parsedInitialFilters.success ? parsedInitialFilters.data : {},
+    );
+
+    const validFolderId =
+      sp.folderId && uuidSchema.safeParse(sp.folderId).success
+        ? sp.folderId
+        : sourceNotebook?.folderId ?? null;
+
+    return (
+      <NotebookBuilderWorkspace
+        catalog={catalog}
+        initialFolders={folders.map((f) => ({
+          ...f,
+          deletedAt: f.deletedAt ? f.deletedAt.toISOString() : null,
+          createdAt: f.createdAt.toISOString(),
+          updatedAt: f.updatedAt.toISOString(),
+        }))}
+        initialPresets={presets.map((p) => ({
+          id: p.id,
+          name: p.name,
+          filtersJson: p.filtersJson,
+          createdAt: p.createdAt.toISOString(),
+        }))}
+        initialNotebooks={notebooks.map((nb) => ({
+          id: nb.id,
+          name: nb.name,
+          totalQuestions: nb.totalQuestions,
+          filtersJson: nb.filtersJson,
+        }))}
+        initialPreview={initialPreview}
+        initialFiltersJson={initialFiltersJson}
+        initialFolderId={validFolderId}
+        initialNotebookName={sourceNotebook ? `${sourceNotebook.name} (cópia)` : null}
+      />
+    );
+  });
 }
