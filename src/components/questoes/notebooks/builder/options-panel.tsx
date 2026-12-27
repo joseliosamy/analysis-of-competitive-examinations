@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import {
-  COMMENTARY_LABELS,
   DIFFICULTY_LABELS,
   QUESTION_TYPE_LABELS,
   RESOLUTION_STATUS_LABELS,
@@ -253,29 +252,32 @@ export function OptionsPanel({
           1. Solução da questão
         </h3>
         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-          {(['ANY', 'HAS_COMMENTARY', 'HAS_AI_COMMENTARY', 'HAS_PERSONAL_NOTE'] as const).map(
-            (val) => {
-              const active = options.commentary === val;
-              const label =
-                val === 'ANY' ? 'Qualquer questão' : `Somente ${COMMENTARY_LABELS[val].toLowerCase()}`;
-              return (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => onSetCommentary(val)}
-                  aria-pressed={active}
-                  className={cn(
-                    'rounded-[var(--radius-sm)] border px-3 py-2 text-left text-xs font-medium transition-colors',
-                    active
-                      ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10 text-[var(--brand-primary)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)]',
-                  )}
-                >
-                  {label}
-                </button>
-              );
-            },
-          )}
+          {(
+            [
+              { val: 'ANY', label: 'Qualquer questão' },
+              { val: 'HAS_COMMENTARY', label: 'Somente comentadas (IA ou nota)' },
+              { val: 'HAS_AI_COMMENTARY', label: 'Somente com comentário IA' },
+              { val: 'HAS_PERSONAL_NOTE', label: 'Somente com anotação pessoal' },
+            ] as const
+          ).map(({ val, label }) => {
+            const active = options.commentary === val;
+            return (
+              <button
+                key={val}
+                type="button"
+                onClick={() => onSetCommentary(val)}
+                aria-pressed={active}
+                className={cn(
+                  'rounded-[var(--radius-sm)] border px-3 py-2 text-left text-xs font-medium transition-colors',
+                  active
+                    ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10 text-[var(--brand-primary)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)]',
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       </section>
 

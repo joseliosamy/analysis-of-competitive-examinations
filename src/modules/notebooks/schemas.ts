@@ -172,3 +172,38 @@ export const upsertUserQuestionStateSchema = z.object({
   lastIsCorrect: z.boolean().nullable().optional(),
   personalNote: z.string().max(10_000).nullable().optional(),
 });
+
+// =============================================================================
+// FASE D — AMBIENTE DE RESOLUCAO DE CADERNOS (STUDY PLAYER)
+// =============================================================================
+
+export const submitNotebookAnswerSchema = z.object({
+  questionId: uuidSchema,
+  position: z.number().int().min(0),
+  selectedAnswer: z.string().trim().min(1, 'Selecione uma alternativa.').max(16),
+});
+
+export const updateNotebookProgressSchema = z.object({
+  currentIndex: z.number().int().min(0),
+});
+
+export const updateNotebookQuestionStateSchema = z.object({
+  questionId: uuidSchema,
+  isFavorite: z.boolean().optional(),
+  personalNote: z.string().max(10_000).nullable().optional(),
+});
+
+export const generateAiCommentarySchema = z.object({
+  questionId: uuidSchema,
+});
+
+export const createWrongQuestionsNotebookSchema = z.object({
+  name: z.string().trim().min(1, 'Nome do caderno obrigatório.').max(160).optional(),
+  folderId: uuidSchema.optional(),
+});
+
+export type SubmitNotebookAnswerInput = z.infer<typeof submitNotebookAnswerSchema>;
+export type UpdateNotebookProgressInput = z.infer<typeof updateNotebookProgressSchema>;
+export type UpdateNotebookQuestionStateInput = z.infer<typeof updateNotebookQuestionStateSchema>;
+export type GenerateAiCommentaryInput = z.infer<typeof generateAiCommentarySchema>;
+export type CreateWrongQuestionsNotebookInput = z.infer<typeof createWrongQuestionsNotebookSchema>;

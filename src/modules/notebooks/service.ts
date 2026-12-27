@@ -22,7 +22,12 @@ import {
 
 export class NotebookDomainError extends Error {
   constructor(
-    public readonly code: 'NOT_FOUND' | 'INVALID_INPUT' | 'CONFLICT',
+    public readonly code:
+      | 'NOT_FOUND'
+      | 'INVALID_INPUT'
+      | 'CONFLICT'
+      | 'RATE_LIMITED'
+      | 'SERVICE_UNAVAILABLE',
     message: string,
     public readonly statusCode: number,
   ) {
