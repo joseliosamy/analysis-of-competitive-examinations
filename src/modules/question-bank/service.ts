@@ -40,6 +40,7 @@ export interface UserPracticeStateDto {
 
 export interface SharedQuestionItemDto {
   questionId: string;
+  publicId: number | null;
   questionKey: string;
   questionNumber: number;
   questionType: QuestionType;
@@ -97,6 +98,7 @@ export interface SubmitPracticeAnswerResultDto {
 
 interface SqlJoinedRow {
   qbQuestionId: string;
+  publicId: number;
   questionNumber: number;
   questionType: string;
   statement: string;
@@ -302,6 +304,9 @@ export class QuestionBankService {
       or(eq(qbAnswerKeyItems.isVoid, true), isNotNull(qbAnswerKeyItems.acceptedAnswerJson))!,
     ];
 
+    if (filters.publicId) {
+      conditions.push(eq(qbQuestions.publicId, filters.publicId));
+    }
     if (filters.questionId) {
       conditions.push(eq(qbQuestions.id, filters.questionId));
     }
@@ -400,6 +405,7 @@ export class QuestionBankService {
       this.db
         .select({
           qbQuestionId: qbQuestions.id,
+          publicId: qbQuestions.publicId,
           questionNumber: qbQuestionOccurrences.questionNumber,
           questionType: qbQuestions.questionType,
           statement: qbQuestions.statement,
@@ -559,6 +565,7 @@ export class QuestionBankService {
 
       return {
         questionId: row.qbQuestionId,
+        publicId: row.publicId,
         questionKey,
         questionNumber: row.questionNumber,
         questionType,
@@ -652,6 +659,7 @@ export class QuestionBankService {
       });
       return {
         questionId: row.sourceQuestionId,
+        publicId: null,
         questionKey: key,
         questionNumber: row.questionNumber,
         questionType: qt,

@@ -7,6 +7,7 @@ export type PracticeOutcome = 'CORRECT' | 'INCORRECT' | 'BLANK' | 'VOID';
 
 export const questionBankFilterSchema = z.object({
   questionId: z.string().uuid().optional(),
+  publicId: z.coerce.number().int().positive().max(2_147_483_647).optional(),
   q: z.string().trim().max(200).optional(),
   subject: z.string().trim().max(150).optional(),
   topic: z.string().trim().max(200).optional(),

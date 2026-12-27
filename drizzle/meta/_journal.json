@@ -148,6 +148,13 @@
       "when": 1798406384911,
       "tag": "0020_safe_stephen_strange",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798411080666,
+      "tag": "0021_cute_pepper_potts",
+      "breakpoints": true
     }
   ]
 }

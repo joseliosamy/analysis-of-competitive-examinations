@@ -19,6 +19,7 @@ export async function GET(request: Request) {
 
     const data = await service.listQuestions(auth.context.user.id, {
       questionId: searchParams.get('questionId') ?? undefined,
+      publicId: searchParams.get('publicId') ? Number(searchParams.get('publicId')) : undefined,
       q: searchParams.get('q') ?? undefined,
       subject: searchParams.get('subject') ?? undefined,
       topic: searchParams.get('topic') ?? undefined,

@@ -3,6 +3,8 @@ import {
   buildQuestionShortPath,
   decodeQuestionShortCode,
   encodeQuestionShortCode,
+  formatQuestionPublicId,
+  parseQuestionPublicId,
 } from '@/lib/question-short-link';
 
 describe('question-short-link', () => {
@@ -26,10 +28,21 @@ describe('question-short-link', () => {
     expect(decodeQuestionShortCode(upper)).toBe(sampleUuid);
   });
 
-  it('builds the short redirect path /q/<code>', () => {
+  it('builds the short redirect path /q/<code> for UUIDs and /q/<publicId> for global numeric IDs', () => {
     const path = buildQuestionShortPath(sampleUuid);
     expect(path.startsWith('/q/')).toBe(true);
     expect(path).toHaveLength(25);
+    expect(buildQuestionShortPath(100042)).toBe('/q/100042');
+    expect(formatQuestionPublicId(100042)).toBe('#100042');
+  });
+
+  it('parses valid global numeric public IDs and rejects invalid values', () => {
+    expect(parseQuestionPublicId('100042')).toBe(100042);
+    expect(parseQuestionPublicId('#100042')).toBe(100042);
+    expect(parseQuestionPublicId('0')).toBeNull();
+    expect(parseQuestionPublicId('-5')).toBeNull();
+    expect(parseQuestionPublicId('abc')).toBeNull();
+    expect(parseQuestionPublicId('99999999999')).toBeNull();
   });
 
   it('returns null for invalid short codes', () => {
