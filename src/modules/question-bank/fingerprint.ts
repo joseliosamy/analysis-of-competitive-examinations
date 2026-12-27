@@ -6,6 +6,7 @@ export type PracticeStatusFilter = 'ALL' | 'UNRESOLVED' | 'INCORRECT' | 'CORRECT
 export type PracticeOutcome = 'CORRECT' | 'INCORRECT' | 'BLANK' | 'VOID';
 
 export const questionBankFilterSchema = z.object({
+  questionId: z.string().uuid().optional(),
   q: z.string().trim().max(200).optional(),
   subject: z.string().trim().max(150).optional(),
   topic: z.string().trim().max(200).optional(),

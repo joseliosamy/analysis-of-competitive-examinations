@@ -39,6 +39,7 @@ export interface UserPracticeStateDto {
 }
 
 export interface SharedQuestionItemDto {
+  questionId: string;
   questionKey: string;
   questionNumber: number;
   questionType: QuestionType;
@@ -301,6 +302,9 @@ export class QuestionBankService {
       or(eq(qbAnswerKeyItems.isVoid, true), isNotNull(qbAnswerKeyItems.acceptedAnswerJson))!,
     ];
 
+    if (filters.questionId) {
+      conditions.push(eq(qbQuestions.id, filters.questionId));
+    }
     if (filters.q?.trim()) {
       conditions.push(ilike(qbQuestions.statement, `%${filters.q.trim()}%`));
     }
@@ -554,6 +558,7 @@ export class QuestionBankService {
           : null);
 
       return {
+        questionId: row.qbQuestionId,
         questionKey,
         questionNumber: row.questionNumber,
         questionType,
@@ -598,6 +603,7 @@ export class QuestionBankService {
       sql`length(trim(${examQuestions.statement})) >= 10`,
       or(isNotNull(examQuestions.officialAnswer), eq(examQuestions.isVoid, true))!,
     ];
+    if (filters.questionId) conds.push(eq(examQuestions.id, filters.questionId));
     if (filters.q?.trim()) conds.push(ilike(examQuestions.statement, `%${filters.q.trim()}%`));
     if (filters.board?.trim()) conds.push(ilike(exams.board, filters.board.trim()));
     if (filters.year) conds.push(eq(exams.examYear, filters.year));
@@ -645,6 +651,7 @@ export class QuestionBankService {
         isVoid: row.isVoid,
       });
       return {
+        questionId: row.sourceQuestionId,
         questionKey: key,
         questionNumber: row.questionNumber,
         questionType: qt,

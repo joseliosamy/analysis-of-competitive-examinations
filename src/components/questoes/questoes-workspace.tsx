@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   Eraser,
@@ -22,6 +23,7 @@ import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { formatAnswerLabel } from '@/lib/human-formatters';
+import { buildQuestionShortPath } from '@/lib/question-short-link';
 import { cn } from '@/lib/utils';
 import type { PracticeOutcome, PracticeStatusFilter } from '@/modules/question-bank/fingerprint';
 import type {
@@ -32,6 +34,7 @@ import type {
 
 interface QuestoesWorkspaceProps {
   initialData: QuestionBankListResultDto;
+  initialQuestionId?: string;
 }
 
 const OUTCOME_BADGE: Record<
@@ -135,12 +138,13 @@ function LongTextBlock({ block }: { block: MaterialBlock }) {
 const SELECT_CLASS =
   'h-9 w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--brand-primary)] focus:outline-none';
 
-export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
+export function QuestoesWorkspace({ initialData, initialQuestionId }: QuestoesWorkspaceProps) {
   const [data, setData] = React.useState<QuestionBankListResultDto>(initialData);
   const [viewMode, setViewMode] = React.useState<'solve' | 'list'>('solve');
   const [currentIdx, setCurrentIdx] = React.useState(0);
 
   // Filtros
+  const [questionIdFilter, setQuestionIdFilter] = React.useState(initialQuestionId ?? '');
   const [searchText, setSearchText] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<PracticeStatusFilter>('ALL');
   const [subject, setSubject] = React.useState('');
@@ -169,10 +173,18 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
 
   const fetchAbortRef = React.useRef<AbortController | null>(null);
   const searchMountedRef = React.useRef(false);
+  const [linkCopied, setLinkCopied] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!linkCopied) return undefined;
+    const timer = window.setTimeout(() => setLinkCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [linkCopied]);
 
   const fetchQuestions = React.useCallback(
     async (
       overrides?: Partial<{
+        questionId: string;
         q: string;
         status: PracticeStatusFilter;
         subject: string;
@@ -186,6 +198,7 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
       }>,
       targetIdx = 0,
     ) => {
+      const nextQuestionId = overrides?.questionId ?? questionIdFilter;
       const nextQ = overrides?.q ?? searchText;
       const nextStatus = overrides?.status ?? statusFilter;
       const nextSubject = overrides?.subject ?? subject;
@@ -205,6 +218,7 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
       setErrorMessage(null);
 
       const params = new URLSearchParams();
+      if (nextQuestionId) params.set('questionId', nextQuestionId);
       if (nextQ.trim()) params.set('q', nextQ.trim());
       if (nextStatus !== 'ALL') params.set('status', nextStatus);
       if (nextSubject) params.set('subject', nextSubject);
@@ -249,6 +263,7 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
       }
     },
     [
+      questionIdFilter,
       searchText,
       statusFilter,
       subject,
@@ -276,7 +291,8 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
   }, [searchText]);
 
   const hasActiveFilters = Boolean(
-    searchText.trim() ||
+    questionIdFilter ||
+      searchText.trim() ||
       statusFilter !== 'ALL' ||
       subject ||
       topic ||
@@ -288,6 +304,7 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
   );
 
   function handleClearFilters() {
+    setQuestionIdFilter('');
     setSearchText('');
     setStatusFilter('ALL');
     setSubject('');
@@ -298,6 +315,7 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
     setPosition('');
     setQuestionType('');
     void fetchQuestions({
+      questionId: '',
       q: '',
       status: 'ALL',
       subject: '',
@@ -321,6 +339,7 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
       setCurrentIdx((i) => i - 1);
       setStagedOption(null);
       setShowInstructions(false);
+      setLinkCopied(false);
     } else if (data.page > 1) {
       void fetchQuestions({ page: data.page - 1 }, -1);
     }
@@ -331,10 +350,43 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
       setCurrentIdx((i) => i + 1);
       setStagedOption(null);
       setShowInstructions(false);
+      setLinkCopied(false);
     } else if (data.page < data.totalPages) {
       void fetchQuestions({ page: data.page + 1 }, 0);
     }
   }, [currentIdx, data.items.length, data.page, data.totalPages, fetchQuestions]);
+
+  const handleCopyQuestionLink = React.useCallback(async (questionId: string) => {
+    if (typeof window === 'undefined') return;
+    const shareUrl = `${window.location.origin}${buildQuestionShortPath(questionId)}`;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const temp = document.createElement('textarea');
+        temp.value = shareUrl;
+        temp.setAttribute('readonly', '');
+        temp.style.position = 'fixed';
+        temp.style.opacity = '0';
+        document.body.appendChild(temp);
+        temp.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(temp);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setLinkCopied(true);
+    }
+  }, []);
 
   const handleSubmitPractice = React.useCallback(
     async (answerState: 'ANSWERED' | 'BLANK', explicitSelection?: string | null) => {
@@ -998,19 +1050,37 @@ export function QuestoesWorkspace({ initialData }: QuestoesWorkspaceProps) {
 
               {/* FAIXA 2 — BARRA DE PROCEDENCIA E NAVEGACAO */}
               <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-slate-50/90 px-4 py-2.5 sm:px-6 dark:bg-white/[0.03]">
-                <div
-                  className="flex min-w-0 items-center gap-1.5 text-xs sm:text-sm"
-                  title={`#${currentQuestion.questionNumber} ${provenanceText}`}
-                >
-                  <Link2
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
-                    aria-hidden="true"
-                  />
-                  <span className="shrink-0 font-bold text-blue-600 tabular-nums dark:text-blue-400">
-                    #{currentQuestion.questionNumber}
-                  </span>
+                <div className="flex min-w-0 items-center gap-1.5 text-xs sm:text-sm">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyQuestionLink(currentQuestion.questionId)}
+                    title="Copiar link reduzido desta questão"
+                    aria-label={`Copiar link reduzido da questão #${currentQuestion.questionNumber}`}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 font-bold text-blue-600 tabular-nums transition-colors hover:bg-blue-500/10 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
+                  >
+                    {linkCopied ? (
+                      <Check
+                        className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Link2
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>#{currentQuestion.questionNumber}</span>
+                    {linkCopied ? (
+                      <span className="ml-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        Copiado!
+                      </span>
+                    ) : null}
+                  </button>
                   {provenanceText ? (
-                    <span className="truncate font-semibold text-[var(--text-primary)]">
+                    <span
+                      className="truncate font-semibold text-[var(--text-primary)]"
+                      title={provenanceText}
+                    >
                       {provenanceText}
                     </span>
                   ) : null}
