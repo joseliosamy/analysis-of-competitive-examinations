@@ -1066,7 +1066,7 @@ export function QuestoesWorkspace({ initialData, initialQuestionId }: QuestoesWo
                     }
                     title="Copiar link reduzido desta questão"
                     aria-label={`Copiar link reduzido da questão #${currentQuestion.publicId ?? currentQuestion.questionNumber}`}
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 font-bold text-blue-600 tabular-nums transition-colors hover:bg-blue-500/10 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
+                    className="relative inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 font-bold text-blue-600 tabular-nums transition-colors hover:bg-blue-500/10 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
                   >
                     {linkCopied ? (
                       <Check
@@ -1081,7 +1081,10 @@ export function QuestoesWorkspace({ initialData, initialQuestionId }: QuestoesWo
                     )}
                     <span>#{currentQuestion.publicId ?? currentQuestion.questionNumber}</span>
                     {linkCopied ? (
-                      <span className="ml-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      <span
+                        role="status"
+                        className="pointer-events-none absolute -top-7 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-md border border-emerald-500/30 bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-emerald-400 shadow-md"
+                      >
                         Copiado!
                       </span>
                     ) : null}
