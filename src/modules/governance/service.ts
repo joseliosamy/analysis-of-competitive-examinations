@@ -6,6 +6,7 @@ import { AuditRepository } from '@/server/audit/repository';
 import type { AppDatabase } from '@/server/db';
 import {
   exams,
+  ingestorRemoteRuns,
   integrationLimitsConfig,
   integrationUsageEvents,
   pageAccessEvents,
@@ -14,6 +15,7 @@ import {
   qbQuestions,
   taxonomySuggestions,
 } from '@/server/db/schema';
+import { TERMINAL_RUN_STATUSES } from './remote-ingestor.types';
 import { runAfterResponse } from '@/server/runtime/after';
 import type {
   GitOpsHealthSummaryDto,
@@ -78,6 +80,7 @@ export class TelemetryGovernanceService {
       usageEligibleRows,
       accessEligibleRows,
       jobDraftEligibleRows,
+      remoteRunsEligibleRows,
     ] = await Promise.all([
       this.readDatabaseSizeBytes(),
       this.db
@@ -134,6 +137,15 @@ export class TelemetryGovernanceService {
             lt(processingJobs.updatedAt, cutoff),
           ),
         ),
+      this.db
+        .select({ cnt: sql<number>`count(*)::int` })
+        .from(ingestorRemoteRuns)
+        .where(
+          and(
+            inArray(ingestorRemoteRuns.status, [...TERMINAL_RUN_STATUSES]),
+            lt(ingestorRemoteRuns.createdAt, cutoff),
+          ),
+        ),
     ]);
 
     const neonStorageLimitMb = limitRows[0]?.neonStorageLimitMb ?? 512;
@@ -147,6 +159,7 @@ export class TelemetryGovernanceService {
     const usageEventsCount = readRowCount(usageEligibleRows);
     const pageAccessEventsCount = readRowCount(accessEligibleRows);
     const processingJobDraftsCount = readRowCount(jobDraftEligibleRows);
+    const remoteRunsCount = readRowCount(remoteRunsEligibleRows);
 
     return {
       neonStorageUsedBytes: dbSizeBytes,
@@ -177,7 +190,9 @@ export class TelemetryGovernanceService {
         usageEventsCount,
         pageAccessEventsCount,
         processingJobDraftsCount,
-        totalEligible: usageEventsCount + pageAccessEventsCount + processingJobDraftsCount,
+        remoteRunsCount,
+        totalEligible:
+          usageEventsCount + pageAccessEventsCount + processingJobDraftsCount + remoteRunsCount,
       },
     };
   }
@@ -191,7 +206,7 @@ export class TelemetryGovernanceService {
     const executedAt = new Date().toISOString();
 
     if (parsed.dryRun) {
-      const [usageRows, accessRows, jobRows] = await Promise.all([
+      const [usageRows, accessRows, jobRows, remoteRunRows] = await Promise.all([
         this.db
           .select({ cnt: sql<number>`count(*)::int` })
           .from(integrationUsageEvents)
@@ -210,10 +225,20 @@ export class TelemetryGovernanceService {
               lt(processingJobs.updatedAt, cutoff),
             ),
           ),
+        this.db
+          .select({ cnt: sql<number>`count(*)::int` })
+          .from(ingestorRemoteRuns)
+          .where(
+            and(
+              inArray(ingestorRemoteRuns.status, [...TERMINAL_RUN_STATUSES]),
+              lt(ingestorRemoteRuns.createdAt, cutoff),
+            ),
+          ),
       ]);
       const usageEventsDeleted = readRowCount(usageRows);
       const pageAccessEventsDeleted = readRowCount(accessRows);
       const processingJobDraftsCompacted = readRowCount(jobRows);
+      const remoteRunsDeleted = readRowCount(remoteRunRows);
       return {
         dryRun: true,
         retentionDays: parsed.retentionDays,
@@ -221,12 +246,17 @@ export class TelemetryGovernanceService {
         usageEventsDeleted,
         pageAccessEventsDeleted,
         processingJobDraftsCompacted,
-        totalAffected: usageEventsDeleted + pageAccessEventsDeleted + processingJobDraftsCompacted,
+        remoteRunsDeleted,
+        totalAffected:
+          usageEventsDeleted +
+          pageAccessEventsDeleted +
+          processingJobDraftsCompacted +
+          remoteRunsDeleted,
         executedAt,
       };
     }
 
-    const [deletedUsage, deletedAccess, compactedJobs] = await Promise.all([
+    const [deletedUsage, deletedAccess, compactedJobs, deletedRemoteRuns] = await Promise.all([
       this.db
         .delete(integrationUsageEvents)
         .where(lt(integrationUsageEvents.createdAt, cutoff))
@@ -246,13 +276,26 @@ export class TelemetryGovernanceService {
           ),
         )
         .returning({ id: processingJobs.id }),
+      this.db
+        .delete(ingestorRemoteRuns)
+        .where(
+          and(
+            inArray(ingestorRemoteRuns.status, [...TERMINAL_RUN_STATUSES]),
+            lt(ingestorRemoteRuns.createdAt, cutoff),
+          ),
+        )
+        .returning({ id: ingestorRemoteRuns.id }),
     ]);
 
     const usageEventsDeleted = deletedUsage.length;
     const pageAccessEventsDeleted = deletedAccess.length;
     const processingJobDraftsCompacted = compactedJobs.length;
+    const remoteRunsDeleted = deletedRemoteRuns.length;
     const totalAffected =
-      usageEventsDeleted + pageAccessEventsDeleted + processingJobDraftsCompacted;
+      usageEventsDeleted +
+      pageAccessEventsDeleted +
+      processingJobDraftsCompacted +
+      remoteRunsDeleted;
 
     invalidateAdminUsageCache();
 
@@ -269,6 +312,7 @@ export class TelemetryGovernanceService {
             usageEventsDeleted,
             pageAccessEventsDeleted,
             processingJobDraftsCompacted,
+            remoteRunsDeleted,
           },
           reason: `Pruning automático/manual de telemetria (> ${parsed.retentionDays} dias).`,
         });
@@ -282,6 +326,7 @@ export class TelemetryGovernanceService {
       usageEventsDeleted,
       pageAccessEventsDeleted,
       processingJobDraftsCompacted,
+      remoteRunsDeleted,
       totalAffected,
       executedAt,
     };

@@ -16,6 +16,7 @@ export interface PruningCandidatesDto {
   usageEventsCount: number;
   pageAccessEventsCount: number;
   processingJobDraftsCount: number;
+  remoteRunsCount: number;
   totalEligible: number;
 }
 
@@ -42,6 +43,7 @@ export interface TelemetryPruneResultDto {
   usageEventsDeleted: number;
   pageAccessEventsDeleted: number;
   processingJobDraftsCompacted: number;
+  remoteRunsDeleted: number;
   totalAffected: number;
   executedAt: string;
 }
