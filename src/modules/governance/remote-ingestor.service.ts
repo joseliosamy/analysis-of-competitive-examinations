@@ -540,6 +540,9 @@ export class RemoteIngestorService {
           logTail,
           logTruncated: existing.logTruncated || truncated,
           lastLogAt: now,
+          ...(input.summaryJson !== undefined && input.summaryJson !== null
+            ? { summaryJson: input.summaryJson }
+            : {}),
         })
         .where(eq(ingestorRemoteRuns.id, validId)),
       this.db
@@ -547,6 +550,9 @@ export class RemoteIngestorService {
         .set({
           lastHeartbeatAt: now,
           updatedAt: now,
+          ...(input.reportSnapshot !== undefined && input.reportSnapshot !== null
+            ? { lastReportJson: input.reportSnapshot }
+            : {}),
         })
         .where(eq(ingestorWorkers.id, input.workerId)),
     ]);

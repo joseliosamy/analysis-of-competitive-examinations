@@ -312,4 +312,88 @@ describe('Etapa 1 — Remote Ingestor Control Plane (schema, service, routes & p
     );
     expect(adminUnauth.status).toBe(401);
   });
+
+  it('validates MARATHON_COLLECT defaults/bounds and updates live progress + snapshot via appendRunLog', async () => {
+    const parsedDefault = enqueueRunInputSchema.parse({ command: 'MARATHON_COLLECT' });
+    expect(parsedDefault.command).toBe('MARATHON_COLLECT');
+    if (parsedDefault.command === 'MARATHON_COLLECT') {
+      expect(parsedDefault.args.maxDurationMinutes).toBe(600);
+      expect(parsedDefault.args.dryAi).toBe(true);
+      expect(parsedDefault.args.autoPublish).toBe(false);
+      expect(parsedDefault.args.batchMaxExams).toBe(10);
+    }
+
+    expect(() =>
+      enqueueRunInputSchema.parse({
+        command: 'MARATHON_COLLECT',
+        args: { maxDurationMinutes: 721 },
+      }),
+    ).toThrow();
+    expect(() =>
+      enqueueRunInputSchema.parse({
+        command: 'MARATHON_COLLECT',
+        args: { batchMaxExams: 26 },
+      }),
+    ).toThrow();
+
+    const service = new RemoteIngestorService(handle.db);
+    const t0 = new Date('2026-12-27T20:00:00Z');
+
+    const run = await service.enqueueRun(parsedDefault, adminUserId, { now: t0 });
+    expect(run.command).toBe('MARATHON_COLLECT');
+
+    const hb = await service.processWorkerHeartbeat(
+      { workerId: 'pc-marathon', hostname: 'DESKTOP-M', claimNext: true },
+      { now: t0 },
+    );
+    expect(hb.claimedRun?.command).toBe('MARATHON_COLLECT');
+
+    const progressPayload = {
+      batchesCompleted: 2,
+      currentBatch: 3,
+      currentBoard: 'cebraspe',
+      elapsedSeconds: 420,
+      remainingSeconds: 35580,
+      maxDurationSeconds: 36000,
+      examsProcessed: 18,
+      questionsExtracted: 940,
+      emptyBatchesStreak: 0,
+      freeDiskGb: 84.2,
+      nextBatchInSeconds: null,
+      phase: 'RUNNING_BATCH',
+    };
+    const snapshotPayload = {
+      summary: { total_exams: 18 },
+      spider_health: [{ spider_key: 'cebraspe', status: 'ACTIVE' }],
+    };
+
+    const logRes = await service.appendRunLog(
+      run.id,
+      {
+        workerId: 'pc-marathon',
+        chunk: '[marathon] Lote 3 iniciado (cebraspe)\n',
+        summaryJson: progressPayload,
+        reportSnapshot: snapshotPayload,
+      },
+      { now: new Date(t0.getTime() + 10_000) },
+    );
+    expect(logRes.cancelRequested).toBe(false);
+
+    const state = await service.getControlState({ now: new Date(t0.getTime() + 12_000) });
+    expect(state.activeRun?.summaryJson).toEqual(progressPayload);
+    expect(state.worker?.lastReportJson).toEqual(snapshotPayload);
+
+    const finished = await service.finishRun(
+      run.id,
+      {
+        workerId: 'pc-marathon',
+        status: 'SUCCEEDED',
+        exitCode: 0,
+        summaryJson: { ...progressPayload, batchesCompleted: 3, phase: 'DONE', stopReason: 'EMPTY_STREAK' },
+      },
+      { now: new Date(t0.getTime() + 20_000) },
+    );
+    expect(finished.status).toBe('SUCCEEDED');
+    expect(finished.summaryJson?.phase).toBe('DONE');
+  });
 });

@@ -82,6 +82,11 @@ export const COMMAND_META: Record<
     shortLabel: 'Ciclo',
     description: 'Descobre novas provas, baixa PDFs, extrai, enriquece e valida no Quality Gate.',
   },
+  MARATHON_COLLECT: {
+    label: 'Maratona contínua',
+    shortLabel: 'Maratona',
+    description: 'Executa micro-lotes isolados em rodízio por horas com reciclagem de RAM e 0 IA por padrão.',
+  },
   SPIDER_CANARY: {
     label: 'Testar spiders (Canary)',
     shortLabel: 'Canary',
