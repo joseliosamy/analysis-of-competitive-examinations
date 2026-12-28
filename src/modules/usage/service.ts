@@ -75,6 +75,118 @@ export class UsageTelemetryService {
     });
   }
 
+  /**
+   * Sincroniza de forma idempotente o total diario de Gemini reportado pelo `local-ingestor`
+   * (GitOps no PC) para `integration_usage_events`, garantindo que a aba Consumo e Limites
+   * e o circuit breaker diario enxerguem o consumo real unificado (web + worker local).
+   */
+  async syncLocalIngestorGeminiUsage(
+    workerId: string,
+    reportSnapshot: Record<string, unknown> | null | undefined,
+    now: Date = new Date(),
+  ): Promise<void> {
+    if (!reportSnapshot || typeof reportSnapshot !== 'object') return;
+    const summaryRaw = reportSnapshot.summary;
+    if (!summaryRaw || typeof summaryRaw !== 'object' || Array.isArray(summaryRaw)) return;
+    const summary = summaryRaw as Record<string, unknown>;
+
+    const dateIso =
+      typeof summary.today_date_iso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summary.today_date_iso)
+        ? summary.today_date_iso
+        : null;
+    const rawRequests = summary.today_requests_used;
+    const rawTokens = summary.today_tokens_estimated;
+    const requestsUsed =
+      typeof rawRequests === 'number' && Number.isFinite(rawRequests)
+        ? Math.max(0, Math.round(rawRequests))
+        : 0;
+    const tokensEstimated =
+      typeof rawTokens === 'number' && Number.isFinite(rawTokens)
+        ? Math.max(0, Math.round(rawTokens))
+        : 0;
+
+    if (!dateIso || (requestsUsed === 0 && tokensEstimated === 0)) return;
+
+    const cleanWorkerId = workerId.trim() || 'default';
+    const todayIso = now.toISOString().slice(0, 10);
+    const eventTimestamp =
+      dateIso === todayIso ? now : new Date(`${dateIso}T12:00:00.000Z`);
+
+    try {
+      const existing = await this.db
+        .select({
+          id: integrationUsageEvents.id,
+          requestsCount: integrationUsageEvents.requestsCount,
+          inputTokens: integrationUsageEvents.inputTokens,
+        })
+        .from(integrationUsageEvents)
+        .where(
+          and(
+            eq(integrationUsageEvents.provider, 'GEMINI'),
+            eq(integrationUsageEvents.operation, 'LOCAL_INGESTOR_DAILY'),
+            sql`${integrationUsageEvents.metadataJson}->>'workerId' = ${cleanWorkerId}`,
+            sql`${integrationUsageEvents.metadataJson}->>'dateIso' = ${dateIso}`,
+          ),
+        )
+        .limit(1);
+
+      const current = existing[0];
+      if (current) {
+        if (
+          current.requestsCount === requestsUsed &&
+          (current.inputTokens ?? 0) === tokensEstimated
+        ) {
+          return;
+        }
+        await this.db
+          .update(integrationUsageEvents)
+          .set({
+            requestsCount: requestsUsed,
+            inputTokens: tokensEstimated,
+            outputTokens: 0,
+            metadataJson: {
+              source: 'local-ingestor',
+              workerId: cleanWorkerId,
+              dateIso,
+              circuitOpen: Boolean(summary.today_circuit_open),
+            },
+          })
+          .where(eq(integrationUsageEvents.id, current.id));
+        try {
+          invalidateAdminUsageCache();
+        } catch {
+          // Ignora fora do contexto de request (ex.: Vitest).
+        }
+        return;
+      }
+
+      await this.db.insert(integrationUsageEvents).values({
+        provider: 'GEMINI',
+        operation: 'LOCAL_INGESTOR_DAILY',
+        status: 'SUCCESS',
+        requestsCount: requestsUsed,
+        inputTokens: tokensEstimated,
+        outputTokens: 0,
+        bytesDelta: null,
+        durationMs: null,
+        metadataJson: {
+          source: 'local-ingestor',
+          workerId: cleanWorkerId,
+          dateIso,
+          circuitOpen: Boolean(summary.today_circuit_open),
+        },
+        createdAt: eventTimestamp,
+      });
+      try {
+        invalidateAdminUsageCache();
+      } catch {
+        // Ignora fora do contexto de request (ex.: Vitest).
+      }
+    } catch (err) {
+      console.error('[usage-telemetry] Falha silenciosa ao sincronizar Gemini local:', err);
+    }
+  }
+
   async getLimitsConfig(): Promise<IntegrationLimitsConfigDto> {
     try {
       const rows = await this.db

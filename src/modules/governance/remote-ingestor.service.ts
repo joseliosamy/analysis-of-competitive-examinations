@@ -1,6 +1,7 @@
 import 'server-only';
 import { and, asc, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import { AuditRepository } from '@/server/audit/repository';
+import { UsageTelemetryService } from '@/modules/usage/service';
 import type { AppDatabase } from '@/server/db';
 import {
   ingestorRemoteRuns,
@@ -113,9 +114,11 @@ function mapRunDetailDto(row: IngestorRemoteRunRecord): IngestorRemoteRunDetailD
 
 export class RemoteIngestorService {
   private readonly auditRepo: AuditRepository;
+  private readonly usageService: UsageTelemetryService;
 
   constructor(private readonly db: AppDatabase) {
     this.auditRepo = new AuditRepository(db);
+    this.usageService = new UsageTelemetryService(db);
   }
 
   /**
@@ -347,6 +350,13 @@ export class RemoteIngestorService {
   }> {
     const now = options.now ?? new Date();
     await this.expireStaleRuns(now);
+    if (input.reportSnapshot) {
+      await this.usageService.syncLocalIngestorGeminiUsage(
+        input.workerId,
+        input.reportSnapshot,
+        now,
+      );
+    }
 
     return this.db.transaction(async (tx) => {
       const [existingWorker] = await tx
@@ -555,6 +565,15 @@ export class RemoteIngestorService {
             : {}),
         })
         .where(eq(ingestorWorkers.id, input.workerId)),
+      ...(input.reportSnapshot
+        ? [
+            this.usageService.syncLocalIngestorGeminiUsage(
+              input.workerId,
+              input.reportSnapshot,
+              now,
+            ),
+          ]
+        : []),
     ]);
 
     return {
@@ -623,6 +642,14 @@ export class RemoteIngestorService {
           eq(ingestorWorkers.currentRunId, validId),
         ),
       );
+
+    if (input.reportSnapshot) {
+      await this.usageService.syncLocalIngestorGeminiUsage(
+        input.workerId,
+        input.reportSnapshot,
+        now,
+      );
+    }
 
     return mapRunDetailDto(updated);
   }
