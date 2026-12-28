@@ -10,6 +10,13 @@ from typing import Any
 
 import pdfplumber
 
+from extractors.material_linker import (
+    command_references_previous_material,
+    extract_material_codes,
+    extract_referenced_material_codes,
+    link_and_rescue_materials,
+)
+
 CID_PATTERN = re.compile(r"\(cid:(\d+)\)")
 
 # Mapeamento exato dos simbolos da fonte EPMJGL+TT2CCo00 observados no PDF Cebraspe INSS 2016
@@ -441,13 +448,15 @@ def _extract_modern_cebraspe_exam(
     raw_items: list[dict[str, Any]] = []
     block_buf: list[dict[str, Any]] = []
     active_material_id: str | None = None
+    last_material_id: str | None = None
+    named_materials: dict[str, str] = {}
     last_item_num = 0
     pending_number: int | None = None
     pending_page = 1
     current_item: dict[str, Any] | None = None
 
     def _finalize_block_as_material(buf: list[dict[str, Any]]) -> None:
-        nonlocal active_material_id
+        nonlocal active_material_id, last_material_id
         body_lines = [ln for ln in buf if ln.get("text", "").strip()]
         if not body_lines:
             return
@@ -474,9 +483,25 @@ def _extract_modern_cebraspe_exam(
                 )
             )
             active_material_id = mat_id
+            last_material_id = mat_id
+            for code in extract_material_codes(support_text):
+                named_materials[code] = mat_id
         else:
-            # Bloco de comando tematico sem texto de apoio -> limpa o vinculo anterior
-            active_material_id = None
+            # Antes de limpar o vinculo, verifica se o comando cita codigo conhecido (ex.: "texto CG1A1")
+            # ou faz referencia anaforica ao texto/caso anterior ("texto precedente", "situacao hipotetica acima").
+            full_block_text = " ".join(ln["text"] for ln in body_lines)
+            matched_mat_id: str | None = None
+            for code in extract_referenced_material_codes(full_block_text):
+                if code in named_materials:
+                    matched_mat_id = named_materials[code]
+                    break
+            if matched_mat_id is not None:
+                active_material_id = matched_mat_id
+            elif last_material_id is not None and command_references_previous_material(full_block_text):
+                active_material_id = last_material_id
+            else:
+                # Bloco de comando tematico autonomo sem texto de apoio -> limpa o vinculo anterior
+                active_material_id = None
 
     def _flush_open_item() -> None:
         nonlocal current_item
@@ -602,6 +627,8 @@ def _extract_modern_cebraspe_exam(
                 artifacts=["unresolved_cid"] if "(cid:" in statement else [],
             )
 
+    linker_stats = link_and_rescue_materials(result)
+
     eff_expected = (
         expected_questions
         if expected_questions > 0
@@ -619,6 +646,7 @@ def _extract_modern_cebraspe_exam(
         "missing_numbers": result.missing_numbers,
         "duplicated_numbers": result.duplicated_numbers,
         "materials_count": len(result.materials),
+        "material_linker": linker_stats,
         "header_footer_removed_lines": header_footer_removed,
     }
     return result

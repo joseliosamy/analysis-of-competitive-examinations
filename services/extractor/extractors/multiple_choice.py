@@ -19,6 +19,7 @@ from extractors.cebraspe_exam import (
     ExtractedQuestion,
 )
 from extractors.cebraspe_key import KeyExtractionResult
+from extractors.material_linker import link_and_rescue_materials
 from ocr_space import sanitize_exam_text
 
 # Padroes de inicio de questao:
@@ -503,6 +504,8 @@ def extract_mc_exam_from_pages(
                 }
             )
 
+    linker_stats = link_and_rescue_materials(result)
+
     target_expected = expected_questions if expected_questions > 0 else len(result.questions)
     if target_expected > 0:
         for n in range(1, target_expected + 1):
@@ -516,6 +519,7 @@ def extract_mc_exam_from_pages(
         "evaluation_mode": "SINGLE_CHOICE",
         "extracted_count": len(result.questions),
         "materials_count": len(result.materials),
+        "material_linker": linker_stats,
         "review_required_count": len(result.review_required),
         "expected_alternatives_count": expected_alt_count,
         "missing_alternative_questions": missing_alt_details,
