@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 import type { Metadata } from 'next';
-import { AdminPanelTabs } from '@/components/admin/admin-panel-tabs';
+import { AdminPanelTabs, type AdminTabKey } from '@/components/admin/admin-panel-tabs';
 import { CardBlockSkeleton, KpiRowSkeleton, Skeleton } from '@/components/ui/skeleton';
 import { buildGlobalCacheKey, CACHE_TAGS, cachedQuery } from '@/lib/cache/tags';
 import { measureServerOp } from '@/lib/perf/measure';
@@ -32,7 +32,21 @@ function AdminPanelStreamFallback() {
   );
 }
 
-async function AdminPanelStreamContent() {
+const ADMIN_TAB_MAP: Record<string, AdminTabKey> = {
+  maintenance: 'maintenance',
+  taxonomy: 'taxonomy',
+  usage: 'usage',
+  access: 'access',
+  governance: 'governance',
+  gitops: 'governance',
+};
+
+function parseAdminTab(raw: string | undefined): AdminTabKey {
+  if (!raw) return 'maintenance';
+  return ADMIN_TAB_MAP[raw.trim().toLowerCase()] ?? 'maintenance';
+}
+
+async function AdminPanelStreamContent({ initialTab }: { initialTab: AdminTabKey }) {
   const [initialConfig, initialSuggestions, initialUsage, initialAccess, initialGovernance] =
     await measureServerOp('route:/admin', async () => {
       const db = await getDb();
@@ -58,6 +72,7 @@ async function AdminPanelStreamContent() {
 
   return (
     <AdminPanelTabs
+      initialTab={initialTab}
       initialConfig={initialConfig}
       initialSuggestions={initialSuggestions}
       initialUsage={initialUsage}
@@ -67,8 +82,14 @@ async function AdminPanelStreamContent() {
   );
 }
 
-export default async function AdminPage() {
-  await requireAdmin('/admin');
+export default async function AdminPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>;
+}) {
+  const sp = await searchParams;
+  const initialTab = parseAdminTab(sp.tab);
+  await requireAdmin(initialTab === 'maintenance' ? '/admin' : `/admin?tab=${initialTab}`);
 
   return (
     <div className="space-y-6">
@@ -81,7 +102,7 @@ export default async function AdminPage() {
         </p>
       </div>
       <Suspense fallback={<AdminPanelStreamFallback />}>
-        <AdminPanelStreamContent />
+        <AdminPanelStreamContent initialTab={initialTab} />
       </Suspense>
     </div>
   );

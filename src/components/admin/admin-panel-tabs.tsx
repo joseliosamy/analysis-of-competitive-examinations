@@ -32,6 +32,7 @@ const AdminGitOpsPanel = dynamic(
 );
 
 interface AdminPanelTabsProps {
+  initialTab?: AdminTabKey;
   initialConfig: SystemMaintenanceConfig;
   initialSuggestions: AdminSuggestionsListResultDto;
   initialUsage: UsageDashboardSummaryDto;
@@ -39,19 +40,27 @@ interface AdminPanelTabsProps {
   initialGovernance?: GitOpsHealthSummaryDto;
 }
 
-type AdminTabKey = 'maintenance' | 'taxonomy' | 'usage' | 'access' | 'governance';
+export type AdminTabKey = 'maintenance' | 'taxonomy' | 'usage' | 'access' | 'governance';
 
 export function AdminPanelTabs({
+  initialTab = 'maintenance',
   initialConfig,
   initialSuggestions,
   initialUsage,
   initialAccess,
   initialGovernance,
 }: AdminPanelTabsProps) {
-  const [activeTab, setActiveTab] = React.useState<AdminTabKey>('maintenance');
+  const [activeTab, setActiveTab] = React.useState<AdminTabKey>(initialTab);
   const [isTabPending, startTabTransition] = React.useTransition();
   const [pendingTab, setPendingTab] = React.useState<AdminTabKey | null>(null);
   const [pendingCount, setPendingCount] = React.useState(initialSuggestions.pendingCount);
+
+  React.useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('tab') === activeTab) return;
+    url.searchParams.set('tab', activeTab);
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [activeTab]);
 
   function selectTab(next: AdminTabKey) {
     if (next === activeTab) return;
