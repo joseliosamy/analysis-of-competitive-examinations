@@ -48,6 +48,10 @@ export interface ParsedExceptionExam {
 export interface ParsedOperationalSnapshot {
   totalExams: number;
   byStatus: Record<string, number>;
+  standbyDownloaded: number;
+  standbyInProgress: number;
+  readyToPublish: number;
+  standbyTotal: number;
   quarantinedQuestions: number;
   pendingTaxonomySuggestions: number;
   lastPublishedAt: string | null;
@@ -86,6 +90,11 @@ export const COMMAND_META: Record<
     label: 'Maratona contínua',
     shortLabel: 'Maratona',
     description: 'Executa micro-lotes isolados em rodízio por horas com reciclagem de RAM e 0 IA por padrão.',
+  },
+  PROCESS_STANDBY: {
+    label: 'Processar stand-by e publicar',
+    shortLabel: 'Stand-by',
+    description: 'Extrai, enriquece, valida e publica apenas as provas já baixadas em stand-by no PC.',
   },
   SPIDER_CANARY: {
     label: 'Testar spiders (Canary)',
@@ -236,9 +245,17 @@ export function parseOperationalSnapshot(
         .filter((r): r is ParsedExceptionExam => r !== null)
     : [];
 
+  const standbyDownloaded = byStatus.DOWNLOADED ?? 0;
+  const standbyInProgress = (byStatus.EXTRACTED ?? 0) + (byStatus.ENRICHED ?? 0);
+  const readyToPublish = byStatus.READY_TO_PUBLISH ?? 0;
+
   return {
     totalExams: asNumber(summary?.total_exams, 0),
     byStatus,
+    standbyDownloaded,
+    standbyInProgress,
+    readyToPublish,
+    standbyTotal: standbyDownloaded + standbyInProgress,
     quarantinedQuestions: asNumber(summary?.quarantined_questions, 0),
     pendingTaxonomySuggestions: asNumber(summary?.pending_taxonomy_suggestions, 0),
     lastPublishedAt: asString(summary?.last_published_at),
@@ -394,6 +411,73 @@ export function formatElapsedHm(seconds: number): string {
   if (h > 0) return `${h}h ${m.toString().padStart(2, '0')}m`;
   if (m > 0) return `${m}m ${s.toString().padStart(2, '0')}s`;
   return `${s}s`;
+}
+
+export type StandbyPhase = 'PROCESSING' | 'PUBLISHING' | 'DONE' | 'FAILED' | 'CANCELLED';
+
+export interface ParsedStandbyProgress {
+  phase: StandbyPhase;
+  totalQueued: number;
+  processedCount: number;
+  readyToPublishCount: number;
+  publishedCount: number;
+  needsReviewCount: number;
+  failedCount: number;
+  currentExamKey: string | null;
+  publishStatus: string | null;
+  progressPct: number;
+}
+
+export const STANDBY_PHASE_LABELS: Record<StandbyPhase, string> = {
+  PROCESSING: 'Processando provas',
+  PUBLISHING: 'Publicando via GitOps',
+  DONE: 'Concluído',
+  FAILED: 'Falhou',
+  CANCELLED: 'Cancelado',
+};
+
+export function parseStandbyProgress(
+  raw: Record<string, unknown> | null | undefined,
+): ParsedStandbyProgress | null {
+  if (!raw) return null;
+  const cmd = asString(raw.command)?.toUpperCase();
+  const hasStandbyField =
+    cmd === 'PROCESS_STANDBY' ||
+    typeof raw.totalQueued === 'number' ||
+    typeof raw.processedCount === 'number';
+  if (!hasStandbyField) return null;
+
+  const rawPhase = asString(raw.phase)?.toUpperCase();
+  const phase: StandbyPhase =
+    rawPhase === 'PROCESSING' ||
+    rawPhase === 'PUBLISHING' ||
+    rawPhase === 'DONE' ||
+    rawPhase === 'FAILED' ||
+    rawPhase === 'CANCELLED'
+      ? rawPhase
+      : 'PROCESSING';
+
+  const totalQueued = asNumber(raw.totalQueued, 0);
+  const processedCount = asNumber(raw.processedCount, 0);
+  const progressPct =
+    phase === 'DONE'
+      ? 100
+      : totalQueued > 0
+        ? Math.min(100, Math.max(0, (processedCount / totalQueued) * 100))
+        : 0;
+
+  return {
+    phase,
+    totalQueued,
+    processedCount,
+    readyToPublishCount: asNumber(raw.readyToPublishCount, 0),
+    publishedCount: asNumber(raw.publishedCount, 0),
+    needsReviewCount: asNumber(raw.needsReviewCount, 0),
+    failedCount: asNumber(raw.failedCount, 0),
+    currentExamKey: asString(raw.currentExamKey),
+    publishStatus: asString(raw.publishStatus),
+    progressPct,
+  };
 }
 
 export type LogLineTone = 'worker' | 'error' | 'warn' | 'success' | 'default';

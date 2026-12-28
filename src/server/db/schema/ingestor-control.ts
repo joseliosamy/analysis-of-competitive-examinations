@@ -18,6 +18,7 @@ export type IngestorWorkerStatus = (typeof INGESTOR_WORKER_STATUSES)[number];
 export const INGESTOR_REMOTE_COMMANDS = [
   'RUN_CYCLE',
   'MARATHON_COLLECT',
+  'PROCESS_STANDBY',
   'SPIDER_CANARY',
   'PROMOTE_MEDIA',
   'RECONCILE_TAXONOMY',
@@ -81,7 +82,7 @@ export const ingestorRemoteRuns = pgTable(
   (table) => [
     check(
       'ingestor_remote_runs_command_check',
-      sql`${table.command} IN ('RUN_CYCLE', 'MARATHON_COLLECT', 'SPIDER_CANARY', 'PROMOTE_MEDIA', 'RECONCILE_TAXONOMY', 'SPIDER_RESUME', 'REPORT_SNAPSHOT')`,
+      sql`${table.command} IN ('RUN_CYCLE', 'MARATHON_COLLECT', 'PROCESS_STANDBY', 'SPIDER_CANARY', 'PROMOTE_MEDIA', 'RECONCILE_TAXONOMY', 'SPIDER_RESUME', 'REPORT_SNAPSHOT')`,
     ),
     check(
       'ingestor_remote_runs_status_check',

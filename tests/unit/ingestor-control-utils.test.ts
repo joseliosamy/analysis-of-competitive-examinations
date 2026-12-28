@@ -7,6 +7,7 @@ import {
   formatRelativeTimePtBr,
   parseMarathonProgress,
   parseOperationalSnapshot,
+  parseStandbyProgress,
 } from '@/components/admin/ingestor-control.utils';
 import { ALLOWED_SPIDER_KEYS as SERVER_SPIDER_KEYS } from '@/modules/governance/remote-ingestor.types';
 
@@ -134,5 +135,44 @@ describe('ingestor-control.utils (Etapa 3)', () => {
     expect(formatElapsedHm(3660)).toBe('1h 01m');
     expect(formatElapsedHm(125)).toBe('2m 05s');
     expect(formatElapsedHm(45)).toBe('45s');
+  });
+
+  it('parseOperationalSnapshot calcula contadores stand-by e parseStandbyProgress normaliza progresso', () => {
+    const snap = parseOperationalSnapshot({
+      summary: {
+        total_exams: 23,
+        by_status: {
+          DOWNLOADED: 4,
+          EXTRACTED: 1,
+          ENRICHED: 2,
+          READY_TO_PUBLISH: 3,
+          PUBLISHED: 13,
+        },
+      },
+    });
+    expect(snap?.standbyDownloaded).toBe(4);
+    expect(snap?.standbyInProgress).toBe(3);
+    expect(snap?.standbyTotal).toBe(7);
+    expect(snap?.readyToPublish).toBe(3);
+
+    expect(parseStandbyProgress(null)).toBeNull();
+    expect(parseStandbyProgress({ command: 'RUN_CYCLE' })).toBeNull();
+
+    const sp = parseStandbyProgress({
+      command: 'PROCESS_STANDBY',
+      phase: 'PROCESSING',
+      totalQueued: 4,
+      processedCount: 2,
+      readyToPublishCount: 2,
+      publishedCount: 0,
+      needsReviewCount: 0,
+      failedCount: 0,
+      currentExamKey: 'cebraspe:2026:seplag-al',
+    });
+    expect(sp).not.toBeNull();
+    expect(sp?.progressPct).toBeCloseTo(50);
+    expect(sp?.processedCount).toBe(2);
+    expect(sp?.totalQueued).toBe(4);
+    expect(sp?.currentExamKey).toBe('cebraspe:2026:seplag-al');
   });
 });

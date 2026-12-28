@@ -86,6 +86,35 @@ export const spiderResumeArgsSchema = z
 
 export const reportSnapshotArgsSchema = z.object({}).strict();
 
+export const processStandbyArgsSchema = z
+  .object({
+    limitExams: z.coerce.number().int().min(1).max(100).default(50),
+    maxAiCalls: z.coerce.number().int().min(0).max(150).default(40),
+    dryAi: z.boolean().default(false),
+    autoPublish: z.boolean().default(true),
+    promoteMedia: z.boolean().default(false),
+    qualityGate: z.boolean().default(true),
+  })
+  .strict();
+
+export type ProcessStandbyArgs = z.infer<typeof processStandbyArgsSchema>;
+
+export const STANDBY_PHASES = ['PROCESSING', 'PUBLISHING', 'DONE', 'FAILED', 'CANCELLED'] as const;
+
+export const standbyProgressSchema = z.object({
+  phase: z.enum(STANDBY_PHASES).optional(),
+  totalQueued: z.number().int().min(0).optional(),
+  processedCount: z.number().int().min(0).optional(),
+  readyToPublishCount: z.number().int().min(0).optional(),
+  publishedCount: z.number().int().min(0).optional(),
+  needsReviewCount: z.number().int().min(0).optional(),
+  failedCount: z.number().int().min(0).optional(),
+  currentExamKey: z.string().max(200).nullable().optional(),
+  publishStatus: z.string().max(80).nullable().optional(),
+});
+
+export type StandbyProgress = z.infer<typeof standbyProgressSchema>;
+
 export const marathonCollectArgsSchema = z
   .object({
     maxDurationMinutes: z.coerce.number().int().min(15).max(720).default(600),
@@ -155,6 +184,14 @@ export const enqueueRunInputSchema = z.discriminatedUnion('command', [
     autoPublish: false,
     promoteMedia: false,
     dryRun: false,
+  }) }),
+  z.object({ command: z.literal('PROCESS_STANDBY'), args: processStandbyArgsSchema.default({
+    limitExams: 50,
+    maxAiCalls: 40,
+    dryAi: false,
+    autoPublish: true,
+    promoteMedia: false,
+    qualityGate: true,
   }) }),
   z.object({ command: z.literal('SPIDER_CANARY'), args: spiderCanaryArgsSchema.default({
     live: false,

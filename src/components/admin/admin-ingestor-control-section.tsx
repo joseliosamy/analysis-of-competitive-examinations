@@ -10,6 +10,7 @@ import {
   Clock,
   Copy,
   HelpCircle,
+  Layers,
   Loader2,
   PauseCircle,
   Play,
@@ -46,8 +47,10 @@ import {
   MARATHON_STOP_REASON_LABELS,
   parseMarathonProgress,
   parseOperationalSnapshot,
+  parseStandbyProgress,
   RUN_STATUS_LABELS,
   SPIDER_LABELS,
+  STANDBY_PHASE_LABELS,
   WORKER_STATUS_LABELS,
   type AllowedSpiderKey,
   type LogLineTone,
@@ -395,6 +398,8 @@ export function AdminIngestorControlSection() {
   const [resumeAll, setResumeAll] = React.useState(false);
 
   const [submitting, setSubmitting] = React.useState(false);
+  const [standbySubmitting, setStandbySubmitting] = React.useState(false);
+  const [standbyDryAi, setStandbyDryAi] = React.useState(false);
   const [cancelling, setCancelling] = React.useState(false);
   const [resumingKey, setResumingKey] = React.useState<string | null>(null);
   const [exceptionTab, setExceptionTab] = React.useState<'review' | 'dlq'>('review');
@@ -617,6 +622,32 @@ export function AdminIngestorControlSection() {
     }
   };
 
+  const handleProcessStandby = React.useCallback(async () => {
+    setStandbySubmitting(true);
+    try {
+      await enqueueCommand(
+        {
+          command: 'PROCESS_STANDBY',
+          args: {
+            limitExams: 50,
+            maxAiCalls: standbyDryAi ? 0 : 40,
+            dryAi: standbyDryAi,
+            autoPublish: true,
+            promoteMedia: false,
+            qualityGate: true,
+          },
+        },
+        'Processamento e publicação das provas em stand-by enviado para a fila do worker.',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Erro ao iniciar processamento das provas em stand-by.',
+      );
+    } finally {
+      setStandbySubmitting(false);
+    }
+  }, [enqueueCommand, standbyDryAi]);
+
   const handleSnapshotSync = React.useCallback(async () => {
     setSubmitting(true);
     try {
@@ -741,8 +772,28 @@ export function AdminIngestorControlSection() {
 
   const workerStatus: IngestorWorkerStatus | 'NOT_CONNECTED' = state?.worker?.status ?? 'NOT_CONNECTED';
   const workerBadge = getWorkerBadge(workerStatus);
-  const commandsBlocked = hasActiveRun || submitting;
+  const commandsBlocked = hasActiveRun || submitting || standbySubmitting;
   const activeRunBadge = displayedRun ? getRunStatusBadge(displayedRun.status) : null;
+
+  // Só exibe "Processadas" após o processamento stand-by ter sido iniciado (run ativa ou exibida)
+  const activeRun = state?.activeRun ?? null;
+  const standbyProgress = React.useMemo(() => {
+    if (displayedRun?.command === 'PROCESS_STANDBY') {
+      return parseStandbyProgress(displayedRun.summaryJson);
+    }
+    if (activeRun?.command === 'PROCESS_STANDBY') {
+      return parseStandbyProgress(activeRun.summaryJson);
+    }
+    return null;
+  }, [displayedRun, activeRun]);
+
+  const standbyActionCount = snapshot
+    ? snapshot.standbyTotal + snapshot.readyToPublish
+    : 0;
+  const standbyRunActive = Boolean(
+    state?.activeRun?.command === 'PROCESS_STANDBY' && isActiveStatus(state.activeRun.status),
+  );
+  const showStandbyProcessed = standbyRunActive || standbyProgress !== null;
 
   return (
     <div className="space-y-6">
@@ -858,6 +909,140 @@ export function AdminIngestorControlSection() {
             className="mt-3 rounded-[var(--radius-md)] border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-200"
           >
             {feedbackMsg}
+          </div>
+        ) : null}
+      </section>
+
+      {/* Card Dedicado: Provas em Stand-by (Baixadas no PC) */}
+      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-sm">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <Layers className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
+                Provas em Stand-by (Baixadas no PC)
+              </h3>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
+                  snapshot && standbyActionCount > 0
+                    ? 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:border-sky-400/30 dark:bg-sky-500/15 dark:text-sky-300'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-secondary)]'
+                }`}
+              >
+                {snapshot ? `${snapshot.standbyTotal} em stand-by` : 'Aguardando snapshot'}
+              </span>
+              {snapshot && snapshot.readyToPublish > 0 ? (
+                <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 tabular-nums dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  {snapshot.readyToPublish} pronta(s) p/ publicar
+                </span>
+              ) : null}
+            </div>
+
+            <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+              {snapshot ? (
+                <>
+                  Apenas baixadas (<strong className="text-[var(--text-primary)]">{snapshot.standbyDownloaded}</strong>)
+                  {snapshot.standbyInProgress > 0 ? (
+                    <>
+                      {' '}· Em andamento (<strong className="text-[var(--text-primary)]">{snapshot.standbyInProgress}</strong>)
+                    </>
+                  ) : null}
+                  {snapshot.readyToPublish > 0 ? (
+                    <>
+                      {' '}· Prontas para publicar (<strong className="text-[var(--text-primary)]">{snapshot.readyToPublish}</strong>)
+                    </>
+                  ) : null}
+                  . Este botão processa apenas a fila local já baixada e publica no GitOps, sem buscar novas provas.
+                </>
+              ) : (
+                'Clique em "Sincronizar Snapshot" para carregar quantas provas estão baixadas em stand-by no PC.'
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+              <input
+                type="checkbox"
+                checked={standbyDryAi}
+                onChange={(e) => setStandbyDryAi(e.target.checked)}
+                disabled={standbySubmitting || standbyRunActive}
+                className="h-3.5 w-3.5 accent-[var(--brand-primary)]"
+              />
+              Sem IA (0 Gemini)
+            </label>
+
+            <LoadingButton
+              type="button"
+              variant="primary"
+              loading={standbySubmitting}
+              disabled={commandsBlocked || !snapshot || standbyActionCount === 0}
+              loadingText="Enviando..."
+              onClick={() => void handleProcessStandby()}
+            >
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              Processar e Publicar
+            </LoadingButton>
+          </div>
+        </div>
+
+        {showStandbyProcessed ? (
+          <div className="mt-4 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[var(--text-primary)]">
+                {standbyProgress
+                  ? STANDBY_PHASE_LABELS[standbyProgress.phase]
+                  : 'Iniciando processamento'}
+                {standbyProgress?.currentExamKey ? (
+                  <span className="ml-2 font-mono text-[11px] font-normal text-[var(--text-secondary)]">
+                    {standbyProgress.currentExamKey}
+                  </span>
+                ) : null}
+              </span>
+              <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+                Processadas:{' '}
+                {standbyProgress
+                  ? `${standbyProgress.processedCount} / ${standbyProgress.totalQueued}`
+                  : '0'}
+              </span>
+            </div>
+
+            {standbyProgress && standbyProgress.totalQueued > 0 ? (
+              <div
+                role="progressbar"
+                aria-valuenow={standbyProgress.processedCount}
+                aria-valuemin={0}
+                aria-valuemax={standbyProgress.totalQueued}
+                aria-label="Progresso de processamento das provas em stand-by"
+                className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface-solid)]"
+              >
+                <div
+                  className="h-full rounded-full bg-[var(--brand-primary)] transition-[width] duration-300"
+                  style={{ width: `${standbyProgress.progressPct}%` }}
+                />
+              </div>
+            ) : null}
+
+            {standbyProgress ? (
+              <div className="mt-2.5 flex flex-wrap gap-2 text-[11px] tabular-nums">
+                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  Publicadas: {standbyProgress.publishedCount}
+                </span>
+                <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-medium text-sky-700 dark:border-sky-400/30 dark:bg-sky-500/15 dark:text-sky-300">
+                  Prontas: {standbyProgress.readyToPublishCount}
+                </span>
+                {standbyProgress.needsReviewCount > 0 ? (
+                  <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-300">
+                    Em revisão: {standbyProgress.needsReviewCount}
+                  </span>
+                ) : null}
+                {standbyProgress.failedCount > 0 ? (
+                  <span className="rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 font-medium text-rose-700 dark:border-rose-400/30 dark:bg-rose-500/15 dark:text-rose-300">
+                    Falhas: {standbyProgress.failedCount}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </section>
