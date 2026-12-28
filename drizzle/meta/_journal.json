@@ -169,6 +169,13 @@
       "when": 1798420713016,
       "tag": "0023_nebulous_hellcat",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798423331897,
+      "tag": "0024_chemical_sprite",
+      "breakpoints": true
     }
   ]
 }

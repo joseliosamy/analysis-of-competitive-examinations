@@ -1,0 +1,2 @@
+ALTER TABLE "ingestor_remote_runs" DROP CONSTRAINT "ingestor_remote_runs_command_check";--> statement-breakpoint
+ALTER TABLE "ingestor_remote_runs" ADD CONSTRAINT "ingestor_remote_runs_command_check" CHECK ("ingestor_remote_runs"."command" IN ('RUN_CYCLE', 'MARATHON_COLLECT', 'PROCESS_STANDBY', 'REPROCESS_REVIEW', 'SPIDER_CANARY', 'PROMOTE_MEDIA', 'RECONCILE_TAXONOMY', 'SPIDER_RESUME', 'REPORT_SNAPSHOT'));

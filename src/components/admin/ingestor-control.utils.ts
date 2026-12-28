@@ -96,6 +96,11 @@ export const COMMAND_META: Record<
     shortLabel: 'Stand-by',
     description: 'Extrai, enriquece, valida e publica apenas as provas já baixadas em stand-by no PC.',
   },
+  REPROCESS_REVIEW: {
+    label: 'Reprocessar retidas (Revisão/DLQ)',
+    shortLabel: 'Reprocessar',
+    description: 'Re-extrai direto dos PDFs locais as provas em revisão/falha usando o AI Layout Scout e publica as aprovadas.',
+  },
   SPIDER_CANARY: {
     label: 'Testar spiders (Canary)',
     shortLabel: 'Canary',
@@ -443,6 +448,7 @@ export function parseStandbyProgress(
   const cmd = asString(raw.command)?.toUpperCase();
   const hasStandbyField =
     cmd === 'PROCESS_STANDBY' ||
+    cmd === 'REPROCESS_REVIEW' ||
     typeof raw.totalQueued === 'number' ||
     typeof raw.processedCount === 'number';
   if (!hasStandbyField) return null;

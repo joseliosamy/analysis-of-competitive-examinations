@@ -99,6 +99,19 @@ export const processStandbyArgsSchema = z
 
 export type ProcessStandbyArgs = z.infer<typeof processStandbyArgsSchema>;
 
+export const reprocessReviewArgsSchema = z
+  .object({
+    includeFailed: z.boolean().default(true),
+    limitExams: z.coerce.number().int().min(1).max(50).default(20),
+    maxAiCalls: z.coerce.number().int().min(0).max(150).default(40),
+    dryAi: z.boolean().default(false),
+    autoPublish: z.boolean().default(true),
+    promoteMedia: z.boolean().default(false),
+  })
+  .strict();
+
+export type ReprocessReviewArgs = z.infer<typeof reprocessReviewArgsSchema>;
+
 export const STANDBY_PHASES = ['PROCESSING', 'PUBLISHING', 'DONE', 'FAILED', 'CANCELLED'] as const;
 
 export const standbyProgressSchema = z.object({
@@ -192,6 +205,14 @@ export const enqueueRunInputSchema = z.discriminatedUnion('command', [
     autoPublish: true,
     promoteMedia: false,
     qualityGate: true,
+  }) }),
+  z.object({ command: z.literal('REPROCESS_REVIEW'), args: reprocessReviewArgsSchema.default({
+    includeFailed: true,
+    limitExams: 20,
+    maxAiCalls: 40,
+    dryAi: false,
+    autoPublish: true,
+    promoteMedia: false,
   }) }),
   z.object({ command: z.literal('SPIDER_CANARY'), args: spiderCanaryArgsSchema.default({
     live: false,

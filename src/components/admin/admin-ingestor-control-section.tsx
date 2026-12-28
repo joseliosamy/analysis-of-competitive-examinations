@@ -399,6 +399,7 @@ export function AdminIngestorControlSection() {
 
   const [submitting, setSubmitting] = React.useState(false);
   const [standbySubmitting, setStandbySubmitting] = React.useState(false);
+  const [reprocessSubmitting, setReprocessSubmitting] = React.useState(false);
   const [standbyDryAi, setStandbyDryAi] = React.useState(false);
   const [cancelling, setCancelling] = React.useState(false);
   const [resumingKey, setResumingKey] = React.useState<string | null>(null);
@@ -648,6 +649,32 @@ export function AdminIngestorControlSection() {
     }
   }, [enqueueCommand, standbyDryAi]);
 
+  const handleReprocessReview = React.useCallback(async () => {
+    setReprocessSubmitting(true);
+    try {
+      await enqueueCommand(
+        {
+          command: 'REPROCESS_REVIEW',
+          args: {
+            includeFailed: true,
+            limitExams: 20,
+            maxAiCalls: 40,
+            dryAi: false,
+            autoPublish: true,
+            promoteMedia: false,
+          },
+        },
+        'Reprocessamento das provas retidas (Revisão/DLQ) enviado para a fila do worker.',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Erro ao iniciar reprocessamento das provas retidas.',
+      );
+    } finally {
+      setReprocessSubmitting(false);
+    }
+  }, [enqueueCommand]);
+
   const handleSnapshotSync = React.useCallback(async () => {
     setSubmitting(true);
     try {
@@ -772,16 +799,22 @@ export function AdminIngestorControlSection() {
 
   const workerStatus: IngestorWorkerStatus | 'NOT_CONNECTED' = state?.worker?.status ?? 'NOT_CONNECTED';
   const workerBadge = getWorkerBadge(workerStatus);
-  const commandsBlocked = hasActiveRun || submitting || standbySubmitting;
+  const commandsBlocked = hasActiveRun || submitting || standbySubmitting || reprocessSubmitting;
   const activeRunBadge = displayedRun ? getRunStatusBadge(displayedRun.status) : null;
 
-  // Só exibe "Processadas" após o processamento stand-by ter sido iniciado (run ativa ou exibida)
+  // Só exibe "Processadas" após o processamento stand-by/reprocessamento ter sido iniciado
   const activeRun = state?.activeRun ?? null;
   const standbyProgress = React.useMemo(() => {
-    if (displayedRun?.command === 'PROCESS_STANDBY') {
+    if (
+      displayedRun?.command === 'PROCESS_STANDBY' ||
+      displayedRun?.command === 'REPROCESS_REVIEW'
+    ) {
       return parseStandbyProgress(displayedRun.summaryJson);
     }
-    if (activeRun?.command === 'PROCESS_STANDBY') {
+    if (
+      activeRun?.command === 'PROCESS_STANDBY' ||
+      activeRun?.command === 'REPROCESS_REVIEW'
+    ) {
       return parseStandbyProgress(activeRun.summaryJson);
     }
     return null;
@@ -791,7 +824,8 @@ export function AdminIngestorControlSection() {
     ? snapshot.standbyTotal + snapshot.readyToPublish
     : 0;
   const standbyRunActive = Boolean(
-    state?.activeRun?.command === 'PROCESS_STANDBY' && isActiveStatus(state.activeRun.status),
+    (activeRun?.command === 'PROCESS_STANDBY' || activeRun?.command === 'REPROCESS_REVIEW') &&
+      isActiveStatus(activeRun.status),
   );
   const showStandbyProcessed = standbyRunActive || standbyProgress !== null;
 
@@ -1845,6 +1879,21 @@ export function AdminIngestorControlSection() {
               <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2.5 py-1 font-medium text-[var(--text-primary)]">
                 Taxonomia local: {snapshot.pendingTaxonomySuggestions}
               </span>
+              {snapshot.needsReviewExams.length + snapshot.dlqExams.length > 0 ? (
+                <LoadingButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={reprocessSubmitting}
+                  disabled={commandsBlocked}
+                  loadingText="Enviando..."
+                  onClick={() => void handleReprocessReview()}
+                  className="h-7 text-[11px]"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  Reprocessar Retidas ({snapshot.needsReviewExams.length + snapshot.dlqExams.length})
+                </LoadingButton>
+              ) : null}
             </div>
           </div>
 
