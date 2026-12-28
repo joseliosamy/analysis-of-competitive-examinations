@@ -7,13 +7,13 @@ import {
   ArrowRight,
   BookOpen,
   Check,
-  ChevronDown,
-  ChevronUp,
   Eraser,
   Filter,
   Link2,
   List,
   Loader2,
+  MinusCircle,
+  PlusCircle,
   RotateCcw,
   Search,
   SkipForward,
@@ -101,7 +101,7 @@ function parseMaterialBlocks(raw: string | null): MaterialBlock[] {
     const lineCount = content.split('\n').length;
     return {
       id: `mat-${idx}`,
-      label: textIdx === 1 ? 'Texto de apoio' : `Texto de apoio ${textIdx}`,
+      label: textIdx === 1 ? 'Texto associado' : `Texto associado ${textIdx}`,
       isInstruction: false,
       isLong: content.length > 420 || lineCount > 4,
       content,
@@ -110,24 +110,24 @@ function parseMaterialBlocks(raw: string | null): MaterialBlock[] {
 }
 
 function LongTextBlock({ block }: { block: MaterialBlock }) {
-  const [expanded, setExpanded] = React.useState(true);
+  const [expanded, setExpanded] = React.useState(false);
   return (
-    <div className="border-l-2 border-blue-500/40 pl-4 dark:border-blue-400/40">
+    <div>
       <button
         type="button"
         onClick={() => setExpanded((p) => !p)}
         aria-expanded={expanded}
-        className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm py-0.5 text-[14px] font-semibold text-blue-600 transition-colors hover:text-blue-700 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400 dark:hover:text-blue-300"
       >
-        <span>{block.label}</span>
         {expanded ? (
-          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+          <MinusCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
         ) : (
-          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+          <PlusCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
         )}
+        <span>{block.label}</span>
       </button>
       {expanded ? (
-        <div className="mt-2 text-[14.5px] leading-relaxed whitespace-pre-line text-[var(--text-primary)]/90">
+        <div className="mt-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/70 p-4 text-[14.5px] leading-relaxed whitespace-pre-line text-[var(--text-primary)]/90">
           {block.content}
         </div>
       ) : null}

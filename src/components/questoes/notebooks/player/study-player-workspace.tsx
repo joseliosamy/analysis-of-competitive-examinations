@@ -12,15 +12,15 @@ import {
   BookMarked,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   GraduationCap,
   Link2,
   Loader2,
   MessagesSquare,
+  MinusCircle,
   MoreVertical,
   Pencil,
   PieChart,
+  PlusCircle,
   RotateCcw,
   Save,
   Scissors,
@@ -185,7 +185,7 @@ function QuestionCardEditor({
   const alreadyAnswered = question.userState.attemptsCount > 0 || question.isVoid;
   const [selectedOption, setSelectedOption] = React.useState<string | null>(null);
   const [isRetrying, setIsRetrying] = React.useState(false);
-  const [showMaterials, setShowMaterials] = React.useState(question.materials.length > 0);
+  const [showMaterials, setShowMaterials] = React.useState(false);
   const [activePanel, setActivePanel] = React.useState<OnDemandPanel>(initialPanel);
   const [menuOpen, setMenuOpen] = React.useState(false);
 
@@ -814,24 +814,28 @@ function QuestionCardEditor({
             return (
               <>
                 {textMaterials.length > 0 ? (
-                  <div className="mb-5 border-l-2 border-blue-500/40 pl-4 dark:border-blue-400/40">
+                  <div className="mb-5">
                     <button
                       type="button"
                       onClick={() => setShowMaterials((v) => !v)}
                       aria-expanded={showMaterials}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm py-0.5 text-[14px] font-semibold text-blue-600 transition-colors hover:text-blue-700 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none dark:text-blue-400 dark:hover:text-blue-300"
                     >
-                      <span>Texto associado ({textMaterials.length})</span>
                       {showMaterials ? (
-                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                        <MinusCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
                       ) : (
-                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        <PlusCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
                       )}
+                      <span>
+                        {textMaterials.length === 1
+                          ? 'Texto associado'
+                          : `Texto associado (${textMaterials.length})`}
+                      </span>
                     </button>
                     {showMaterials ? (
-                      <div className="mt-2 space-y-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+                      <div className="mt-2.5 space-y-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/70 p-4 text-[14.5px] leading-relaxed text-[var(--text-primary)]/90">
                         {textMaterials.map((mat) => (
-                          <div key={mat.id} className="space-y-1">
+                          <div key={mat.id} className="space-y-1.5">
                             {mat.title ? (
                               <p className="text-xs font-semibold text-[var(--text-primary)]">
                                 {mat.title}

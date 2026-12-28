@@ -41,8 +41,12 @@ INSTITUTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("STF", re.compile(r"\bSTF\b|SUPREMO\s+TRIBUNAL\s+FEDERAL", re.IGNORECASE)),
 ]
 
+CEBRASPE_HEADER_RE = re.compile(
+    r"(?i)\bCEBRASPE\s*[-–—]\s*([A-ZÀ-Ÿ0-9/.\- ]{2,45}?)\s*[-–—]\s*Edital\s*:\s*(20\d{2})\b"
+)
+
 GENERIC_INSTITUTION_RE = re.compile(
-    r"(?im)^((?:MINIST[ÉE]RIO|TRIBUNAL|PREFEITURA|SECRETARIA|C[ÂA]MARA|ASSEMBLEIA|GOVERNO|UNIVERSIDADE|INSTITUTO)\s+[^\n]{3,80})$"
+    r"(?im)^((?:MINIST[ÉE]RIO|TRIBUNAL|PREFEITURA|SECRETARIA|C[ÂA]MARA|ASSEMBLEIA|GOVERNO|UNIVERSIDADE|INSTITUTO)\s+(?:DA|DE|DO|DAS|DOS|MUNICIPAL|ESTADUAL|FEDERAL)\s+[^\n]{3,70})$"
 )
 
 EXPLICIT_POSITION_RES = [
@@ -267,10 +271,16 @@ def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
 
     # 2. Órgão
     orgao: str | None = None
-    for label, rx in INSTITUTION_PATTERNS:
-        if rx.search(text):
-            orgao = label
-            break
+    chm = CEBRASPE_HEADER_RE.search(text)
+    if chm:
+        cand_org = re.sub(r"\s+", " ", chm.group(1)).strip(" -–—:,.;")
+        if 2 <= len(cand_org) <= 45:
+            orgao = cand_org
+    if not orgao:
+        for label, rx in INSTITUTION_PATTERNS:
+            if rx.search(text):
+                orgao = label
+                break
     if not orgao:
         gm = GENERIC_INSTITUTION_RE.search(text)
         if gm:
