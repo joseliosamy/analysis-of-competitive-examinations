@@ -45,6 +45,31 @@ export interface ParsedExceptionExam {
   errorMessage: string | null;
 }
 
+export interface ParsedManualDownloadLink {
+  linkKey: string;
+  board: string;
+  examKey: string;
+  title: string;
+  year: number | null;
+  sourceTier: string;
+  sourceName: string;
+  linkKind: 'DIRECT_PDF' | 'CONTEST_PAGE' | 'AGGREGATOR_PAGE';
+  fileRole: string;
+  url: string;
+  label: string | null;
+  note: string | null;
+  downloaded: boolean;
+}
+
+export interface ParsedManualLinksSummary {
+  total: number;
+  directPdf: number;
+  contestPage: number;
+  aggregatorPage: number;
+  downloaded: number;
+  byBoard: Record<string, number>;
+}
+
 export interface ParsedOperationalSnapshot {
   totalExams: number;
   byStatus: Record<string, number>;
@@ -62,6 +87,8 @@ export interface ParsedOperationalSnapshot {
   pausedOrDegradedCount: number;
   needsReviewExams: ParsedExceptionExam[];
   dlqExams: ParsedExceptionExam[];
+  manualLinksSummary: ParsedManualLinksSummary;
+  manualLinks: ParsedManualDownloadLink[];
 }
 
 export const SPIDER_LABELS: Record<AllowedSpiderKey, { label: string; tier: 'OFFICIAL' | 'AGGREGATOR' }> = {
@@ -100,6 +127,16 @@ export const COMMAND_META: Record<
     label: 'Reprocessar retidas (Revisão/DLQ)',
     shortLabel: 'Reprocessar',
     description: 'Re-extrai direto dos PDFs locais as provas em revisão/falha usando o AI Layout Scout e publica as aprovadas.',
+  },
+  CATALOG_LINKS: {
+    label: 'Catalogar links para download manual',
+    shortLabel: 'Links',
+    description: 'Mapeia PDFs diretos nos sites oficiais das bancas (ou páginas oficiais/PCI quando robots.txt bloqueia PDFs).',
+  },
+  SCAN_DROPZONE: {
+    label: 'Escanear pasta Dropzone',
+    shortLabel: 'Dropzone',
+    description: 'Detecta e pareia PDFs baixados manualmente em dropzone/ e envia para a fila Stand-by.',
   },
   SPIDER_CANARY: {
     label: 'Testar spiders (Canary)',
@@ -250,6 +287,54 @@ export function parseOperationalSnapshot(
         .filter((r): r is ParsedExceptionExam => r !== null)
     : [];
 
+  const mlSumRaw = asRecord(raw.manual_links_summary);
+  const mlByBoardRaw = asRecord(mlSumRaw?.by_board);
+  const mlByBoard: Record<string, number> = {};
+  if (mlByBoardRaw) {
+    for (const [k, v] of Object.entries(mlByBoardRaw)) {
+      mlByBoard[k] = asNumber(v, 0);
+    }
+  }
+  const manualLinksSummary: ParsedManualLinksSummary = {
+    total: asNumber(mlSumRaw?.total, 0),
+    directPdf: asNumber(mlSumRaw?.direct_pdf, 0),
+    contestPage: asNumber(mlSumRaw?.contest_page, 0),
+    aggregatorPage: asNumber(mlSumRaw?.aggregator_page, 0),
+    downloaded: asNumber(mlSumRaw?.downloaded, 0),
+    byBoard: mlByBoard,
+  };
+
+  const manualLinks: ParsedManualDownloadLink[] = Array.isArray(raw.manual_links)
+    ? raw.manual_links
+        .map((entry): ParsedManualDownloadLink | null => {
+          const rec = asRecord(entry);
+          const url = asString(rec?.url);
+          const linkKey = asString(rec?.link_key);
+          if (!rec || !url || !linkKey) return null;
+          const rk = asString(rec.link_kind)?.toUpperCase();
+          const linkKind: ParsedManualDownloadLink['linkKind'] =
+            rk === 'DIRECT_PDF' || rk === 'CONTEST_PAGE' || rk === 'AGGREGATOR_PAGE'
+              ? rk
+              : 'CONTEST_PAGE';
+          return {
+            linkKey,
+            board: asString(rec.board) ?? '—',
+            examKey: asString(rec.exam_key) ?? '—',
+            title: asString(rec.title) ?? url,
+            year: asNullableNumber(rec.year),
+            sourceTier: asString(rec.source_tier) ?? 'OFFICIAL',
+            sourceName: asString(rec.source_name) ?? '',
+            linkKind,
+            fileRole: asString(rec.file_role) ?? 'CONTEST_PAGE',
+            url,
+            label: asString(rec.label),
+            note: asString(rec.note),
+            downloaded: Boolean(rec.downloaded),
+          };
+        })
+        .filter((r): r is ParsedManualDownloadLink => r !== null)
+    : [];
+
   const standbyDownloaded = byStatus.DOWNLOADED ?? 0;
   const standbyInProgress = (byStatus.EXTRACTED ?? 0) + (byStatus.ENRICHED ?? 0);
   const readyToPublish = byStatus.READY_TO_PUBLISH ?? 0;
@@ -271,6 +356,8 @@ export function parseOperationalSnapshot(
     pausedOrDegradedCount,
     needsReviewExams,
     dlqExams,
+    manualLinksSummary,
+    manualLinks,
   };
 }
 

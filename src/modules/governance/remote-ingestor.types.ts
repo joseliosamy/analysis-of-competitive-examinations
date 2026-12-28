@@ -112,6 +112,25 @@ export const reprocessReviewArgsSchema = z
 
 export type ReprocessReviewArgs = z.infer<typeof reprocessReviewArgsSchema>;
 
+export const catalogLinksArgsSchema = z
+  .object({
+    boards: z.array(ALLOWED_SPIDER_KEY_ENUM).max(10).optional(),
+    since: z.coerce.number().int().min(1990).max(2100).default(2018),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+    includePciFallback: z.boolean().default(true),
+  })
+  .strict();
+
+export type CatalogLinksArgs = z.infer<typeof catalogLinksArgsSchema>;
+
+export const scanDropzoneArgsSchema = z
+  .object({
+    move: z.boolean().default(true),
+  })
+  .strict();
+
+export type ScanDropzoneArgs = z.infer<typeof scanDropzoneArgsSchema>;
+
 export const STANDBY_PHASES = ['PROCESSING', 'PUBLISHING', 'DONE', 'FAILED', 'CANCELLED'] as const;
 
 export const standbyProgressSchema = z.object({
@@ -213,6 +232,14 @@ export const enqueueRunInputSchema = z.discriminatedUnion('command', [
     dryAi: false,
     autoPublish: true,
     promoteMedia: false,
+  }) }),
+  z.object({ command: z.literal('CATALOG_LINKS'), args: catalogLinksArgsSchema.default({
+    since: 2018,
+    limit: 25,
+    includePciFallback: true,
+  }) }),
+  z.object({ command: z.literal('SCAN_DROPZONE'), args: scanDropzoneArgsSchema.default({
+    move: true,
   }) }),
   z.object({ command: z.literal('SPIDER_CANARY'), args: spiderCanaryArgsSchema.default({
     live: false,

@@ -25,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { LoadingButton } from '@/components/ui/loading-button';
+import { AdminManualLinksCard } from './admin-manual-links-card';
 import type {
   IngestorControlStateDto,
   IngestorRemoteRunDetailDto,
@@ -400,6 +401,8 @@ export function AdminIngestorControlSection() {
   const [submitting, setSubmitting] = React.useState(false);
   const [standbySubmitting, setStandbySubmitting] = React.useState(false);
   const [reprocessSubmitting, setReprocessSubmitting] = React.useState(false);
+  const [catalogSubmitting, setCatalogSubmitting] = React.useState(false);
+  const [dropzoneSubmitting, setDropzoneSubmitting] = React.useState(false);
   const [standbyDryAi, setStandbyDryAi] = React.useState(false);
   const [cancelling, setCancelling] = React.useState(false);
   const [resumingKey, setResumingKey] = React.useState<string | null>(null);
@@ -675,6 +678,52 @@ export function AdminIngestorControlSection() {
     }
   }, [enqueueCommand]);
 
+  const handleCatalogLinks = React.useCallback(
+    async (boards: AllowedSpiderKey[], includePciFallback: boolean) => {
+      setCatalogSubmitting(true);
+      try {
+        await enqueueCommand(
+          {
+            command: 'CATALOG_LINKS',
+            args: {
+              boards,
+              since: 2018,
+              limit: 25,
+              includePciFallback,
+            },
+          },
+          'Catalogação de links para download manual enviada para a fila do worker.',
+        );
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Erro ao catalogar links para download manual.',
+        );
+      } finally {
+        setCatalogSubmitting(false);
+      }
+    },
+    [enqueueCommand],
+  );
+
+  const handleScanDropzone = React.useCallback(async () => {
+    setDropzoneSubmitting(true);
+    try {
+      await enqueueCommand(
+        {
+          command: 'SCAN_DROPZONE',
+          args: { move: true },
+        },
+        'Escaneamento da pasta dropzone enviado para a fila do worker.',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Erro ao escanear a pasta dropzone.',
+      );
+    } finally {
+      setDropzoneSubmitting(false);
+    }
+  }, [enqueueCommand]);
+
   const handleSnapshotSync = React.useCallback(async () => {
     setSubmitting(true);
     try {
@@ -799,7 +848,13 @@ export function AdminIngestorControlSection() {
 
   const workerStatus: IngestorWorkerStatus | 'NOT_CONNECTED' = state?.worker?.status ?? 'NOT_CONNECTED';
   const workerBadge = getWorkerBadge(workerStatus);
-  const commandsBlocked = hasActiveRun || submitting || standbySubmitting || reprocessSubmitting;
+  const commandsBlocked =
+    hasActiveRun ||
+    submitting ||
+    standbySubmitting ||
+    reprocessSubmitting ||
+    catalogSubmitting ||
+    dropzoneSubmitting;
   const activeRunBadge = displayedRun ? getRunStatusBadge(displayedRun.status) : null;
 
   // Só exibe "Processadas" após o processamento stand-by/reprocessamento ter sido iniciado
@@ -1999,6 +2054,29 @@ export function AdminIngestorControlSection() {
           )}
         </section>
       ) : null}
+
+      {/* Catalogo de Links (Download em 1 Clique) & Dropzone */}
+      <AdminManualLinksCard
+        links={snapshot?.manualLinks ?? []}
+        summary={
+          snapshot?.manualLinksSummary ?? {
+            total: 0,
+            directPdf: 0,
+            contestPage: 0,
+            aggregatorPage: 0,
+            downloaded: 0,
+            byBoard: {},
+          }
+        }
+        lakeRoot={state?.worker?.lakeRoot ?? null}
+        disabled={commandsBlocked}
+        catalogSubmitting={catalogSubmitting}
+        dropzoneSubmitting={dropzoneSubmitting}
+        onCatalogLinks={(boards, includePciFallback) =>
+          void handleCatalogLinks(boards, includePciFallback)
+        }
+        onScanDropzone={() => void handleScanDropzone()}
+      />
 
       {/* Historico de Execucoes Remotas */}
       <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-sm">

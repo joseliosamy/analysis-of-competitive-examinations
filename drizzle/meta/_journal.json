@@ -176,6 +176,13 @@
       "when": 1798423331897,
       "tag": "0024_chemical_sprite",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798427226462,
+      "tag": "0025_lucky_colossus",
+      "breakpoints": true
     }
   ]
 }
