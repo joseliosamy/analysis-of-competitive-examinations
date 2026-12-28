@@ -47,7 +47,6 @@ export const StudyFolderCard = React.memo(function StudyFolderCard({
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <Link
             href={href}
-            prefetch={true}
             className={cn(
               'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--radius-md)]',
               colorClass,
@@ -59,7 +58,6 @@ export const StudyFolderCard = React.memo(function StudyFolderCard({
           <div className="min-w-0 flex-1">
             <Link
               href={href}
-              prefetch={true}
               title={folder.name}
               className="block truncate text-sm font-semibold text-[var(--text-primary)] hover:text-[var(--brand-primary)]"
             >
@@ -142,7 +140,7 @@ export const StudyFolderCard = React.memo(function StudyFolderCard({
   return (
     <article className="group flex flex-col justify-between rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 transition-all hover:border-[var(--border-strong)] hover:shadow-sm">
       <div className="space-y-3">
-        <Link href={href} prefetch={true} className="flex items-start gap-3">
+        <Link href={href} className="flex items-start gap-3">
           <span
             className={cn(
               'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--radius-md)] transition-transform group-hover:scale-[1.03]',

@@ -55,17 +55,7 @@ async function DesempenhoStreamContent({ userId }: { userId: string }) {
           revalidate: 120,
         },
       ),
-      cachedQuery(
-        () => platformService.getAnalytics(userId, { period: 'all' }),
-        buildTenantCacheKey(userId, 'platform-performance-default'),
-        {
-          tags: [
-            CACHE_TAGS.tenantPlatformPerformance(userId),
-            CACHE_TAGS.tenantNotebooks(userId),
-          ],
-          revalidate: 120,
-        },
-      ),
+      platformService.getAnalytics(userId, { period: 'all' }),
     ]);
   });
 

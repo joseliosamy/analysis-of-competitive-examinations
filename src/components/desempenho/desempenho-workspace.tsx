@@ -271,6 +271,12 @@ export function DesempenhoWorkspace({
   // Estado da aba "Questoes da Plataforma"
   const [platformData, setPlatformData] =
     React.useState<PlatformQuestionsAnalyticsDto>(initialPlatformData);
+  const [prevInitialPlatformData, setPrevInitialPlatformData] =
+    React.useState<PlatformQuestionsAnalyticsDto>(initialPlatformData);
+  if (prevInitialPlatformData !== initialPlatformData) {
+    setPrevInitialPlatformData(initialPlatformData);
+    setPlatformData(initialPlatformData);
+  }
   const [period, setPeriod] = React.useState<PlatformPeriodValue>(
     initialPlatformData.activeFilters.period,
   );
@@ -433,7 +439,10 @@ export function DesempenhoWorkspace({
             type="button"
             role="tab"
             aria-selected={activeTab === 'PLATFORM'}
-            onClick={() => startTransition(() => setActiveTab('PLATFORM'))}
+            onClick={() => {
+              startTransition(() => setActiveTab('PLATFORM'));
+              void applyPlatformFilters({ period, folderId, notebookId });
+            }}
             className={cn(
               'inline-flex flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-3.5 py-2 text-xs font-semibold transition-colors sm:flex-initial',
               activeTab === 'PLATFORM'

@@ -47,7 +47,6 @@ export const StudyNotebookCard = React.memo(function StudyNotebookCard({
             <BookOpen className="h-4 w-4 shrink-0 text-[var(--brand-primary)]" aria-hidden="true" />
             <Link
               href={resolveHref}
-              prefetch={true}
               title={notebook.name}
               className="truncate text-sm font-semibold text-[var(--text-primary)] hover:text-[var(--brand-primary)]"
             >
@@ -71,7 +70,7 @@ export const StudyNotebookCard = React.memo(function StudyNotebookCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
-          <Link href={resolveHref} prefetch={true}>
+          <Link href={resolveHref}>
             <Button type="button" size="sm">
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
               Resolver
@@ -119,7 +118,6 @@ export const StudyNotebookCard = React.memo(function StudyNotebookCard({
           <div className="min-w-0 flex-1">
             <Link
               href={resolveHref}
-              prefetch={true}
               title={notebook.name}
               className="block truncate text-sm font-semibold text-[var(--text-primary)] hover:text-[var(--brand-primary)]"
             >
@@ -168,7 +166,7 @@ export const StudyNotebookCard = React.memo(function StudyNotebookCard({
       </div>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
-        <Link href={resolveHref} prefetch={true}>
+        <Link href={resolveHref}>
           <Button type="button" size="sm">
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
             Resolver

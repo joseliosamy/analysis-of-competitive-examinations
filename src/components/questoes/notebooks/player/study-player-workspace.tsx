@@ -3,6 +3,7 @@
 import * as React from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
   AlertTriangle,
@@ -1324,12 +1325,31 @@ function QuestionCardEditor({
 }
 
 export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps) {
+  const router = useRouter();
   const { notebook, folders } = initialData;
   const [items, setItems] = React.useState<PlayerIndexItemDto[]>(initialData.items);
+  const [prevInitialItems, setPrevInitialItems] = React.useState<PlayerIndexItemDto[]>(
+    initialData.items,
+  );
+  if (prevInitialItems !== initialData.items) {
+    setPrevInitialItems(initialData.items);
+    setItems(initialData.items);
+  }
   const [currentIndex, setCurrentIndex] = React.useState(initialData.currentIndex);
   const [activeQuestion, setActiveQuestion] = React.useState<PlayerQuestionDto | null>(
     initialData.initialQuestion,
   );
+
+  // Se o navegador restaurar a pagina via bfcache (botao Voltar/Avancar), busca estado atualizado do servidor
+  React.useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        router.refresh();
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, [router]);
   const [loadingPosition, setLoadingPosition] = React.useState<number | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [indexFilter, setIndexFilter] = React.useState<IndexFilterMode>('ALL');
