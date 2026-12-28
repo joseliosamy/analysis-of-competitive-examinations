@@ -2,6 +2,10 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { StudyPlayerWorkspace } from '@/components/questoes/notebooks/player/study-player-workspace';
 import { measureServerOp } from '@/lib/perf/measure';
+import {
+  decodeQuestionShortCode,
+  parseQuestionPublicId,
+} from '@/lib/question-short-link';
 import { NotebookPlayerService } from '@/modules/notebooks/player-service';
 import { uuidSchema } from '@/modules/notebooks/schemas';
 import { NotebookDomainError } from '@/modules/notebooks/service';
@@ -28,10 +32,16 @@ export default async function CadernoPlayerPage({
       notFound();
     }
 
-    const parsedQuestionId = sp.q ? uuidSchema.safeParse(sp.q) : null;
-    const initialQuestionId = parsedQuestionId?.success ? parsedQuestionId.data : undefined;
+    const rawQ = sp.q?.trim() ?? '';
+    const initialPublicId = rawQ ? (parseQuestionPublicId(rawQ) ?? undefined) : undefined;
+    const decodedUuid =
+      !initialPublicId && rawQ ? (decodeQuestionShortCode(rawQ) ?? undefined) : undefined;
+    const initialQuestionId =
+      decodedUuid && uuidSchema.safeParse(decodedUuid).success ? decodedUuid : undefined;
 
-    const auth = await requireUser(`/questoes/cadernos/${parsedId.data}`);
+    const auth = await requireUser(
+      `/questoes/cadernos/${parsedId.data}${rawQ ? `?q=${encodeURIComponent(rawQ)}` : ''}`,
+    );
     const db = await getDb();
     const service = new NotebookPlayerService(db);
 
@@ -40,7 +50,7 @@ export default async function CadernoPlayerPage({
       bootstrap = await service.getNotebookPlayerBootstrap(
         { tenantId: auth.user.id, userId: auth.user.id },
         parsedId.data,
-        { initialQuestionId },
+        { initialQuestionId, initialPublicId },
       );
     } catch (err) {
       if (err instanceof NotebookDomainError && err.code === 'NOT_FOUND') {

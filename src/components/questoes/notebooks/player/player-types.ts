@@ -3,6 +3,7 @@ export type PlayerQuestionStatus = 'UNSOLVED' | 'CORRECT' | 'INCORRECT' | 'VOID'
 export interface PlayerIndexItemDto {
   position: number;
   questionId: string;
+  publicId?: number | null;
   status: PlayerQuestionStatus;
   isFavorite: boolean;
 }

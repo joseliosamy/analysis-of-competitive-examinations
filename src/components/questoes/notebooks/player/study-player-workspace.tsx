@@ -33,7 +33,10 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LoadingButton } from '@/components/ui/loading-button';
-import { buildQuestionShortPath } from '@/lib/question-short-link';
+import {
+  buildQuestionShortPath,
+  encodeQuestionShortCode,
+} from '@/lib/question-short-link';
 import { cn } from '@/lib/utils';
 import {
   QuestionImageGallery,
@@ -1468,6 +1471,22 @@ export function StudyPlayerWorkspace({ initialData }: StudyPlayerWorkspaceProps)
     prefetchPosition(initialData.currentIndex + 1);
     prefetchPosition(initialData.currentIndex - 1);
   }, [initialData.currentIndex, prefetchPosition]);
+
+  // Mantem a URL sincronizada com o codigo curto da questao (?q=100017) sem recarregar a rota
+  // (sobrevive a F5/reload e facilita compartilhar a questao dentro do caderno).
+  React.useEffect(() => {
+    if (!activeQuestion) return;
+    const code =
+      typeof activeQuestion.publicId === 'number' &&
+      Number.isSafeInteger(activeQuestion.publicId) &&
+      activeQuestion.publicId > 0
+        ? String(activeQuestion.publicId)
+        : encodeQuestionShortCode(activeQuestion.questionId);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('q') === code) return;
+    url.searchParams.set('q', code);
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [activeQuestion]);
 
   const handleQuestionPatched = React.useCallback(
     (position: number, patch: Partial<PlayerQuestionDto>) => {

@@ -442,7 +442,7 @@ export class NotebookPlayerService {
   async getNotebookPlayerBootstrap(
     ctx: NotebookTenantContext,
     notebookId: string,
-    options?: { initialQuestionId?: string },
+    options?: { initialQuestionId?: string; initialPublicId?: number },
   ): Promise<NotebookPlayerBootstrapDto> {
     const [notebook, indexRows, folderRows] = await Promise.all([
       this.requireOwnedNotebook(ctx, notebookId),
@@ -450,6 +450,7 @@ export class NotebookPlayerService {
         .select({
           position: studyNotebookItems.position,
           questionId: studyNotebookItems.questionId,
+          publicId: qbQuestions.publicId,
           isFavorite: sql<boolean>`coalesce(${userQuestionStates.isFavorite}, false)`,
           attemptsCount: sql<number>`coalesce(${userQuestionStates.attemptsCount}, 0)::int`,
           lastIsCorrect: userQuestionStates.lastIsCorrect,
@@ -470,6 +471,7 @@ export class NotebookPlayerService {
           )`,
         })
         .from(studyNotebookItems)
+        .innerJoin(qbQuestions, eq(qbQuestions.id, studyNotebookItems.questionId))
         .leftJoin(
           userQuestionStates,
           and(
@@ -499,6 +501,7 @@ export class NotebookPlayerService {
     const items: PlayerIndexItemDto[] = indexRows.map((row) => ({
       position: row.position,
       questionId: row.questionId,
+      publicId: row.publicId ?? null,
       isFavorite: Boolean(row.isFavorite),
       status: computeStatusFromState(
         Boolean(row.isVoidQb || row.isVoidLegacy),
@@ -508,9 +511,12 @@ export class NotebookPlayerService {
     }));
 
     const rawIndex = clampIndex(notebook.currentIndex, items.length);
-    const requestedIndex = options?.initialQuestionId
-      ? items.findIndex((item) => item.questionId === options.initialQuestionId)
-      : -1;
+    const requestedIndex =
+      options?.initialPublicId !== undefined
+        ? items.findIndex((item) => item.publicId === options.initialPublicId)
+        : options?.initialQuestionId
+          ? items.findIndex((item) => item.questionId === options.initialQuestionId)
+          : -1;
 
     let safeIndex = requestedIndex >= 0 ? requestedIndex : rawIndex;
     if (requestedIndex < 0 && items.length > 0 && items[rawIndex]?.status !== 'UNSOLVED') {
