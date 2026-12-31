@@ -58,41 +58,120 @@ import {
   sha256Hex,
 } from './qb-persistence';
 import {
+  type BrowserExtractionPayload,
+  browserExtractionPayloadSchema,
+  validateBrowserExtractionForServerAcceptance,
+} from './browser-extraction-contract';
+import { loadReusableCatalogExamById } from './catalog-matcher';
+import {
+  type CorrectionDoubtItem,
+  detectCorrectionDoubts,
+} from './doubt-detector';
+import { LatencyTracker } from './latency-tracker';
+import { evaluateDraftWithAssessmentEngine } from './score-evaluator';
+import {
+  type AiScoringRuleProvider,
+  resolveExamScoringRule,
+} from './scoring-rules-service';
+import { AI_DAILY_QUOTA_EXHAUSTED_MESSAGE } from '@/modules/usage/types';
+import {
   type BoardHint,
   createExtractorWorkerClient,
   type ExtractionDiagnosticsDto,
   type ExtractorWorkerClient,
   type WorkerExamResponse,
+  type WorkerKeyResponse,
+  type WorkerOmrResponse,
   WorkerExtractionError,
 } from './worker-client';
 
 const JOB_QUOTA_MAX_PER_HOUR = 15;
 
-export const createProcessingJobSchema = z.object({
-  answerInputMode: z.enum(['OMR', 'TEXT', 'MANUAL']).default('MANUAL'),
-  answerKeyVersionType: z.enum(['FINAL', 'PROVISIONAL']).default('FINAL'),
-  boardHint: z.enum(['AUTO', 'CEBRASPE', 'FGV', 'FCC', 'VUNESP']).default('AUTO'),
-  examFile: z.object({
-    fileName: z.string().trim().min(1),
-    mimeType: z.string().trim().min(1),
-    sizeBytes: z.number().int().positive().optional(),
-  }),
-  answerKeyFile: z
-    .object({
-      fileName: z.string().trim().min(1),
-      mimeType: z.string().trim().min(1),
-      sizeBytes: z.number().int().positive().optional(),
-    })
-    .optional(),
-  answerSheetFile: z
-    .object({
-      fileName: z.string().trim().min(1),
-      mimeType: z.string().trim().min(1),
-      sizeBytes: z.number().int().positive().optional(),
-    })
-    .optional(),
-  rawAnswersText: z.string().max(10_000).optional(),
+// Lock em memoria por jobId para garantir idempotencia em commits concorrentes
+const activeCommitLocks = new Map<string, Promise<{ examId: string; alreadyCommitted: boolean; answerSheetDeleted: boolean }>>();
+
+export class AiQuotaExhaustedError extends Error {
+  readonly errorCode = 'AI_DAILY_QUOTA_EXHAUSTED' as const;
+  readonly statusCode = 429 as const;
+
+  constructor(message: string = AI_DAILY_QUOTA_EXHAUSTED_MESSAGE) {
+    super(message);
+    this.name = 'AiQuotaExhaustedError';
+  }
+}
+
+export const createProcessingJobSchema = z
+  .object({
+    answerInputMode: z.enum(['OMR', 'TEXT', 'MANUAL']).default('MANUAL'),
+    answerKeyVersionType: z.enum(['FINAL', 'PROVISIONAL']).default('FINAL'),
+    boardHint: z.enum(['AUTO', 'CEBRASPE', 'FGV', 'FCC', 'VUNESP']).default('AUTO'),
+    catalogExamId: z.string().uuid().optional(),
+    catalogBookletCode: z.string().trim().min(1).max(60).optional(),
+    examSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
+    earlyMetadata: z
+      .object({
+        questionCount: z.number().int().min(1).max(300),
+        evaluationMode: z.enum(['TRUE_FALSE', 'SINGLE_CHOICE']),
+        board: z.string().trim().nullable().optional(),
+        title: z.string().trim().nullable().optional(),
+        bookletCode: z.string().trim().nullable().optional(),
+      })
+      .optional(),
+    examFile: z
+      .object({
+        fileName: z.string().trim().min(1),
+        mimeType: z.string().trim().min(1),
+        sizeBytes: z.number().int().positive().optional(),
+      })
+      .optional(),
+    answerKeyFile: z
+      .object({
+        fileName: z.string().trim().min(1),
+        mimeType: z.string().trim().min(1),
+        sizeBytes: z.number().int().positive().optional(),
+      })
+      .optional(),
+    answerSheetFile: z
+      .object({
+        fileName: z.string().trim().min(1),
+        mimeType: z.string().trim().min(1),
+        sizeBytes: z.number().int().positive().optional(),
+      })
+      .optional(),
+    rawAnswersText: z.string().max(10_000).optional(),
+  })
+  .refine((val) => Boolean(val.examFile || val.catalogExamId), {
+    message: 'Informe o PDF do caderno de prova ou selecione uma prova do catálogo.',
+    path: ['examFile'],
+  });
+
+export const startJobOptionsSchema = z.object({
+  fastScoreMode: z.boolean().optional(),
+  deferClassification: z.boolean().optional(),
+  parallelExtraction: z.boolean().optional(),
+  attemptEpoch: z.number().int().positive().optional(),
+  handoffReason: z.string().trim().max(300).nullable().optional(),
+  browserExtraction: browserExtractionPayloadSchema.optional(),
 });
+
+export type StartJobOptions = z.infer<typeof startJobOptionsSchema>;
+
+export const resolveDoubtsSchema = z.object({
+  resolutions: z
+    .array(
+      z.object({
+        doubtId: z.string().trim().min(1),
+        questionNumber: z.number().int().positive().nullable().optional(),
+        target: z.enum(['USER_ANSWER', 'OFFICIAL_KEY', 'BOOKLET', 'SCORING_RULE']),
+        status: z.string().trim().min(1).optional(),
+        value: z.string().nullable().optional(),
+      }),
+    )
+    .min(1)
+    .max(300),
+});
+
+export type ResolveDoubtsInput = z.infer<typeof resolveDoubtsSchema>;
 
 export interface CommitBlockingErrorItem {
   questionNumber: number | null;
@@ -218,6 +297,7 @@ export class ProcessingJobService {
   private readonly gapRecoveryProvider: GapRecoveryProvider | null;
   private readonly keyRecoveryProvider: KeyRecoveryProvider | null;
   private readonly answersRecoveryProvider: AnswersRecoveryProvider | null;
+  private readonly aiScoringRuleProvider: AiScoringRuleProvider | null;
   private readonly usage: UsageTelemetryService;
 
   constructor(
@@ -229,6 +309,7 @@ export class ProcessingJobService {
       gapRecoveryProvider?: GapRecoveryProvider | null;
       keyRecoveryProvider?: KeyRecoveryProvider | null;
       answersRecoveryProvider?: AnswersRecoveryProvider | null;
+      aiScoringRuleProvider?: AiScoringRuleProvider | null;
     },
   ) {
     this.storage = deps?.storage ?? getStorageProvider();
@@ -246,6 +327,8 @@ export class ProcessingJobService {
       deps && 'answersRecoveryProvider' in deps
         ? (deps.answersRecoveryProvider ?? null)
         : createGeminiAnswersRecoveryProvider();
+    this.aiScoringRuleProvider =
+      deps && 'aiScoringRuleProvider' in deps ? (deps.aiScoringRuleProvider ?? null) : null;
     this.usage = new UsageTelemetryService(db);
   }
 
@@ -272,12 +355,38 @@ export class ProcessingJobService {
     const input = createProcessingJobSchema.parse(rawInput);
     await this.assertJobCreationQuota(userId);
 
-    validateUploadMetadata({ slot: 'exam', ...input.examFile });
+    if (input.examFile) {
+      validateUploadMetadata({ slot: 'exam', ...input.examFile });
+    }
     if (input.answerKeyFile) {
       validateUploadMetadata({ slot: 'key', ...input.answerKeyFile });
     }
     if (input.answerSheetFile) {
       validateUploadMetadata({ slot: 'omr', ...input.answerSheetFile });
+    }
+
+    // Se selecionou prova do catalogo, ja extrai metadados iniciais para liberar o cartao imediatamente
+    let resolvedEarlyMeta = input.earlyMetadata ?? null;
+    if (input.catalogExamId && !resolvedEarlyMeta) {
+      const catBundle = await loadReusableCatalogExamById(
+        this.db,
+        input.catalogExamId,
+        input.catalogBookletCode ?? null,
+      );
+      if (catBundle) {
+        const evalMode: 'TRUE_FALSE' | 'SINGLE_CHOICE' = catBundle.questions.some(
+          (q) => q.questionType === 'SINGLE_CHOICE',
+        )
+          ? 'SINGLE_CHOICE'
+          : 'TRUE_FALSE';
+        resolvedEarlyMeta = {
+          questionCount: catBundle.questions.length,
+          evaluationMode: evalMode,
+          board: catBundle.metadata.banca,
+          title: catBundle.metadata.titulo,
+          bookletCode: catBundle.metadata.caderno,
+        };
+      }
     }
 
     const [created] = await this.db
@@ -286,38 +395,48 @@ export class ProcessingJobService {
         userId,
         status: 'UPLOADED',
         answerInputMode: input.answerInputMode,
-        progressJson: { stage: 'UPLOADED', completedSteps: [] },
+        examFileSha256: input.examSha256 ?? null,
+        progressJson: {
+          stage: 'UPLOADED',
+          completedSteps: [],
+          attemptEpoch: 1,
+          ...(resolvedEarlyMeta ? { earlyMetadata: resolvedEarlyMeta } : {}),
+        },
       })
       .returning();
 
     const jobId = created!.id;
     const storageKeys: ProcessingStorageKeysJson = {
-      examFileName: input.examFile.fileName,
-      examMimeType: input.examFile.mimeType,
-      examPdfKey: buildJobStorageKey(jobId, 'exam', input.examFile.fileName),
+      examFileName: input.examFile?.fileName ?? (resolvedEarlyMeta?.title ? `${resolvedEarlyMeta.title}.pdf` : null),
+      examMimeType: input.examFile?.mimeType ?? null,
+      examPdfKey: input.examFile ? buildJobStorageKey(jobId, 'exam', input.examFile.fileName) : null,
+      catalogExamId: input.catalogExamId ?? null,
+      catalogBookletCode: input.catalogBookletCode ?? null,
       rawAnswersText: input.rawAnswersText ?? null,
       answerKeyVersionType: input.answerKeyVersionType,
       boardHint: input.boardHint,
       evaluationMode:
-        input.boardHint === 'FGV' || input.boardHint === 'FCC' || input.boardHint === 'VUNESP'
+        resolvedEarlyMeta?.evaluationMode ??
+        (input.boardHint === 'FGV' || input.boardHint === 'FCC' || input.boardHint === 'VUNESP'
           ? 'SINGLE_CHOICE'
           : input.boardHint === 'CEBRASPE'
             ? 'TRUE_FALSE'
-            : null,
+            : null),
     };
 
-    const uploadUrls: Record<string, unknown> = {
-      exam: await this.storage.createPresignedUploadUrl({
-        key: storageKeys.examPdfKey!,
+    const uploadUrls: Record<string, unknown> = {};
+    if (input.examFile && storageKeys.examPdfKey) {
+      uploadUrls.exam = await this.storage.createPresignedUploadUrl({
+        key: storageKeys.examPdfKey,
         contentType: input.examFile.mimeType,
-      }),
-    };
-    await this.usage.recordEvent({
-      provider: 'R2',
-      operation: 'PUT_OBJECT',
-      bytesDelta: input.examFile.sizeBytes ?? null,
-      metadata: { jobId, slot: 'exam', storageProvider: this.storage.providerName },
-    });
+      });
+      await this.usage.recordEvent({
+        provider: 'R2',
+        operation: 'PUT_OBJECT',
+        bytesDelta: input.examFile.sizeBytes ?? null,
+        metadata: { jobId, slot: 'exam', storageProvider: this.storage.providerName },
+      });
+    }
 
     if (input.answerKeyFile) {
       storageKeys.answerKeyFileName = input.answerKeyFile.fileName;
@@ -413,13 +532,32 @@ export class ProcessingJobService {
     };
   }
 
-  async startJob(userId: string, jobId: string): Promise<ProcessingJobRecord> {
+  async startJob(
+    userId: string,
+    jobId: string,
+    rawOptions?: StartJobOptions,
+  ): Promise<ProcessingJobRecord> {
+    const options = rawOptions ? startJobOptionsSchema.parse(rawOptions) : {};
+    const fastScoreMode = Boolean(options.fastScoreMode);
+    const deferClassification = options.deferClassification ?? fastScoreMode;
+    const parallelExtraction = options.parallelExtraction ?? fastScoreMode;
+    const tracker = new LatencyTracker();
+
     const job = await this.getJobForUser(userId, jobId);
     if (!job) {
       throw new Error('Job de processamento não encontrado.');
     }
 
     const keys = job.storageKeysJson ?? {};
+    if (keys.answersSubmittedAtIso) {
+      const parsedTs = Date.parse(keys.answersSubmittedAtIso);
+      if (Number.isFinite(parsedTs)) {
+        tracker.markAnswersSubmitted(parsedTs);
+      }
+    }
+    const attemptEpoch =
+      options.attemptEpoch ?? Number(job.progressJson?.attemptEpoch ?? 0) + 1;
+    let handoffReason: string | null = options.handoffReason ?? null;
     const warnings: string[] = [...(job.warningsJson ?? [])];
     const completedSteps: string[] = [];
     const stepsState: Record<StepKey, StepProgressJson> = {
@@ -432,15 +570,15 @@ export class ProcessingJobService {
     const setStepSubstep = (
       step: StepKey,
       label: string,
-      options?: { markPreviousDone?: boolean; replacePrefix?: string },
+      subOptions?: { markPreviousDone?: boolean; replacePrefix?: string },
     ) => {
       const s = stepsState[step];
-      const markPreviousDone = options?.markPreviousDone ?? true;
+      const markPreviousDone = subOptions?.markPreviousDone ?? true;
       s.status = 'RUNNING';
       s.current_detail = label;
-      if (options?.replacePrefix) {
+      if (subOptions?.replacePrefix) {
         const existingIdx = s.substeps.findIndex((sub) =>
-          sub.label.startsWith(options.replacePrefix!),
+          sub.label.startsWith(subOptions.replacePrefix!),
         );
         if (existingIdx !== -1) {
           s.substeps[existingIdx] = { label, status: 'RUNNING' };
@@ -479,26 +617,56 @@ export class ProcessingJobService {
       }
     };
 
-    if (!keys.examPdfKey) {
+    const hasCatalogId = Boolean(keys.catalogExamId);
+    if (!keys.examPdfKey && !hasCatalogId && !options.browserExtraction) {
       throw new Error('Arquivo do caderno de prova não informado.');
     }
 
-    const examBytes = await this.storage.getObject(keys.examPdfKey);
-    const examSha256 = sha256Hex(examBytes);
+    // Leituras de storage em paralelo (zero waterfall)
+    const [examBytes, keyBytes, preloadedSheetBytes] = await tracker.measure('receiveMs', () =>
+      Promise.all([
+        keys.examPdfKey
+          ? this.storage.getObject(keys.examPdfKey)
+          : Promise.resolve(null as Buffer | null),
+        keys.answerKeyPdfKey
+          ? this.storage
+              .exists(keys.answerKeyPdfKey)
+              .then((ex) => (ex ? this.storage.getObject(keys.answerKeyPdfKey!) : null))
+          : Promise.resolve(null as Buffer | null),
+        job.answerInputMode === 'OMR' && keys.answerSheetKey
+          ? this.storage
+              .exists(keys.answerSheetKey)
+              .then((ex) => (ex ? this.storage.getObject(keys.answerSheetKey!) : null))
+          : Promise.resolve(null as Buffer | null),
+      ]),
+    );
 
-    let keyBytes: Buffer | null = null;
-    let keySha256: string | null = null;
-    if (keys.answerKeyPdfKey && (await this.storage.exists(keys.answerKeyPdfKey))) {
-      keyBytes = await this.storage.getObject(keys.answerKeyPdfKey);
-      keySha256 = sha256Hex(keyBytes);
-    }
+    const examSha256 = examBytes
+      ? sha256Hex(examBytes)
+      : (options.browserExtraction?.examSha256 ?? job.examFileSha256 ?? null);
+    const keySha256 = keyBytes
+      ? sha256Hex(keyBytes)
+      : (options.browserExtraction?.keySha256 ?? job.keyFileSha256 ?? null);
 
-    // 1. Tenta reaproveitar prova/gabarito ja existentes em qb_* via SHA-256
+    // 1. Identificacao segura: selecao direta no catalogo OU correspondencia exata via SHA-256
     const boardHint = (keys.boardHint as BoardHint | undefined) ?? 'AUTO';
-    const reused = await findReusableExamBySha256(this.db, examSha256);
+    const reused = await tracker.measure('identifyMs', async () => {
+      if (keys.catalogExamId) {
+        const byCatalog = await loadReusableCatalogExamById(
+          this.db,
+          keys.catalogExamId,
+          keys.catalogBookletCode ?? null,
+        );
+        if (byCatalog) return byCatalog;
+      }
+      if (examSha256) {
+        return findReusableExamBySha256(this.db, examSha256);
+      }
+      return null;
+    });
+
     let reusedExamSource = false;
-    let detectedBoard: string =
-      boardHint !== 'AUTO' ? boardHint : 'CEBRASPE';
+    let detectedBoard: string = boardHint !== 'AUTO' ? boardHint : 'CEBRASPE';
     let detectedMode: 'TRUE_FALSE' | 'SINGLE_CHOICE' =
       boardHint === 'FGV' || boardHint === 'FCC' || boardHint === 'VUNESP'
         ? 'SINGLE_CHOICE'
@@ -515,6 +683,9 @@ export class ProcessingJobService {
       [];
     let examGapWindows: Array<{ missing_numbers: number[]; text_window: string }> = [];
     let extractedReviewRequired: number[] = [];
+    let coverTextForRules = '';
+    let preExtractedOmrRes: WorkerOmrResponse | null = null;
+    const omrConfidencesByQuestion = new Map<number, number>();
     let extractedQuestions: Array<{
       n: number;
       questionType?: string;
@@ -534,8 +705,24 @@ export class ProcessingJobService {
       pages: number[];
     }> = [];
 
+    // Avalia se extracao no navegador pode ser aceita com seguranca pelo servidor (Decisoes 16-18)
+    let acceptedBrowserExtraction: BrowserExtractionPayload | null = null;
+    if (!reused && options.browserExtraction) {
+      const browserCheck = validateBrowserExtractionForServerAcceptance(options.browserExtraction, {
+        expectKeyItems: Boolean(keyBytes && !options.browserExtraction.keyItems),
+      });
+      if (browserCheck.accepted) {
+        acceptedBrowserExtraction = options.browserExtraction;
+        tracker.setExecutionPath('BROWSER', null);
+      } else {
+        handoffReason = browserCheck.reason ?? 'Transferido para o extrator do servidor.';
+        tracker.setExecutionPath('HYBRID_HANDOFF', handoffReason);
+      }
+    }
+
     if (reused) {
       reusedExamSource = true;
+      tracker.setExecutionPath('CATALOG_REUSE', null);
       extractedQuestions = reused.questions.map((q) => ({
         ...q,
         questionType: q.questionType || 'TRUE_FALSE',
@@ -545,6 +732,7 @@ export class ProcessingJobService {
         detectedMode = 'SINGLE_CHOICE';
       }
       if (reused.metadata) {
+        if (reused.metadata.banca) detectedBoard = reused.metadata.banca;
         extractedMetadata = {
           ...extractedMetadata,
           titulo: reused.metadata.titulo ?? extractedMetadata.titulo,
@@ -558,8 +746,122 @@ export class ProcessingJobService {
       extractedMaterials = reused.materials;
       completedSteps.push('REUSED_EXAM_SOURCE');
       completeStep('EXTRACT_EXAM', `${extractedQuestions.length} questões reaproveitadas`);
-      completeStep('EXTRACT_KEY', 'Gabarito reaproveitado da base');
+
+      // Decisao 10: se o usuario enviou um gabarito diferente do salvo, usa o gabarito enviado nesta correcao!
+      if (keyBytes) {
+        setStepSubstep('EXTRACT_KEY', 'Lendo gabarito específico enviado pelo usuário...');
+        const keyOcrQuota = await this.usage.checkOcrSpaceQuota();
+        const keyVersionType = keys.answerKeyVersionType ?? 'FINAL';
+        const customKeyRes = await tracker.measure('extractKeyMs', () =>
+          this.worker.extractKey(keyBytes, keys.answerKeyFileName ?? 'key.pdf', {
+            boardHint,
+            versionType: keyVersionType,
+            preferredBooklet: extractedMetadata.caderno ?? null,
+            asyncMode: !fastScoreMode,
+            allowOcr: keyOcrQuota.allowed,
+          }),
+        );
+        if (customKeyRes.ocr_applied) tracker.setOcrApplied(true);
+        if (customKeyRes.detected_booklets && Object.keys(customKeyRes.detected_booklets).length > 0) {
+          detectedBooklets = customKeyRes.detected_booklets;
+        }
+        if (customKeyRes.selected_booklet) {
+          selectedBooklet = customKeyRes.selected_booklet;
+        }
+        const customKeyMap = new Map<number, { status: string; value: string | null }>();
+        for (const item of customKeyRes.items) {
+          if (!customKeyMap.has(item.n)) {
+            customKeyMap.set(item.n, { status: item.status, value: item.value });
+          }
+        }
+        extractedQuestions = extractedQuestions.map((q) => {
+          const override = customKeyMap.get(q.n);
+          return override
+            ? { ...q, officialStatus: override.status, officialValue: override.value }
+            : q;
+        });
+        completeStep(
+          'EXTRACT_KEY',
+          `Gabarito enviado aplicado (${customKeyMap.size} itens)`,
+        );
+        completedSteps.push('EXTRACTING_KEY');
+      } else {
+        completeStep('EXTRACT_KEY', 'Gabarito reaproveitado da base');
+      }
+    } else if (acceptedBrowserExtraction) {
+      // Caminho rapido no aparelho do usuario (revalidado pelo servidor)
+      if (acceptedBrowserExtraction.board) detectedBoard = acceptedBrowserExtraction.board;
+      detectedMode = acceptedBrowserExtraction.evaluationMode;
+      coverTextForRules = acceptedBrowserExtraction.coverText ?? '';
+      if (acceptedBrowserExtraction.metadata) {
+        extractedMetadata = {
+          ...extractedMetadata,
+          titulo: acceptedBrowserExtraction.metadata.titulo ?? undefined,
+          orgao: acceptedBrowserExtraction.metadata.orgao ?? undefined,
+          banca: acceptedBrowserExtraction.metadata.banca ?? undefined,
+          ano: acceptedBrowserExtraction.metadata.ano ?? undefined,
+          cargo: acceptedBrowserExtraction.metadata.cargo ?? undefined,
+          caderno: acceptedBrowserExtraction.metadata.caderno ?? undefined,
+          expected_questions_from_cover:
+            acceptedBrowserExtraction.metadata.expected_questions_from_cover ?? undefined,
+        };
+      }
+      const keyMapFromBrowser = new Map<number, { status: string; value: string | null }>();
+      for (const k of acceptedBrowserExtraction.keyItems ?? []) {
+        keyMapFromBrowser.set(k.n, { status: k.status, value: k.value });
+      }
+      // Se o navegador leu o caderno mas o gabarito ainda precisa do extrator, le gabarito no servidor
+      if (keyBytes && keyMapFromBrowser.size === 0) {
+        const keyOcrQuota = await this.usage.checkOcrSpaceQuota();
+        const srvKeyRes = await tracker.measure('extractKeyMs', () =>
+          this.worker.extractKey(keyBytes, keys.answerKeyFileName ?? 'key.pdf', {
+            boardHint,
+            versionType: keys.answerKeyVersionType ?? 'FINAL',
+            preferredBooklet: extractedMetadata.caderno ?? null,
+            asyncMode: false,
+            allowOcr: keyOcrQuota.allowed,
+          }),
+        );
+        for (const item of srvKeyRes.items) {
+          keyMapFromBrowser.set(item.n, { status: item.status, value: item.value });
+        }
+        if (srvKeyRes.detected_booklets && Object.keys(srvKeyRes.detected_booklets).length > 0) {
+          detectedBooklets = srvKeyRes.detected_booklets;
+        }
+        if (srvKeyRes.selected_booklet) selectedBooklet = srvKeyRes.selected_booklet;
+      }
+      extractedQuestions = acceptedBrowserExtraction.questions.map((q) => {
+        const k = keyMapFromBrowser.get(q.n);
+        return {
+          n: q.n,
+          questionType: q.t ?? detectedMode,
+          statement: q.s,
+          alternatives: q.a ?? null,
+          pages: q.p,
+          materialRefs: q.m,
+          officialStatus: k ? k.status : 'UNKNOWN',
+          officialValue: k ? k.value : null,
+        };
+      });
+      if (typeof acceptedBrowserExtraction.durationMs === 'number') {
+        tracker.recordDuration('extractExamMs', acceptedBrowserExtraction.durationMs);
+      }
+      completeStep('EXTRACT_EXAM', `${extractedQuestions.length} questões lidas no navegador`);
+      completeStep(
+        'EXTRACT_KEY',
+        keyMapFromBrowser.size > 0
+          ? `Gabarito lido (${keyMapFromBrowser.size} itens)`
+          : 'Sem arquivo de gabarito',
+      );
+      completedSteps.push('EXTRACTING_PDF');
+      if (keyMapFromBrowser.size > 0) completedSteps.push('EXTRACTING_KEY');
     } else {
+      if (!examBytes) {
+        throw new Error('Arquivo do caderno de prova não encontrado no armazenamento.');
+      }
+      if (!handoffReason) {
+        tracker.setExecutionPath('SERVER', null);
+      }
       stepsState.EXTRACT_EXAM.substeps.push({ label: 'Enviando arquivo...', status: 'COMPLETED' });
       setStepSubstep('EXTRACT_EXAM', 'Analisando PDF do caderno...');
       setStepSubstep('EXTRACT_EXAM', 'Verificando camada de texto do PDF...');
@@ -573,7 +875,12 @@ export class ProcessingJobService {
             stage: 'EXTRACTING_PDF',
             completedSteps,
             steps: stepsState,
-            message: 'Verificando camada de texto do PDF...',
+            attemptEpoch,
+            executionPath: handoffReason ? 'HYBRID_HANDOFF' : 'SERVER',
+            handoffReason,
+            message: handoffReason
+              ? `Transferido para o servidor (${handoffReason})`
+              : 'Verificando camada de texto do PDF...',
           },
           updatedAt: new Date(),
         })
@@ -581,14 +888,46 @@ export class ProcessingJobService {
 
       const examStartMs = Date.now();
       const examOcrQuota = await this.usage.checkOcrSpaceQuota();
+      const keyVersionType = keys.answerKeyVersionType ?? 'FINAL';
+
+      // Em fastScoreMode / parallelExtraction, inicia leitura de gabarito e OMR em PARALELO com o caderno!
+      let parallelKeyPromise: Promise<WorkerKeyResponse | null> | null = null;
+      let parallelOmrPromise: Promise<WorkerOmrResponse | null> | null = null;
+      if (parallelExtraction) {
+        if (keyBytes) {
+          setStepSubstep('EXTRACT_KEY', 'Lendo gabarito em paralelo...');
+          parallelKeyPromise = tracker
+            .measure('extractKeyMs', () =>
+              this.worker.extractKey(keyBytes, keys.answerKeyFileName ?? 'key.pdf', {
+                boardHint,
+                versionType: keyVersionType,
+                asyncMode: false,
+                allowOcr: examOcrQuota.allowed,
+              }),
+            )
+            .catch(() => null);
+        }
+        if (job.answerInputMode === 'OMR' && preloadedSheetBytes) {
+          setStepSubstep('EXTRACT_ANSWERS', 'Lendo folha de respostas em paralelo...');
+          parallelOmrPromise = tracker
+            .measure('extractAnswersMs', () =>
+              this.worker.extractOmr(
+                preloadedSheetBytes,
+                keys.answerSheetFileName ?? 'sheet.jpg',
+                keys.answerSheetMimeType ?? 'image/jpeg',
+                { boardHint, evaluationMode: detectedMode, allowOcr: examOcrQuota.allowed },
+              ),
+            )
+            .catch(() => null);
+        }
+      }
+
       let examRes: WorkerExamResponse;
       try {
-        examRes = await this.worker.extractExam(
-          examBytes,
-          keys.examFileName ?? 'exam.pdf',
-          {
+        examRes = await tracker.measure('extractExamMs', () =>
+          this.worker.extractExam(examBytes, keys.examFileName ?? 'exam.pdf', {
             boardHint,
-            asyncMode: true,
+            asyncMode: !fastScoreMode,
             allowOcr: examOcrQuota.allowed,
             onProgress: async (progress) => {
               const isOcr = progress.status === 'RUNNING_OCR' && progress.totalPages > 0;
@@ -608,6 +947,7 @@ export class ProcessingJobService {
                     stage: 'EXTRACTING_PDF',
                     completedSteps,
                     steps: stepsState,
+                    attemptEpoch,
                     ocrApplied: isOcr,
                     ocrPage: progress.page || undefined,
                     ocrTotalPages: progress.totalPages || undefined,
@@ -617,7 +957,7 @@ export class ProcessingJobService {
                 })
                 .where(eq(processingJobs.id, jobId));
             },
-          },
+          }),
         );
         await this.usage.recordEvent({
           provider: 'RENDER',
@@ -1079,73 +1419,109 @@ export class ProcessingJobService {
       );
       completedSteps.push('EXTRACTING_PDF');
 
-      // ETAPA 2: GABARITO OFICIAL (ordem cronologica estrita + fallback IA KEY_RECOVERY)
-      const keyMap = new Map<number, { status: string; value: string | null }>();
-      if (keyBytes) {
-        setStepSubstep('EXTRACT_KEY', 'Analisando PDF do gabarito...');
+      if (examRes.ocr_applied) tracker.setOcrApplied(true);
+      coverTextForRules = String(examRes.diagnostics?.text_sample ?? '');
+      // Publica earlyMetadata imediatamente para liberar o cartao-resposta digital na interface!
+      const earlyMetaNow = {
+        questionCount: Math.max(examRes.questions.length, expectedFromCover ?? 0),
+        evaluationMode: detectedMode,
+        board: detectedBoard,
+        title: extractedMetadata.titulo ?? null,
+        bookletCode: extractedMetadata.caderno ?? null,
+      };
+      if (fastScoreMode && earlyMetaNow.questionCount > 0) {
+        tracker.markCardOpen();
         await this.db
           .update(processingJobs)
           .set({
-            status: 'EXTRACTING_KEY',
             progressJson: {
-              stage: 'EXTRACTING_KEY',
+              stage: 'EXTRACTING_PDF',
               completedSteps,
               steps: stepsState,
-              message: 'Analisando PDF do gabarito...',
+              attemptEpoch,
+              earlyMetadata: earlyMetaNow,
+              message: `${earlyMetaNow.questionCount} questões detectadas — cartão liberado.`,
             },
             updatedAt: new Date(),
           })
           .where(eq(processingJobs.id, jobId));
+      }
 
+      if (parallelOmrPromise) {
+        preExtractedOmrRes = await parallelOmrPromise;
+      }
+
+      // ETAPA 2: GABARITO OFICIAL (reaproveita resultado paralelo quando ativo + fallback IA KEY_RECOVERY)
+      const keyMap = new Map<number, { status: string; value: string | null }>();
+      if (keyBytes) {
         const keyStartMs = Date.now();
-        const keyOcrQuota = await this.usage.checkOcrSpaceQuota();
-        const keyVersionType = keys.answerKeyVersionType ?? 'FINAL';
-        const keyRes = await this.worker.extractKey(
-          keyBytes,
-          keys.answerKeyFileName ?? 'key.pdf',
-          {
-            boardHint:
-              boardHint !== 'AUTO'
-                ? boardHint
-                : detectedBoard === 'FGV' ||
-                    detectedBoard === 'FCC' ||
-                    detectedBoard === 'VUNESP' ||
-                    detectedBoard === 'CEBRASPE'
-                  ? detectedBoard
-                  : 'AUTO',
-            versionType: keyVersionType,
-            preferredBooklet: extractedMetadata.caderno ?? null,
-            asyncMode: true,
-            allowOcr: keyOcrQuota.allowed,
-            onProgress: async (progress) => {
-              const isOcr = progress.status === 'RUNNING_OCR' && progress.totalPages > 0;
-              const detail = isOcr
-                ? `Aplicando OCR no gabarito (página ${progress.page} de ${progress.totalPages})...`
-                : progress.message || 'Analisando PDF do gabarito...';
-              if (isOcr) {
-                setStepSubstep('EXTRACT_KEY', detail, {
-                  replacePrefix: 'Aplicando OCR no gabarito',
-                });
-              }
-              await this.db
-                .update(processingJobs)
-                .set({
-                  status: 'EXTRACTING_KEY',
-                  progressJson: {
-                    stage: 'EXTRACTING_KEY',
-                    completedSteps,
-                    steps: stepsState,
-                    ocrApplied: isOcr,
-                    ocrPage: progress.page || undefined,
-                    ocrTotalPages: progress.totalPages || undefined,
-                    message: detail,
-                  },
-                  updatedAt: new Date(),
-                })
-                .where(eq(processingJobs.id, jobId));
-            },
-          },
-        );
+        let keyRes: WorkerKeyResponse | null = parallelKeyPromise ? await parallelKeyPromise : null;
+        if (!keyRes) {
+          setStepSubstep('EXTRACT_KEY', 'Analisando PDF do gabarito...');
+          await this.db
+            .update(processingJobs)
+            .set({
+              status: 'EXTRACTING_KEY',
+              progressJson: {
+                stage: 'EXTRACTING_KEY',
+                completedSteps,
+                steps: stepsState,
+                attemptEpoch,
+                earlyMetadata: earlyMetaNow,
+                message: 'Analisando PDF do gabarito...',
+              },
+              updatedAt: new Date(),
+            })
+            .where(eq(processingJobs.id, jobId));
+
+          const keyOcrQuota = await this.usage.checkOcrSpaceQuota();
+          keyRes = await tracker.measure('extractKeyMs', () =>
+            this.worker.extractKey(keyBytes, keys.answerKeyFileName ?? 'key.pdf', {
+              boardHint:
+                boardHint !== 'AUTO'
+                  ? boardHint
+                  : detectedBoard === 'FGV' ||
+                      detectedBoard === 'FCC' ||
+                      detectedBoard === 'VUNESP' ||
+                      detectedBoard === 'CEBRASPE'
+                    ? detectedBoard
+                    : 'AUTO',
+              versionType: keyVersionType,
+              preferredBooklet: extractedMetadata.caderno ?? null,
+              asyncMode: !fastScoreMode,
+              allowOcr: keyOcrQuota.allowed,
+              onProgress: async (progress) => {
+                const isOcr = progress.status === 'RUNNING_OCR' && progress.totalPages > 0;
+                const detail = isOcr
+                  ? `Aplicando OCR no gabarito (página ${progress.page} de ${progress.totalPages})...`
+                  : progress.message || 'Analisando PDF do gabarito...';
+                if (isOcr) {
+                  setStepSubstep('EXTRACT_KEY', detail, {
+                    replacePrefix: 'Aplicando OCR no gabarito',
+                  });
+                }
+                await this.db
+                  .update(processingJobs)
+                  .set({
+                    status: 'EXTRACTING_KEY',
+                    progressJson: {
+                      stage: 'EXTRACTING_KEY',
+                      completedSteps,
+                      steps: stepsState,
+                      attemptEpoch,
+                      ocrApplied: isOcr,
+                      ocrPage: progress.page || undefined,
+                      ocrTotalPages: progress.totalPages || undefined,
+                      message: detail,
+                    },
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(processingJobs.id, jobId));
+              },
+            }),
+          );
+        }
+        if (keyRes.ocr_applied) tracker.setOcrApplied(true);
         await this.usage.recordEvent({
           provider: 'RENDER',
           operation: 'EXTRACT_KEY',
@@ -1179,9 +1555,31 @@ export class ProcessingJobService {
         if (keyRes.selected_booklet) {
           selectedBooklet = keyRes.selected_booklet;
         }
-        for (const item of keyRes.items) {
-          if (!keyMap.has(item.n)) {
-            keyMap.set(item.n, { status: item.status, value: item.value });
+        // Reconciliacao em 0ms: se o gabarito leu em paralelo antes do caderno da capa, seleciona o caderno exato agora
+        if (detectedBooklets && extractedMetadata.caderno) {
+          const coverNorm = extractedMetadata.caderno.toLowerCase();
+          const matchedKey = Object.keys(detectedBooklets).find(
+            (b) => b.toLowerCase().includes(coverNorm) || coverNorm.includes(b.toLowerCase()),
+          );
+          if (matchedKey && matchedKey !== selectedBooklet) {
+            selectedBooklet = matchedKey;
+            const bookletRows = detectedBooklets[matchedKey] ?? [];
+            for (const row of bookletRows) {
+              const ans = String(row.answer ?? '').trim().toUpperCase();
+              if (!ans) continue;
+              if (ans === 'ANULADA' || ans === 'X' || ans === '*' || ans === 'VOID') {
+                keyMap.set(row.n, { status: 'VOID', value: null });
+              } else {
+                keyMap.set(row.n, { status: keyVersionType, value: ans });
+              }
+            }
+          }
+        }
+        if (keyMap.size === 0) {
+          for (const item of keyRes.items) {
+            if (!keyMap.has(item.n)) {
+              keyMap.set(item.n, { status: item.status, value: item.value });
+            }
           }
         }
 
@@ -1357,7 +1755,8 @@ export class ProcessingJobService {
         })
         .where(eq(processingJobs.id, jobId));
 
-      const sheetBytes = await this.storage.getObject(keys.answerSheetKey);
+      const sheetBytes =
+        preloadedSheetBytes ?? (await this.storage.getObject(keys.answerSheetKey));
       await this.usage.recordEvent({
         provider: 'R2',
         operation: 'GET_OBJECT',
@@ -1365,12 +1764,17 @@ export class ProcessingJobService {
       });
       const omrOcrQuota = await this.usage.checkOcrSpaceQuota();
       const omrStartMs = Date.now();
-      const omrRes = await this.worker.extractOmr(
-        sheetBytes,
-        keys.answerSheetFileName ?? 'sheet.jpg',
-        keys.answerSheetMimeType ?? 'image/jpeg',
-        { boardHint, evaluationMode: detectedMode, allowOcr: omrOcrQuota.allowed },
-      );
+      const omrRes =
+        preExtractedOmrRes ??
+        (await tracker.measure('extractAnswersMs', () =>
+          this.worker.extractOmr(
+            sheetBytes,
+            keys.answerSheetFileName ?? 'sheet.jpg',
+            keys.answerSheetMimeType ?? 'image/jpeg',
+            { boardHint, evaluationMode: detectedMode, allowOcr: omrOcrQuota.allowed },
+          ),
+        ));
+      if (omrRes.ocr_applied) tracker.setOcrApplied(true);
       await this.usage.recordEvent({
         provider: 'RENDER',
         operation: 'EXTRACT_OMR',
@@ -1399,8 +1803,14 @@ export class ProcessingJobService {
       setStepSubstep('EXTRACT_ANSWERS', 'Lendo marcações...');
 
       for (const item of omrRes.items) {
+        if (typeof item.confidence === 'number') {
+          omrConfidencesByQuestion.set(item.n, item.confidence);
+        }
         if (item.status === 'ANSWERED' || item.status === 'BLANK') {
           attemptsByNumber.set(item.n, { status: item.status, value: item.value });
+        } else if (item.status === 'UNREADABLE') {
+          // Resposta duvidosa permanece pendente/ilegivel — nunca confundida com BLANK (Decisao 21)
+          attemptsByNumber.set(item.n, { status: 'UNREADABLE', value: null });
         }
       }
       omrCrops.push(...omrRes.crops);
@@ -1551,7 +1961,24 @@ export class ProcessingJobService {
       completeStep('EXTRACT_ANSWERS', 'Preparando grade manual de respostas');
     }
 
-    // 3. Monta e valida rascunho canonico v2.0 com metadados deterministicos da capa/cabecalho
+    // Rele eventuais marcacoes antecipadas enviadas pelo usuario no cartao enquanto a leitura ocorria (Decisoes 2, 5, 6)
+    const latestJobSnap = await this.getJobForUser(userId, jobId);
+    const earlySubmitted = latestJobSnap?.storageKeysJson?.earlySubmittedAnswers ?? null;
+    if (latestJobSnap?.storageKeysJson?.answersSubmittedAtIso) {
+      const ts = Date.parse(latestJobSnap.storageKeysJson.answersSubmittedAtIso);
+      if (Number.isFinite(ts)) tracker.markAnswersSubmitted(ts);
+    }
+    if (Array.isArray(earlySubmitted) && earlySubmitted.length > 0) {
+      for (const item of earlySubmitted) {
+        attemptsByNumber.set(item.n, {
+          status: item.status,
+          value: item.status === 'ANSWERED' ? item.value : null,
+        });
+      }
+      completeStep('EXTRACT_ANSWERS', `${earlySubmitted.length} marcações do cartão aplicadas`);
+    }
+
+    // 3. Resolve regra de pontuacao (Decisoes 11 e 12: regra escrita na prova > base de bancas > IA com reserva atomica)
     const defaultBoardLabel =
       extractedMetadata.banca ||
       (detectedBoard === 'CEBRASPE'
@@ -1565,24 +1992,81 @@ export class ProcessingJobService {
       extractedMetadata.titulo ||
       keys.examFileName?.replace(/\.pdf$/i, '') ||
       'Prova processada';
-    // Por padrão, todas as provas começam com peso uniforme (1 pt/questão) e anuladas somando ponto para todos.
-    // O usuário pode alterar a regra de anuladas ou ativar "Usar pesos por faixa de questões" na revisão.
-    const defaultScoring =
-      detectedMode === 'SINGLE_CHOICE'
-        ? {
-            correct: 1,
-            wrong: 0,
-            blank: 0,
-            void_policy: 'AWARD_TO_ALL',
-            allow_negative: false,
+
+    let ruleReservationId: string | null = null;
+    const ruleResolution = await tracker.measure('scoringRuleMs', () =>
+      resolveExamScoringRule(this.db, {
+        board: defaultBoardLabel ?? detectedBoard,
+        evaluationMode: detectedMode,
+        coverRule: extractedMetadata.scoring_rule ?? null,
+        coverTextSnippet: coverTextForRules,
+        weightRules: extractedMetadata.weight_rules ?? null,
+        aiProvider: this.aiScoringRuleProvider,
+        onAiQuotaCheck: async () => {
+          const res = await this.usage.reserveGeminiQuota({
+            jobId,
+            userId,
+            operation: 'SCORING_RULE',
+            requestedRequests: 1,
+            requestedTokens: 1500,
+            isInFlightJob: true,
+          });
+          if (res.allowed) {
+            ruleReservationId = res.reservationId;
           }
-        : {
-            correct: 1,
-            wrong: -1,
-            blank: 0,
-            void_policy: 'AWARD_TO_ALL',
-            allow_negative: true,
+          return {
+            allowed: res.allowed,
+            errorCode: res.errorCode,
+            reason: res.reason,
           };
+        },
+        onAiUsed: async (meta) => {
+          tracker.incrementAiCalls(1);
+          await this.usage.commitQuotaReservation(
+            ruleReservationId,
+            1,
+            (meta.inputTokens ?? 0) + (meta.outputTokens ?? 0),
+          );
+          await this.usage.recordEvent({
+            provider: 'GEMINI',
+            operation: 'SCORING_RULE',
+            status: 'SUCCESS',
+            inputTokens: meta.inputTokens ?? null,
+            outputTokens: meta.outputTokens ?? null,
+            metadata: { jobId, model_used: meta.modelUsed },
+          });
+        },
+      }),
+    );
+
+    if (ruleResolution.aiQuotaBlocked) {
+      await this.usage.releaseQuotaReservation(ruleReservationId);
+      const exhaustedMsg = ruleResolution.aiQuotaBlocked.reason;
+      await this.db
+        .update(processingJobs)
+        .set({
+          status: 'FAILED',
+          examFileSha256: examSha256,
+          keyFileSha256: keySha256,
+          errorLog: exhaustedMsg,
+          warningsJson: [...warnings, exhaustedMsg],
+          progressJson: {
+            stage: 'FAILED',
+            completedSteps,
+            steps: stepsState,
+            attemptEpoch,
+            errorCode: ruleResolution.aiQuotaBlocked.errorCode,
+            message: exhaustedMsg,
+            latency: tracker.snapshot() as unknown as Record<string, unknown>,
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(processingJobs.id, jobId));
+      throw new AiQuotaExhaustedError(exhaustedMsg);
+    }
+
+    const defaultScoring = ruleResolution.scoring;
+    const scoringRuleProvenance = ruleResolution.provenance;
 
     const draftPayload = buildCanonicalV2ExportPayload({
       exam: {
@@ -1626,7 +2110,9 @@ export class ProcessingJobService {
           progressJson: {
             stage: 'FAILED',
             completedSteps,
+            attemptEpoch,
             message,
+            latency: tracker.snapshot() as unknown as Record<string, unknown>,
           },
           updatedAt: new Date(),
         })
@@ -1634,14 +2120,49 @@ export class ProcessingJobService {
       throw new Error(message);
     }
 
-    // 4. Classificacao taxonomica em lotes
-    // Reaproveitamento inteligente: se reusedExamSource === true, so pula a IA se as questoes ja tiverem taxonomia salva.
+    // 3b. Verificacoes deterministicas de duvida (Decisao 23) + Calculo imediato da nota pelo Motor de Avaliacao (engine.ts)
+    const detectedDoubts: CorrectionDoubtItem[] = await tracker.measure('doubtCheckMs', async () =>
+      detectCorrectionDoubts({
+        draft: draftPayload,
+        hasKeyFile: Boolean(keyBytes),
+        omrCrops,
+        omrConfidencesByQuestion,
+        detectedBooklets,
+        selectedBooklet,
+        coverBooklet: extractedMetadata.caderno ?? null,
+        scoringRuleProvenance,
+      }),
+    );
+
+    const scorePreview = await tracker.measure('evaluateMs', async () =>
+      evaluateDraftWithAssessmentEngine(draftPayload, detectedDoubts),
+    );
+    if (scorePreview.isPartial) {
+      tracker.markReviewPrompted();
+    } else {
+      tracker.markScoreReady();
+    }
+
+    const earlyMetadataFinal = {
+      questionCount: draftPayload.questions.length,
+      evaluationMode: detectedMode,
+      board: defaultBoardLabel,
+      title: autoTitle,
+      bookletCode: selectedBooklet ?? extractedMetadata.caderno ?? null,
+    };
+
+    // 4. Classificacao taxonomica: no modo rapido (deferClassification), isola o calculo da nota
+    //    e executa a classificacao por assunto em segundo plano via runAfterResponse()!
     const allReusedClassified =
       reusedExamSource && draftPayload.questions.every((q) => q.c.length > 0);
     let finalStatus: 'READY_FOR_REVIEW' | 'CLASSIFYING' = 'READY_FOR_REVIEW';
     let finalMessage = allReusedClassified
       ? 'Prova reaproveitada automaticamente da base (extração e IA ignoradas).'
-      : 'Extração concluída e rascunho v2.0 pronto para revisão.';
+      : deferClassification
+        ? scorePreview.isPartial
+          ? 'Nota parcial pronta — existem pendências para conferência. Classificação de assuntos segue em segundo plano.'
+          : 'Nota da prova pronta! Classificação por assunto continua em segundo plano.'
+        : 'Extração concluída e rascunho v2.0 pronto para revisão.';
     let finalDraft = draftPayload;
     let classifierProvider: string | null = null;
     let classifierModel: string | null = null;
@@ -1649,6 +2170,8 @@ export class ProcessingJobService {
     let classifierError: string | null = null;
     let batchesDone: number | undefined;
     let batchesTotal: number | undefined;
+    let classificationState: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'PAUSED' | 'SKIPPED' =
+      allReusedClassified ? 'SKIPPED' : deferClassification ? 'PENDING' : 'RUNNING';
 
     if (allReusedClassified) {
       completeStep('CLASSIFY', 'Assuntos reaproveitados da base');
@@ -1658,6 +2181,15 @@ export class ProcessingJobService {
         status: 'SUCCESS',
         metadata: { jobId, examFileSha256: examSha256 },
       });
+    } else if (deferClassification) {
+      // Caminho rapido da nota: NAO bloqueia o retorno da nota na classificacao por assunto!
+      stepsState.CLASSIFY = {
+        status: 'PENDING',
+        summary: 'Em segundo plano após a nota',
+        current_detail: 'Classificação por assunto agendada em segundo plano',
+        substeps: [{ label: 'Classificação agendada em segundo plano', status: 'RUNNING' }],
+      };
+      classificationState = 'PENDING';
     } else {
       setStepSubstep('CLASSIFY', 'Preparando catálogo de matérias...');
       let activeClassifier: TaxonomyClassifier | null = null;
@@ -1675,6 +2207,7 @@ export class ProcessingJobService {
         warnings.push(classifierError);
         finalMessage = `Classificação não executada: ${classifierError}`;
         failStep('CLASSIFY', classifierError);
+        classificationState = 'PAUSED';
       }
 
       if (activeClassifier) {
@@ -1693,18 +2226,22 @@ export class ProcessingJobService {
               stage: 'CLASSIFYING',
               completedSteps,
               steps: stepsState,
+              attemptEpoch,
+              earlyMetadata: earlyMetadataFinal,
+              scoringRuleProvenance,
+              scorePreview,
+              doubtItems: detectedDoubts,
+              classificationState: 'RUNNING',
               message: 'Preparando catálogo de matérias...',
             },
             updatedAt: new Date(),
           })
           .where(eq(processingJobs.id, jobId));
 
-        const clsOutcome = await runBatchedClassification(
-          this.db,
-          jobId,
-          draftPayload,
-          activeClassifier,
-          { batchSize: getClassifierBatchSize() },
+        const clsOutcome = await tracker.measure('aiClassificationMs', () =>
+          runBatchedClassification(this.db, jobId, draftPayload, activeClassifier!, {
+            batchSize: getClassifierBatchSize(),
+          }),
         );
         finalDraft = clsOutcome.draft;
         finalStatus = clsOutcome.completed ? 'READY_FOR_REVIEW' : 'CLASSIFYING';
@@ -1712,6 +2249,7 @@ export class ProcessingJobService {
         batchesDone = clsOutcome.batchesDoneTotal;
         batchesTotal = clsOutcome.batchesTotal;
         classifierError = clsOutcome.pausedReason;
+        classificationState = clsOutcome.completed ? 'COMPLETED' : 'PAUSED';
         if (clsOutcome.suggestionsCreated > 0) {
           setStepSubstep('CLASSIFY', 'Salvando novos assuntos identificados...');
         }
@@ -1740,36 +2278,75 @@ export class ProcessingJobService {
       completedSteps.push('READY_FOR_REVIEW');
     }
 
-    const [finalJob] = await this.db
-      .update(processingJobs)
-      .set({
-        status: finalStatus,
-        answerInputMode: effectiveMode,
-        examFileSha256: examSha256,
-        keyFileSha256: keySha256,
-        reusedExamSource,
-        errorLog: classifierError,
-        progressJson: {
-          stage: finalStatus,
-          completedSteps,
-          steps: stepsState,
-          ...(batchesDone !== undefined ? { batchesDone } : {}),
-          ...(batchesTotal !== undefined ? { batchesTotal } : {}),
-          classifierProvider,
-          classifierModel,
-          classifiedCount,
-          classifierError,
-          ...(detectedBooklets ? { detectedBooklets } : {}),
-          ...(selectedBooklet ? { selectedBooklet } : {}),
-          message: finalMessage,
-        },
-        draftPayloadJson: finalDraft as unknown as Record<string, unknown>,
-        omrCropsJson: omrCrops,
-        warningsJson: warnings,
-        updatedAt: new Date(),
-      })
-      .where(eq(processingJobs.id, jobId))
-      .returning();
+    const latencySnapshot = tracker.snapshot();
+
+    const [finalJob] = await tracker.measure('persistMs', () =>
+      this.db
+        .update(processingJobs)
+        .set({
+          status: finalStatus,
+          answerInputMode: effectiveMode,
+          examFileSha256: examSha256,
+          keyFileSha256: keySha256,
+          reusedExamSource,
+          errorLog: classifierError,
+          progressJson: {
+            stage: finalStatus,
+            completedSteps,
+            steps: stepsState,
+            attemptEpoch,
+            executionPath: latencySnapshot.executionPath ?? 'SERVER',
+            handoffReason,
+            earlyMetadata: earlyMetadataFinal,
+            scoringRuleProvenance,
+            scorePreview,
+            doubtItems: detectedDoubts,
+            classificationState,
+            latency: latencySnapshot as unknown as Record<string, unknown>,
+            ...(batchesDone !== undefined ? { batchesDone } : {}),
+            ...(batchesTotal !== undefined ? { batchesTotal } : {}),
+            classifierProvider,
+            classifierModel,
+            classifiedCount,
+            classifierError,
+            ...(detectedBooklets ? { detectedBooklets } : {}),
+            ...(selectedBooklet ? { selectedBooklet } : {}),
+            message: finalMessage,
+          },
+          draftPayloadJson: finalDraft as unknown as Record<string, unknown>,
+          omrCropsJson: omrCrops,
+          warningsJson: warnings,
+          updatedAt: new Date(),
+        })
+        .where(eq(processingJobs.id, jobId))
+        .returning(),
+    );
+
+    // Dispara classificacao em segundo plano fora do caminho critico da resposta HTTP (Stage 2)
+    if (deferClassification && !allReusedClassified && process.env.VITEST !== 'true') {
+      let bgClassifier: TaxonomyClassifier | null = null;
+      try {
+        bgClassifier = this.classifier ?? getTaxonomyClassifier();
+      } catch {
+        bgClassifier = null;
+      }
+      if (bgClassifier) {
+        const activeBgClassifier = bgClassifier;
+        void runAfterResponse(async () => {
+          try {
+            await runBatchedClassification(
+              this.db,
+              jobId,
+              finalDraft,
+              activeBgClassifier,
+              { batchSize: getClassifierBatchSize() },
+            );
+          } catch (bgErr) {
+            console.error('[processing-jobs] Falha nao-bloqueante na classificacao em segundo plano:', bgErr);
+          }
+        });
+      }
+    }
 
     return finalJob!;
   }
@@ -1984,6 +2561,9 @@ export class ProcessingJobService {
 
   /**
    * Alterna ou reenvia respostas do candidato via TEXT ou MANUAL antes do commit.
+   * Suporta envio antecipado (Decisoes 2, 5, 6): se a leitura do caderno ainda estiver em andamento
+   * (`!job.draftPayloadJson`), grava as marcacoes e o timestamp de envio para aplicacao imediata
+   * assim que a extracao concluir.
    */
   async updateAnswers(
     userId: string,
@@ -1997,11 +2577,82 @@ export class ProcessingJobService {
     if (job.status === 'COMMITTED') {
       throw new Error('Este processamento já foi confirmado e não pode mais ser editado.');
     }
-    if (!job.draftPayloadJson) {
-      throw new Error('Este job ainda não possui rascunho extraído.');
-    }
 
     const input = updateAnswersSchema.parse(rawInput);
+    const submittedAtIso = new Date().toISOString();
+
+    // Caminho de envio antecipado enquanto o caderno/gabarito ainda esta sendo lido!
+    if (!job.draftPayloadJson) {
+      const earlyAnswers: Array<{
+        n: number;
+        status: 'ANSWERED' | 'BLANK' | 'NOT_PROVIDED';
+        value: string | null;
+      }> = [];
+      let parseErrors: string[] = [];
+      let formatDetected: 'CONTINUOUS' | 'NUMBERED' | 'EMPTY' | null = null;
+
+      if (input.mode === 'TEXT') {
+        const inferredQuestionType =
+          job.progressJson?.earlyMetadata?.evaluationMode === 'SINGLE_CHOICE' ||
+          job.storageKeysJson?.evaluationMode === 'SINGLE_CHOICE'
+            ? 'SINGLE_CHOICE'
+            : 'TRUE_FALSE';
+        const parsed = parseAnswersText(
+          input.rawText,
+          job.progressJson?.earlyMetadata?.questionCount,
+          { questionType: inferredQuestionType },
+        );
+        parseErrors = parsed.errors;
+        formatDetected = parsed.formatDetected;
+        for (const item of parsed.items) {
+          earlyAnswers.push({
+            n: item.n,
+            status:
+              item.status === 'ANSWERED'
+                ? 'ANSWERED'
+                : item.status === 'BLANK'
+                  ? 'BLANK'
+                  : 'NOT_PROVIDED',
+            value: item.status === 'ANSWERED' ? item.value : null,
+          });
+        }
+      } else {
+        for (const item of input.answers) {
+          earlyAnswers.push({
+            n: item.n,
+            status: item.status,
+            value: item.status === 'ANSWERED' ? (item.value ?? null) : null,
+          });
+        }
+      }
+
+      const nextStorageKeys: ProcessingStorageKeysJson = {
+        ...(job.storageKeysJson ?? {}),
+        ...(input.mode === 'TEXT' ? { rawAnswersText: input.rawText } : {}),
+        earlySubmittedAnswers: earlyAnswers,
+        answersSubmittedAtIso: submittedAtIso,
+      };
+
+      const [updated] = await this.db
+        .update(processingJobs)
+        .set({
+          answerInputMode: input.mode,
+          storageKeysJson: nextStorageKeys,
+          updatedAt: new Date(),
+        })
+        .where(eq(processingJobs.id, jobId))
+        .returning();
+
+      return {
+        job: updated!,
+        earlySaved: true,
+        parseResult:
+          input.mode === 'TEXT'
+            ? { errors: parseErrors, formatDetected, appliedCount: earlyAnswers.length }
+            : { errors: [], formatDetected: null, appliedCount: earlyAnswers.length },
+      };
+    }
+
     const current = compactV2ImportSchema.parse(job.draftPayloadJson);
     const answerMap = new Map<number, { status: string; value: string | null }>();
     let parseErrors: string[] = [];
@@ -2049,9 +2700,19 @@ export class ProcessingJobService {
       }),
     );
 
+    const existingDoubts = (job.progressJson?.doubtItems ?? []) as unknown as CorrectionDoubtItem[];
+    const updatedDoubts = existingDoubts.map((d) => {
+      if (d.questionNumber !== null && answerMap.has(d.questionNumber) && d.kind === 'LOW_CONFIDENCE_OMR') {
+        return { ...d, resolved: true, resolvedBy: 'HUMAN' as const, requiresHumanReview: false };
+      }
+      return d;
+    });
+    const nextScorePreview = evaluateDraftWithAssessmentEngine(recomputed, updatedDoubts);
+
     const nextStorageKeys: ProcessingStorageKeysJson = {
       ...(job.storageKeysJson ?? {}),
       ...(input.mode === 'TEXT' ? { rawAnswersText: input.rawText } : {}),
+      answersSubmittedAtIso: submittedAtIso,
     };
 
     const [updated] = await this.db
@@ -2060,6 +2721,11 @@ export class ProcessingJobService {
         answerInputMode: input.mode,
         storageKeysJson: nextStorageKeys,
         draftPayloadJson: recomputed as unknown as Record<string, unknown>,
+        progressJson: {
+          ...(job.progressJson ?? { stage: 'READY_FOR_REVIEW', completedSteps: [] }),
+          scorePreview: nextScorePreview,
+          doubtItems: updatedDoubts,
+        },
         status: job.status === 'CLASSIFYING' ? 'READY_FOR_REVIEW' : job.status,
         updatedAt: new Date(),
       })
@@ -2068,10 +2734,125 @@ export class ProcessingJobService {
 
     return {
       job: updated!,
+      earlySaved: false,
       parseResult:
         input.mode === 'TEXT'
           ? { errors: parseErrors, formatDetected, appliedCount: answerMap.size }
           : { errors: [], formatDetected: null, appliedCount: answerMap.size },
+    };
+  }
+
+  /**
+   * Resolve itens pendentes de conferencia humana (Decisoes 14, 21, 22), recalcula a nota no
+   * motor do servidor e mede o tempo entre a resposta do usuario e a nota fechada.
+   */
+  async resolveHumanDoubts(
+    userId: string,
+    jobId: string,
+    rawInput: ResolveDoubtsInput,
+  ) {
+    const startMs = Date.now();
+    const job = await this.getJobForUser(userId, jobId);
+    if (!job) {
+      throw new Error('Job de processamento não encontrado.');
+    }
+    if (job.status === 'COMMITTED') {
+      throw new Error('Este processamento já foi confirmado e não pode mais ser editado.');
+    }
+    if (!job.draftPayloadJson) {
+      throw new Error('Este job ainda não possui rascunho extraído.');
+    }
+
+    const input = resolveDoubtsSchema.parse(rawInput);
+    const current = compactV2ImportSchema.parse(job.draftPayloadJson);
+    const resolvedIds = new Set(input.resolutions.map((r) => r.doubtId));
+
+    const userAnswerPatches = new Map<number, { status: string; value: string | null }>();
+    const officialKeyPatches = new Map<number, { status: string; value: string | null }>();
+    let nextScoringRuleConfirmed = false;
+
+    for (const res of input.resolutions) {
+      if (res.target === 'USER_ANSWER' && res.questionNumber) {
+        const st = (res.status ?? (res.value ? 'ANSWERED' : 'BLANK')).toUpperCase();
+        userAnswerPatches.set(res.questionNumber, {
+          status: st,
+          value: st === 'ANSWERED' ? (res.value ?? null) : null,
+        });
+      } else if (res.target === 'OFFICIAL_KEY' && res.questionNumber) {
+        const st = (res.status ?? (res.value ? 'FINAL' : 'VOID')).toUpperCase();
+        officialKeyPatches.set(res.questionNumber, {
+          status: st,
+          value: st === 'VOID' ? null : (res.value ?? null),
+        });
+      } else if (res.target === 'SCORING_RULE') {
+        nextScoringRuleConfirmed = true;
+      }
+    }
+
+    const nextQuestions = current.questions.map((q) => {
+      const uPatch = userAnswerPatches.get(q.n);
+      const gPatch = officialKeyPatches.get(q.n);
+      if (!uPatch && !gPatch) return q;
+      return {
+        ...q,
+        ...(uPatch ? { u: uPatch } : {}),
+        ...(gPatch ? { g: gPatch } : {}),
+      };
+    });
+
+    const recomputed = recomputeDraftValidation(
+      compactV2ImportSchema.parse({
+        ...current,
+        questions: nextQuestions,
+      }),
+    );
+
+    const existingDoubts = (job.progressJson?.doubtItems ?? []) as unknown as CorrectionDoubtItem[];
+    const updatedDoubts = existingDoubts.map((d) =>
+      resolvedIds.has(d.id)
+        ? { ...d, resolved: true, resolvedBy: 'HUMAN' as const, requiresHumanReview: false }
+        : d,
+    );
+
+    const nextScorePreview = evaluateDraftWithAssessmentEngine(recomputed, updatedDoubts);
+    const reviewCloseMs = Math.max(1, Date.now() - startMs);
+    const prevLatency = (job.progressJson?.latency ?? {}) as Record<string, unknown>;
+    const nextLatency = {
+      ...prevLatency,
+      timeFromReviewToFinalScoreMs: reviewCloseMs,
+      ...(nextScorePreview.isPartial ? {} : { scoreReadyAtIso: new Date().toISOString() }),
+    };
+
+    const nextProvenance =
+      nextScoringRuleConfirmed && job.progressJson?.scoringRuleProvenance
+        ? {
+            ...job.progressJson.scoringRuleProvenance,
+            verified: true,
+            needsConfirmation: false,
+          }
+        : job.progressJson?.scoringRuleProvenance;
+
+    const [updated] = await this.db
+      .update(processingJobs)
+      .set({
+        draftPayloadJson: recomputed as unknown as Record<string, unknown>,
+        progressJson: {
+          ...(job.progressJson ?? { stage: 'READY_FOR_REVIEW', completedSteps: [] }),
+          ...(nextProvenance ? { scoringRuleProvenance: nextProvenance } : {}),
+          scorePreview: nextScorePreview,
+          doubtItems: updatedDoubts,
+          latency: nextLatency,
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(processingJobs.id, jobId))
+      .returning();
+
+    return {
+      job: updated!,
+      scorePreview: nextScorePreview,
+      remainingDoubtsCount: updatedDoubts.filter((d) => !d.resolved && d.requiresHumanReview).length,
+      timeFromReviewToFinalScoreMs: reviewCloseMs,
     };
   }
 
@@ -2248,6 +3029,30 @@ export class ProcessingJobService {
     userId: string,
     jobId: string,
   ): Promise<{ examId: string; alreadyCommitted: boolean; answerSheetDeleted: boolean }> {
+    // Serializacao por jobId: garante que duas confirmacoes simultaneas produzam uma UNICA nota persistida!
+    const existingLock = activeCommitLocks.get(jobId);
+    if (existingLock) {
+      const firstResult = await existingLock;
+      return {
+        examId: firstResult.examId,
+        alreadyCommitted: true,
+        answerSheetDeleted: false,
+      };
+    }
+
+    const runCommit = this.executeCommitJob(userId, jobId);
+    activeCommitLocks.set(jobId, runCommit);
+    try {
+      return await runCommit;
+    } finally {
+      activeCommitLocks.delete(jobId);
+    }
+  }
+
+  private async executeCommitJob(
+    userId: string,
+    jobId: string,
+  ): Promise<{ examId: string; alreadyCommitted: boolean; answerSheetDeleted: boolean }> {
     const job = await this.getJobForUser(userId, jobId);
     if (!job) {
       throw new Error('Job de processamento não encontrado.');
@@ -2259,6 +3064,22 @@ export class ProcessingJobService {
         alreadyCommitted: true,
         answerSheetDeleted: false,
       };
+    }
+
+    // Decisao 21: nao fechar a nota final enquanto existirem duvidas nao resolvidas que afetam o resultado
+    const unresolvedReviewDoubts = (job.progressJson?.doubtItems ?? []).filter(
+      (d) => !d.resolved && d.requiresHumanReview && d.kind === 'LOW_CONFIDENCE_OMR',
+    );
+    if (unresolvedReviewDoubts.length > 0) {
+      throw new CommitBlockedError(
+        `Existem ${unresolvedReviewDoubts.length} marcação(ões) duvidosa(s) aguardando conferência antes de fechar a nota final.`,
+        unresolvedReviewDoubts.map((d) => ({
+          questionNumber: d.questionNumber,
+          field: d.questionNumber ? `questions[${d.questionNumber}].u` : 'draft',
+          code: 'UNRESOLVED_HUMAN_REVIEW_DOUBT',
+          message: d.reason,
+        })),
+      );
     }
 
     if (!job.draftPayloadJson) {

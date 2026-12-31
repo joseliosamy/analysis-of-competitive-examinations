@@ -241,6 +241,16 @@ export function ProcessingReviewWorkspace({
   const [isDirty, setIsDirty] = React.useState(false);
   const [isSaving, setIsSaving] = React.useState(false);
   const [isCommitting, setIsCommitting] = React.useState(false);
+  const [isResolvingDoubtId, setIsResolvingDoubtId] = React.useState<string | null>(null);
+  const [doubtItems, setDoubtItems] = React.useState(
+    () => initialJob.progressJson?.doubtItems ?? [],
+  );
+  const [serverScorePreview, setServerScorePreview] = React.useState(
+    () => initialJob.progressJson?.scorePreview ?? null,
+  );
+  const [scoringProvenance, setScoringProvenance] = React.useState(
+    () => initialJob.progressJson?.scoringRuleProvenance ?? null,
+  );
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const [serverBlockingErrors, setServerBlockingErrors] = React.useState<BlockingDraftError[]>([]);
@@ -286,7 +296,68 @@ export function ProcessingReviewWorkspace({
         dirtyExamRef.current,
       ),
     );
+    if (backgroundJobUpdate.progressJson?.doubtItems) {
+      setDoubtItems(backgroundJobUpdate.progressJson.doubtItems);
+    }
+    if (backgroundJobUpdate.progressJson?.scorePreview) {
+      setServerScorePreview(backgroundJobUpdate.progressJson.scorePreview);
+    }
   }, [backgroundJobUpdate]);
+
+  const unresolvedHumanDoubts = React.useMemo(
+    () => doubtItems.filter((d) => !d.resolved && d.requiresHumanReview),
+    [doubtItems],
+  );
+
+  async function handleResolveSingleDoubt(
+    doubtId: string,
+    questionNumber: number | null,
+    target: 'USER_ANSWER' | 'OFFICIAL_KEY' | 'SCORING_RULE',
+    status: string,
+    value: string | null,
+  ) {
+    setIsResolvingDoubtId(doubtId);
+    setErrorMessage(null);
+    try {
+      const res = await fetch(`/api/processing-jobs/${initialJob.id}/resolve-doubts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          resolutions: [{ doubtId, questionNumber, target, status, value }],
+        }),
+      });
+      const json = (await res.json()) as {
+        ok: boolean;
+        data?: {
+          job: ProcessingJobDto;
+          scorePreview?: ProcessingJobDto['progressJson']['scorePreview'];
+        };
+        error?: { message: string };
+      };
+      if (!res.ok || !json.ok || !json.data) {
+        setErrorMessage(json.error?.message ?? 'Não foi possível registrar a conferência.');
+        return;
+      }
+      if (json.data.job.draftPayloadJson) {
+        setDraft(recomputeDraftValidation(json.data.job.draftPayloadJson));
+      }
+      if (json.data.job.progressJson?.doubtItems) {
+        setDoubtItems(json.data.job.progressJson.doubtItems);
+      }
+      if (json.data.scorePreview) {
+        setServerScorePreview(json.data.scorePreview);
+      }
+      if (json.data.job.progressJson?.scoringRuleProvenance) {
+        setScoringProvenance(json.data.job.progressJson.scoringRuleProvenance);
+      }
+      onJobUpdated(json.data.job);
+      setStatusMessage('Conferência registrada e nota recalculada.');
+    } catch {
+      setErrorMessage('Erro ao salvar a conferência manual.');
+    } finally {
+      setIsResolvingDoubtId(null);
+    }
+  }
 
   const flushAnswersAutoSave = React.useCallback(
     async (overrideDraft?: CompactV2ImportPayload) => {
@@ -1114,15 +1185,155 @@ export function ProcessingReviewWorkspace({
         </Alert>
       ) : null}
 
+      {unresolvedHumanDoubts.length > 0 ? (
+        <Card className="border-[var(--status-pending-border)] bg-[var(--status-pending-bg)]">
+          <CardContent className="space-y-3 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--status-pending-fg)]">
+                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Conferência necessária ({unresolvedHumanDoubts.length}{' '}
+                  {unresolvedHumanDoubts.length === 1 ? 'pendência' : 'pendências'})
+                </span>
+              </div>
+              <Badge variant="pending">Resultado Parcial — feche após conferir</Badge>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Os itens abaixo apresentaram leitura duvidosa e permanecem pendentes (distintos de em
+              branco). Confirme ou corrija para liberar o fechamento da nota final.
+            </p>
+            <ul className="space-y-2">
+              {unresolvedHumanDoubts.map((d) => {
+                const isRule = d.kind === 'UNCERTAIN_SCORING_RULE';
+                const isKey =
+                  d.kind === 'MISSING_OFFICIAL_KEY' || d.kind === 'OUT_OF_RANGE_OFFICIAL_KEY';
+                const target: 'USER_ANSWER' | 'OFFICIAL_KEY' | 'SCORING_RULE' = isRule
+                  ? 'SCORING_RULE'
+                  : isKey
+                    ? 'OFFICIAL_KEY'
+                    : 'USER_ANSWER';
+                const options =
+                  draftQuestionType === 'TRUE_FALSE'
+                    ? [
+                        { label: 'C', status: isKey ? 'FINAL' : 'ANSWERED', value: 'TRUE' },
+                        { label: 'E', status: isKey ? 'FINAL' : 'ANSWERED', value: 'FALSE' },
+                      ]
+                    : (['A', 'B', 'C', 'D', 'E'] as const).map((ltr) => ({
+                        label: ltr,
+                        status: isKey ? 'FINAL' : 'ANSWERED',
+                        value: ltr,
+                      }));
+                return (
+                  <li
+                    key={d.id}
+                    className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-[var(--text-primary)]">
+                        {d.questionNumber ? `Questão #${d.questionNumber}: ` : ''}
+                        {d.reason}
+                      </p>
+                      {d.excerpt ? (
+                        <p className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                          “{d.excerpt}”
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isRule ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isResolvingDoubtId === d.id}
+                          onClick={() =>
+                            void handleResolveSingleDoubt(d.id, null, 'SCORING_RULE', 'CONFIRMED', null)
+                          }
+                        >
+                          Confirmar regra atual
+                        </Button>
+                      ) : (
+                        <>
+                          {options.map((opt) => (
+                            <Button
+                              key={opt.label}
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              disabled={isResolvingDoubtId === d.id}
+                              onClick={() =>
+                                void handleResolveSingleDoubt(
+                                  d.id,
+                                  d.questionNumber,
+                                  target,
+                                  opt.status,
+                                  opt.value,
+                                )
+                              }
+                            >
+                              {opt.label}
+                            </Button>
+                          ))}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            disabled={isResolvingDoubtId === d.id}
+                            onClick={() =>
+                              void handleResolveSingleDoubt(
+                                d.id,
+                                d.questionNumber,
+                                target,
+                                isKey ? 'VOID' : 'BLANK',
+                                null,
+                              )
+                            }
+                          >
+                            {isKey ? 'Anulada' : 'Branco'}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </CardContent>
+        </Card>
+      ) : null}
+
       {/* Cabecalho editavel + Regras de pontuacao + Previa da nota */}
       <Card>
         <CardContent className="space-y-4 pt-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-semibold text-[var(--text-primary)]">
-                Revisão da Prova antes de importar
-              </h2>
-              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-semibold text-[var(--text-primary)]">
+                  Revisão da Prova antes de importar
+                </h2>
+                <Badge
+                  variant={
+                    unresolvedHumanDoubts.length > 0 || serverScorePreview?.isPartial
+                      ? 'pending'
+                      : 'correct'
+                  }
+                >
+                  {unresolvedHumanDoubts.length > 0 || serverScorePreview?.isPartial
+                    ? 'Resultado Parcial'
+                    : 'Nota Pronta'}
+                </Badge>
+                {scoringProvenance ? (
+                  <Badge variant="neutral">
+                    {scoringProvenance.source === 'EXAM_INSTRUCTIONS'
+                      ? 'Regra escrita na prova'
+                      : scoringProvenance.source === 'BOARD_DB'
+                        ? `Regra da banca (${scoringProvenance.scope.split(':')[0]})`
+                        : scoringProvenance.source === 'AI_INFERRED'
+                          ? 'Regra inferida por IA'
+                          : 'Regra padrão'}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="text-xs text-[var(--text-secondary)]">
                 Ajuste metadados, regras de pontuação ou pendências. Sua nota prévia é atualizada
                 automaticamente.
               </p>

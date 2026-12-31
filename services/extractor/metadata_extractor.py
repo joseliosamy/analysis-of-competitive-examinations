@@ -244,6 +244,90 @@ def extract_weight_rules(cover_text: str) -> list[dict[str, Any]]:
     return non_overlapping
 
 
+def extract_scoring_rule_from_cover(cover_text: str) -> dict[str, Any] | None:
+    """Detecta regra explícita de pontuação escrita na capa/instruções da prova."""
+    text = (cover_text or "").strip()
+    if not text:
+        return None
+
+    points_correct: float | None = None
+    points_wrong: float | None = None
+    points_blank: float | None = None
+    void_policy: str | None = None
+    allow_negative: bool | None = None
+    evidences: list[str] = []
+
+    # 1. Penalidade explícita por erro (ex.: "cada resposta em desacordo descontará 1 ponto", "uma errada anula uma certa", "-0,5 ponto")
+    m_penalty_val = re.search(
+        r"(?i)(?:descontar[áa]|perder[áa]|subtrair[áa]|ser[áa]\s+descontad[oa]|vale\s*-)\s*(?:de\s+)?(\d+(?:[.,]\d+)?)\s*(?:ponto?s?|pts?)?(?:[^\n.]{0,50}(?:erro|errad[ao]|desacordo|incorret[ao]))?",
+        text,
+    )
+    m_cebraspe_penalty = re.search(
+        r"(?i)(?:cada\s+(?:item|quest[ãa]o)\s+(?:cuja\s+resposta\s+esteja\s+)?em\s+desacordo\s+com\s+o\s+gabarito[^\n.]{0,80}|uma\s+(?:quest[ãa]o|resposta)\s+errada\s+anula\s+uma\s+certa|penaliza[çc][ãa]o\s+de\s+-?(\d+(?:[.,]\d+)?))",
+        text,
+    )
+    m_no_penalty = re.search(
+        r"(?i)(?:n[ãa]o\s+haver[áa]\s+desconto|sem\s+desconto\s+por\s+(?:erro|resposta\s+incorreta)|respostas?\s+(?:incorretas?|erradas?)\s+n[ãa]o\s+(?:descontam|anulam|penalizam))",
+        text,
+    )
+
+    if m_no_penalty:
+        points_wrong = 0.0
+        allow_negative = False
+        evidences.append(m_no_penalty.group(0).strip())
+    elif m_cebraspe_penalty:
+        raw_pen = m_cebraspe_penalty.group(1) if m_cebraspe_penalty.lastindex else None
+        pen_num = float(raw_pen.replace(",", ".")) if raw_pen else 1.0
+        points_wrong = -abs(pen_num)
+        allow_negative = True
+        evidences.append(m_cebraspe_penalty.group(0).strip()[:160])
+    elif m_penalty_val and re.search(r"(?i)(?:erro|errad[ao]|desacordo|incorret[ao])", text[max(0, m_penalty_val.start() - 80) : min(len(text), m_penalty_val.end() + 80)]):
+        pen_num = float(m_penalty_val.group(1).replace(",", "."))
+        if 0 < pen_num <= 10:
+            points_wrong = -abs(pen_num)
+            allow_negative = True
+            evidences.append(m_penalty_val.group(0).strip()[:160])
+
+    # 2. Valor explícito por questão correta
+    m_correct_val = re.search(
+        r"(?i)(?:cada\s+(?:quest[ãa]o|item)\s+(?:corret[ao]\s+)?valer?[áa]?\s+|valor\s+de\s+cada\s+(?:quest[ãa]o|item)\s*[:\-–]?\s*)(\d+(?:[.,]\d+)?)\s*(?:ponto?s?|pts?)",
+        text,
+    )
+    if m_correct_val:
+        val = float(m_correct_val.group(1).replace(",", "."))
+        if 0 < val <= 100:
+            points_correct = val
+            evidences.append(m_correct_val.group(0).strip()[:160])
+
+    # 3. Política de questões anuladas
+    m_void_award = re.search(
+        r"(?i)(?:quest[õo]es?\s+anulad[ao]s?[^\n.]{0,80}(?:atribu[íi]d[ao]s?\s+a\s+todos|pontua[çc][ãa]o\s+atribu[íi]da\s+a\s+todos|considerad[ao]s?\s+corret[ao]s?\s+para\s+todos))",
+        text,
+    )
+    m_void_exclude = re.search(
+        r"(?i)(?:quest[õo]es?\s+anulad[ao]s?[^\n.]{0,80}(?:exclu[íi]d[ao]s?\s+do\s+total|desconsiderad[ao]s?\s+no\s+c[áa]lculo|n[ãa]o\s+ser[ãa]o\s+computad[ao]s?))",
+        text,
+    )
+    if m_void_award:
+        void_policy = "AWARD_ALL"
+        evidences.append(m_void_award.group(0).strip()[:160])
+    elif m_void_exclude:
+        void_policy = "EXCLUDE_FROM_TOTAL"
+        evidences.append(m_void_exclude.group(0).strip()[:160])
+
+    if not evidences:
+        return None
+
+    return {
+        "correct": points_correct if points_correct is not None else 1.0,
+        "wrong": points_wrong if points_wrong is not None else 0.0,
+        "blank": points_blank if points_blank is not None else 0.0,
+        "void_policy": void_policy or "AWARD_ALL",
+        "allow_negative": allow_negative if allow_negative is not None else (points_wrong is not None and points_wrong < 0),
+        "evidence": " | ".join(evidences),
+    }
+
+
 def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
     """Extrai metadados estruturados da capa/cabeçalho (primeiras 2 páginas)."""
     text = (cover_text or "").strip()
@@ -258,6 +342,7 @@ def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
             "titulo": None,
             "expected_questions_from_cover": None,
             "weight_rules": [],
+            "scoring_rule": None,
         }
 
     # 1. Banca
@@ -360,4 +445,5 @@ def extract_exam_metadata(cover_text: str) -> dict[str, Any]:
         "titulo": titulo,
         "expected_questions_from_cover": expected_questions_from_cover,
         "weight_rules": extract_weight_rules(text),
+        "scoring_rule": extract_scoring_rule_from_cover(text),
     }

@@ -33,7 +33,12 @@ class CebraspeExtractor(BoardExtractor):
             score += 0.25
         if "CERTO" in upper and "ERRADO" in upper:
             score += 0.2
-        if re.search(r"GABARITO\s+DEFINITIVO", upper) and re.search(r"\bITEM\b", upper):
+        if re.search(r"GABARITO(?:S)?(?:\s+OFICIA(?:L|IS))?\s+(?:DEFINITIVO|PRELIMINAR)", upper) and re.search(r"\bITEM\b", upper):
+            score += 0.45
+        # Gabaritos curtos/tabulares exclusivamente C/E/X sem alternativas A/B/D
+        ce_pairs = re.findall(r"\b\d{1,3}\s*[:\-–.)]?\s*([CEX])\b", upper)
+        abd_pairs = re.findall(r"\b\d{1,3}\s*[:\-–.)]?\s*([ABD])\b", upper)
+        if len(ce_pairs) >= 2 and len(abd_pairs) == 0:
             score += 0.35
         return min(1.0, score)
 
@@ -97,12 +102,16 @@ def select_extractor_from_text(pdf_text: str, board_hint: str = "AUTO") -> Board
     return best_extractor
 
 
-def select_extractor(pdf_path: str | Path, board_hint: str = "AUTO") -> BoardExtractor:
+def select_extractor(
+    pdf_path: str | Path,
+    board_hint: str = "AUTO",
+    sample_text: str | None = None,
+) -> BoardExtractor:
     hint = (board_hint or "AUTO").strip().upper()
     if hint != "AUTO" and hint in EXTRACTORS_BY_ID:
         return EXTRACTORS_BY_ID[hint]
-    sample_text = read_pdf_sample_text(pdf_path)
-    return select_extractor_from_text(sample_text, board_hint="AUTO")
+    resolved_sample = sample_text if sample_text is not None else read_pdf_sample_text(pdf_path)
+    return select_extractor_from_text(resolved_sample, board_hint="AUTO")
 
 
 def extract_exam_with_fallback(

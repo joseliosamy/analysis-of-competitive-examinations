@@ -13,3 +13,4 @@ export * from './access';
 export * from './notebooks';
 export * from './community';
 export * from './ingestor-control';
+export * from './correction-fastpath';
