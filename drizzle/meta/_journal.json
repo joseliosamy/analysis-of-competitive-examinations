@@ -183,6 +183,13 @@
       "when": 1798427226462,
       "tag": "0025_lucky_colossus",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798689871030,
+      "tag": "0026_supreme_loa",
+      "breakpoints": true
     }
   ]
 }

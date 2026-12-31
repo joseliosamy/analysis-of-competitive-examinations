@@ -184,6 +184,35 @@ export interface UsageDashboardSummaryDto {
 export const CIRCUIT_BREAKER_MESSAGE =
   'Classificação pausada pela trava de segurança do plano gratuito.';
 
+export const AI_DAILY_QUOTA_EXHAUSTED_MESSAGE =
+  'A correção está temporariamente indisponível porque a cota diária de IA foi atingida. Tente novamente no próximo dia.';
+
+export type QuotaReservationErrorCode =
+  | 'AI_DAILY_QUOTA_EXHAUSTED'
+  | 'AI_INFLIGHT_RESERVED'
+  | 'AI_JOB_CAP_REACHED'
+  | 'AI_TRANSIENT_UNAVAILABLE';
+
+export interface GeminiQuotaReservationInput {
+  jobId?: string | null;
+  userId?: string | null;
+  operation: string;
+  requestedRequests?: number;
+  requestedTokens?: number;
+  isInFlightJob?: boolean;
+  ttlSeconds?: number;
+  now?: Date;
+}
+
+export interface GeminiQuotaReservationResult {
+  allowed: boolean;
+  reservationId: string | null;
+  errorCode: QuotaReservationErrorCode | null;
+  reason: string | null;
+  remainingRequests: number;
+  remainingTokens: number;
+}
+
 export const VISION_CIRCUIT_BREAKER_MESSAGE =
   'OCR em nuvem (Google Cloud Vision) pausado pela trava de segurança da cota mensal gratuita.';
 

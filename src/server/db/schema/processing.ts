@@ -45,6 +45,15 @@ export interface ProcessingStorageKeysJson {
   answerKeyVersionType?: 'FINAL' | 'PROVISIONAL' | null;
   boardHint?: string | null;
   evaluationMode?: 'TRUE_FALSE' | 'SINGLE_CHOICE' | null;
+  catalogExamId?: string | null;
+  catalogBookletCode?: string | null;
+  earlySubmittedAnswers?: Array<{
+    n: number;
+    status: 'ANSWERED' | 'BLANK' | 'NOT_PROVIDED';
+    value: string | null;
+  }> | null;
+  answersSubmittedAtIso?: string | null;
+  browserExtracted?: boolean | null;
 }
 
 export interface ExtractionContextSnippet {
@@ -131,6 +140,52 @@ export interface ProcessingProgressJson {
   classifierError?: string | null;
   detectedBooklets?: Record<string, Array<{ n: number; answer: string }>> | null;
   selectedBooklet?: string | null;
+  executionPath?: 'CATALOG_REUSE' | 'BROWSER' | 'SERVER' | 'HYBRID_HANDOFF' | null;
+  handoffReason?: string | null;
+  attemptEpoch?: number | null;
+  earlyMetadata?: {
+    questionCount: number;
+    evaluationMode: 'TRUE_FALSE' | 'SINGLE_CHOICE';
+    board?: string | null;
+    title?: string | null;
+    bookletCode?: string | null;
+  } | null;
+  scoringRuleProvenance?: {
+    source: 'EXAM_INSTRUCTIONS' | 'BOARD_DB' | 'AI_INFERRED' | 'DEFAULT_FALLBACK';
+    scope: string;
+    version: number;
+    evidence: string | null;
+    verified: boolean;
+    needsConfirmation: boolean;
+  } | null;
+  scorePreview?: {
+    isPartial: boolean;
+    pendingReviewCount: number;
+    netScore: number;
+    maxPossibleScore: number;
+    correctCount: number;
+    incorrectCount: number;
+    blankCount: number;
+    voidCount: number;
+    pendingCount: number;
+    overallAccuracyPct: number | null;
+    answeredPrecisionPct: number | null;
+    engineVersion: string;
+  } | null;
+  doubtItems?: Array<{
+    id: string;
+    questionNumber: number | null;
+    kind: string;
+    reason: string;
+    excerpt: string | null;
+    suggestedValue: string | null;
+    resolved: boolean;
+    resolvedBy?: 'AUTO' | 'AI_VERIFIED' | 'HUMAN' | null;
+    requiresHumanReview: boolean;
+  }> | null;
+  errorCode?: string | null;
+  classificationState?: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'PAUSED' | 'SKIPPED' | null;
+  latency?: Record<string, unknown> | null;
 }
 
 export interface OmrCropReferenceJson {

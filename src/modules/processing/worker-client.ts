@@ -38,6 +38,14 @@ export interface WorkerExtractedMetadata {
   titulo?: string | null;
   expected_questions_from_cover?: number | null;
   weight_rules?: Array<{ from: number; to: number; weight: number; label?: string }> | null;
+  scoring_rule?: {
+    correct?: number | null;
+    wrong?: number | null;
+    blank?: number | null;
+    void_policy?: string | null;
+    allow_negative?: boolean | null;
+    evidence?: string | null;
+  } | null;
 }
 
 export interface WorkerExamResponse {
@@ -188,8 +196,8 @@ export function createExtractorWorkerClient(
   const env = parseServerEnv(source);
   const baseUrl = (env.EXTRACTOR_WORKER_URL ?? 'http://localhost:8000').replace(/\/+$/, '');
   const secret = env.EXTRACTOR_WORKER_SECRET ?? '';
-  const pollIntervalMs = clientOptions?.pollIntervalMs ?? 2000;
-  const maxPollAttempts = clientOptions?.maxPollAttempts ?? 150;
+  const pollIntervalMs = clientOptions?.pollIntervalMs ?? 250;
+  const maxPollAttempts = clientOptions?.maxPollAttempts ?? 400;
 
   const authHeaders: Record<string, string> = secret ? { 'X-Worker-Secret': secret } : {};
 
@@ -199,7 +207,8 @@ export function createExtractorWorkerClient(
   ): Promise<T> {
     for (let attempt = 0; attempt < maxPollAttempts; attempt += 1) {
       if (attempt > 0 && pollIntervalMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+        const delay = Math.min(800, Math.round(pollIntervalMs * (attempt <= 4 ? 1 : 1.5)));
+        await new Promise((resolve) => setTimeout(resolve, delay));
       }
       const res = await fetch(`${baseUrl}/tasks/${encodeURIComponent(taskId)}`, {
         method: 'GET',

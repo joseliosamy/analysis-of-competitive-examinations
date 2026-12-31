@@ -5,16 +5,19 @@ import dynamic from 'next/dynamic';
 import {
   AlertCircle,
   AlertTriangle,
+  BookOpen,
   Camera,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   FileText,
   Grid,
   Loader2,
   Play,
+  Search,
   Sparkles,
   Type,
   Upload,
@@ -25,6 +28,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { CardBlockSkeleton } from '@/components/ui/skeleton';
+import {
+  type BrowserPdfProbeResult,
+  probePdfInBrowserWorker,
+} from '@/lib/processing/browser-pdf-probe';
 import { parseAnswersText } from '@/modules/processing/answer-text-parser';
 import type {
   AnswerInputMode,
@@ -32,11 +39,39 @@ import type {
   StepKey,
   StepProgressJson,
 } from '@/server/db/schema/processing';
+import { EarlyAnswerCard, type EarlyAnswerEntry } from './early-answer-card';
 import type {
   CanonicalCatalogItemDto,
   ProcessingJobDto,
   TaxonomySuggestionDto,
 } from './processing-types';
+
+interface SelectableCatalogExamDto {
+  examId: string;
+  title: string;
+  board: string | null;
+  year: number | null;
+  bookletCode: string | null;
+  evaluationMode: 'TRUE_FALSE' | 'SINGLE_CHOICE';
+  questionCount: number;
+  hasOfficialKey: boolean;
+}
+
+interface IdentifiedMatchDto {
+  matched: boolean;
+  confidence: 'PROVEN' | 'UNCERTAIN' | 'NONE';
+  matchMethod: 'CATALOG_SELECTION' | 'SHA256' | 'METADATA' | 'NONE';
+  examId: string | null;
+  title: string | null;
+  board: string | null;
+  year: number | null;
+  bookletCode: string | null;
+  evaluationMode: 'TRUE_FALSE' | 'SINGLE_CHOICE' | null;
+  questionCount: number | null;
+  hasExamQuestions: boolean;
+  hasOfficialKey: boolean;
+  missingMaterials: Array<'EXAM' | 'KEY' | 'ANSWERS'>;
+}
 
 const ProcessingReviewWorkspace = dynamic(
   () => import('./processing-review-workspace').then((m) => m.ProcessingReviewWorkspace),
@@ -105,10 +140,28 @@ export function AutoProcessingFlow() {
 
   const [isStarting, setIsStarting] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [errorCode, setErrorCode] = React.useState<string | null>(null);
   const [errorDiagnostics, setErrorDiagnostics] =
     React.useState<ExtractionDiagnosticsJson | null>(null);
   const [showTechDetails, setShowTechDetails] = React.useState(false);
   const [copiedDiag, setCopiedDiag] = React.useState(false);
+
+  // Selecao direta de prova no catalogo + identificacao automatica por SHA-256 / Web Worker
+  const [catalogOpen, setCatalogOpen] = React.useState(false);
+  const [catalogQuery, setCatalogQuery] = React.useState('');
+  const [catalogItems, setCatalogItems] = React.useState<SelectableCatalogExamDto[]>([]);
+  const [catalogLoading, setCatalogLoading] = React.useState(false);
+  const [selectedCatalogExam, setSelectedCatalogExam] =
+    React.useState<SelectableCatalogExamDto | null>(null);
+  const [identifiedMatch, setIdentifiedMatch] = React.useState<IdentifiedMatchDto | null>(null);
+  const [browserProbe, setBrowserProbe] = React.useState<BrowserPdfProbeResult | null>(null);
+  const [isProbingFile, setIsProbingFile] = React.useState(false);
+
+  // Cronometro da meta de 8s + envio antecipado do cartao-resposta durante a leitura
+  const [clockStartMs, setClockStartMs] = React.useState<number | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = React.useState<number>(0);
+  const [earlyCardSubmitted, setEarlyCardSubmitted] = React.useState(false);
+  const [isSubmittingEarlyCard, setIsSubmittingEarlyCard] = React.useState(false);
 
   // Passo 2 & 3: job em andamento / revisao
   const [job, setJob] = React.useState<ProcessingJobDto | null>(null);
@@ -137,7 +190,161 @@ export function AutoProcessingFlow() {
 
   React.useEffect(() => {
     activeJobIdRef.current = job?.id ?? null;
+    if (job?.id && typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('job') !== job.id) {
+        url.searchParams.set('job', job.id);
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
   }, [job?.id]);
+
+  // Recuperacao automatica ao recarregar a pagina (?job=<jobId>) — executa apenas no mount
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const urlJobId = new URLSearchParams(window.location.search).get('job');
+    if (!urlJobId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/processing-jobs/${encodeURIComponent(urlJobId)}`, {
+          cache: 'no-store',
+        });
+        const json = (await res.json()) as {
+          ok: boolean;
+          data?: { job: ProcessingJobDto; hasDraft?: boolean };
+        };
+        if (cancelled || !res.ok || !json.ok || !json.data?.job) return;
+        const restored = json.data.job;
+        if (restored.storageKeysJson?.earlySubmittedAnswers?.length) {
+          setEarlyCardSubmitted(true);
+        }
+        const hasDraftOnReload = Boolean(
+          json.data.hasDraft ?? restored.hasDraft ?? restored.draftPayloadJson,
+        );
+        if (
+          restored.status === 'READY_FOR_REVIEW' ||
+          restored.status === 'COMMITTED' ||
+          (restored.status === 'CLASSIFYING' && hasDraftOnReload)
+        ) {
+          const bundleRes = await fetch(
+            `/api/processing-jobs/${encodeURIComponent(restored.id)}?includeReview=1`,
+            { cache: 'no-store' },
+          );
+          const bundleJson = (await bundleRes.json()) as {
+            ok: boolean;
+            data?: {
+              job: ProcessingJobDto;
+              suggestions?: TaxonomySuggestionDto[];
+              canonicalCatalog?: CanonicalCatalogItemDto[];
+            };
+          };
+          if (!cancelled && bundleRes.ok && bundleJson.ok && bundleJson.data?.job?.draftPayloadJson) {
+            setSuggestions(bundleJson.data.suggestions ?? []);
+            setCanonicalCatalog(bundleJson.data.canonicalCatalog ?? []);
+            setJob(bundleJson.data.job);
+            openedParallelReviewRef.current = true;
+            setStage('review');
+            return;
+          }
+        }
+        setJob(restored);
+        if (restored.status !== 'UPLOADED') {
+          setClockStartMs(Date.parse(restored.createdAt) || Date.now());
+          setStage('progress');
+        }
+      } catch {
+        // Ignora job invalido ou de outra sessao
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Cronometro ao vivo de 1s para explicar atrasos acima de 8s com a etapa real (Decisoes 4 e 6)
+  React.useEffect(() => {
+    if (stage !== 'progress' || !clockStartMs) {
+      return;
+    }
+    if (job?.status === 'READY_FOR_REVIEW' || job?.status === 'COMMITTED' || job?.status === 'FAILED') {
+      return;
+    }
+    const tick = () => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - clockStartMs) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [stage, clockStartMs, job?.status]);
+
+  // Busca provas disponiveis no catalogo quando o usuario abre o seletor (com debounce)
+  React.useEffect(() => {
+    if (!catalogOpen) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setCatalogLoading(true);
+      try {
+        const qs = catalogQuery.trim()
+          ? `?q=${encodeURIComponent(catalogQuery.trim())}&limit=15`
+          : '?limit=15';
+        const res = await fetch(`/api/processing-jobs/catalog${qs}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        const json = (await res.json()) as {
+          ok: boolean;
+          data?: { items: SelectableCatalogExamDto[] };
+        };
+        if (res.ok && json.ok && json.data?.items) {
+          setCatalogItems(json.data.items);
+        }
+      } catch {
+        // ignore abort
+      } finally {
+        setCatalogLoading(false);
+      }
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [catalogOpen, catalogQuery]);
+
+  // Sondagem no Web Worker do navegador + identificacao por SHA-256 ao selecionar PDF da prova
+  const handleSelectExamFile = React.useCallback(async (file: File | null) => {
+    setExamFile(file);
+    setIdentifiedMatch(null);
+    setBrowserProbe(null);
+    if (!file) return;
+    setSelectedCatalogExam(null);
+    setIsProbingFile(true);
+    try {
+      const probe = await probePdfInBrowserWorker(file);
+      setBrowserProbe(probe);
+      if (probe.sha256) {
+        const idRes = await fetch('/api/processing-jobs/identify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            examSha256: probe.sha256,
+            board: probe.board,
+            bookletCode: probe.bookletCode,
+            hasUserKeyFile: Boolean(answerKeyFile),
+            hasUserAnswers: answerMode === 'TEXT' ? Boolean(rawAnswersText.trim()) : Boolean(answerSheetFile),
+          }),
+        });
+        const idJson = (await idRes.json()) as { ok: boolean; data?: IdentifiedMatchDto };
+        if (idRes.ok && idJson.ok && idJson.data?.matched && idJson.data.confidence === 'PROVEN') {
+          setIdentifiedMatch(idJson.data);
+        }
+      }
+    } catch {
+      // Sondagem local nunca bloqueia o fluxo normal no servidor
+    } finally {
+      setIsProbingFile(false);
+    }
+  }, [answerKeyFile, answerMode, rawAnswersText, answerSheetFile]);
 
   const stepOrder: StepKey[] = React.useMemo(
     () => ['EXTRACT_EXAM', 'EXTRACT_KEY', 'EXTRACT_ANSWERS', 'CLASSIFY'],
@@ -228,6 +435,49 @@ export function AutoProcessingFlow() {
   );
 
   const activeJobId = job?.id ?? null;
+
+  const handleSubmitEarlyCard = React.useCallback(
+    async (answers: EarlyAnswerEntry[]) => {
+      if (!activeJobId) return;
+      setIsSubmittingEarlyCard(true);
+      setErrorMessage(null);
+      // Decisao 5: no cartao preenchido na aplicacao, contar os 8 segundos a partir do envio das marcacoes
+      setClockStartMs(Date.now());
+      setElapsedSeconds(0);
+      try {
+        const res = await fetch(`/api/processing-jobs/${activeJobId}/answers`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'MANUAL', answers }),
+        });
+        const json = (await res.json()) as {
+          ok: boolean;
+          data?: { job: ProcessingJobDto; earlySaved?: boolean };
+          error?: { message: string };
+        };
+        if (!res.ok || !json.ok || !json.data) {
+          setErrorMessage(json.error?.message ?? 'Não foi possível salvar suas marcações.');
+          return;
+        }
+        setEarlyCardSubmitted(true);
+        setJob((prev) => ({
+          ...json.data!.job,
+          draftPayloadJson: json.data!.job.draftPayloadJson ?? prev?.draftPayloadJson ?? null,
+        }));
+        if (json.data.job.status === 'READY_FOR_REVIEW' && json.data.job.draftPayloadJson) {
+          openedParallelReviewRef.current = true;
+          await loadReviewBundle(json.data.job.id);
+          setReviewSubMode('pending');
+          setStage('review');
+        }
+      } catch {
+        setErrorMessage('Erro ao enviar as marcações do cartão.');
+      } finally {
+        setIsSubmittingEarlyCard(false);
+      }
+    },
+    [activeJobId, loadReviewBundle],
+  );
   const activeJobStatus = job?.status ?? null;
   const activeJobWarningsCount = job?.warningsJson?.length ?? 0;
 
@@ -343,16 +593,22 @@ export function AutoProcessingFlow() {
   async function handleStartProcessing(event: React.FormEvent) {
     event.preventDefault();
     setErrorMessage(null);
+    setErrorCode(null);
     setErrorDiagnostics(null);
     setShowTechDetails(false);
     setCopiedDiag(false);
     setExpandedStepsOverride({});
     setBackgroundJobUpdate(null);
+    setEarlyCardSubmitted(false);
     openedParallelReviewRef.current = false;
     openingParallelReviewRef.current = false;
 
-    if (!examFile) {
-      setErrorMessage('Selecione o PDF do caderno de prova para começar.');
+    const effectiveCatalogId =
+      selectedCatalogExam?.examId ??
+      (identifiedMatch?.confidence === 'PROVEN' ? identifiedMatch.examId : null);
+
+    if (!examFile && !effectiveCatalogId) {
+      setErrorMessage('Selecione o PDF do caderno de prova ou escolha uma prova do catálogo.');
       return;
     }
     if (answerMode === 'OMR' && !answerSheetFile) {
@@ -362,7 +618,35 @@ export function AutoProcessingFlow() {
       return;
     }
 
+    const earlyMetaFromLocal = selectedCatalogExam
+      ? {
+          questionCount: selectedCatalogExam.questionCount,
+          evaluationMode: selectedCatalogExam.evaluationMode,
+          board: selectedCatalogExam.board,
+          title: selectedCatalogExam.title,
+          bookletCode: selectedCatalogExam.bookletCode,
+        }
+      : identifiedMatch?.matched && identifiedMatch.questionCount && identifiedMatch.evaluationMode
+        ? {
+            questionCount: identifiedMatch.questionCount,
+            evaluationMode: identifiedMatch.evaluationMode,
+            board: identifiedMatch.board,
+            title: identifiedMatch.title,
+            bookletCode: identifiedMatch.bookletCode,
+          }
+        : browserProbe?.questionCount && browserProbe.evaluationMode
+          ? {
+              questionCount: browserProbe.questionCount,
+              evaluationMode: browserProbe.evaluationMode,
+              board: browserProbe.board,
+              title: browserProbe.title,
+              bookletCode: browserProbe.bookletCode,
+            }
+          : undefined;
+
     setIsStarting(true);
+    setClockStartMs(Date.now());
+    setElapsedSeconds(0);
     try {
       const createRes = await fetch('/api/processing-jobs', {
         method: 'POST',
@@ -371,11 +655,21 @@ export function AutoProcessingFlow() {
           answerInputMode: answerMode,
           answerKeyVersionType,
           boardHint,
-          examFile: {
-            fileName: examFile.name,
-            mimeType: examFile.type || 'application/pdf',
-            sizeBytes: examFile.size,
-          },
+          ...(effectiveCatalogId ? { catalogExamId: effectiveCatalogId } : {}),
+          ...(selectedCatalogExam?.bookletCode
+            ? { catalogBookletCode: selectedCatalogExam.bookletCode }
+            : {}),
+          ...(browserProbe?.sha256 ? { examSha256: browserProbe.sha256 } : {}),
+          ...(earlyMetaFromLocal ? { earlyMetadata: earlyMetaFromLocal } : {}),
+          ...(examFile && !effectiveCatalogId
+            ? {
+                examFile: {
+                  fileName: examFile.name,
+                  mimeType: examFile.type || 'application/pdf',
+                  sizeBytes: examFile.size,
+                },
+              }
+            : {}),
           ...(answerKeyFile
             ? {
                 answerKeyFile: {
@@ -405,7 +699,7 @@ export function AutoProcessingFlow() {
         data?: {
           job: ProcessingJobDto;
           uploadUrls: {
-            exam: PresignedTarget;
+            exam?: PresignedTarget;
             answerKey?: PresignedTarget;
             answerSheet?: PresignedTarget;
           };
@@ -418,44 +712,71 @@ export function AutoProcessingFlow() {
         return;
       }
 
-      // Abre imediatamente o stepper em cascata na etapa 1 ("Extraindo caderno")
+      // Abre imediatamente o stepper (e o cartao-resposta antecipado se earlyMetadata ja estiver disponivel!)
       setJob({
         ...created.data.job,
         status: 'EXTRACTING_PDF',
         progressJson: {
+          ...created.data.job.progressJson,
           stage: 'EXTRACTING_PDF',
           completedSteps: [],
+          ...(earlyMetaFromLocal ? { earlyMetadata: earlyMetaFromLocal } : {}),
           steps: {
             EXTRACT_EXAM: {
               status: 'RUNNING',
-              current_detail: 'Enviando arquivo...',
-              substeps: [{ label: 'Enviando arquivo...', status: 'RUNNING' }],
+              current_detail: effectiveCatalogId
+                ? 'Reaproveitando prova do catálogo...'
+                : 'Enviando arquivo...',
+              substeps: [
+                {
+                  label: effectiveCatalogId
+                    ? 'Reaproveitando prova do catálogo...'
+                    : 'Enviando arquivo...',
+                  status: 'RUNNING',
+                },
+              ],
             },
           },
-          message: 'Enviando arquivo...',
+          message: effectiveCatalogId
+            ? 'Reaproveitando prova do catálogo...'
+            : 'Enviando arquivo...',
         },
       });
       setStage('progress');
 
-      // Uploads diretos via presigned URL (ou endpoint local em dev)
-      await uploadFileToTarget(examFile, created.data.uploadUrls.exam);
+      // Uploads diretos em PARALELO via presigned URL (zero waterfall)
+      const uploadTasks: Promise<void>[] = [];
+      if (examFile && created.data.uploadUrls.exam) {
+        uploadTasks.push(uploadFileToTarget(examFile, created.data.uploadUrls.exam));
+      }
       if (answerKeyFile && created.data.uploadUrls.answerKey) {
-        await uploadFileToTarget(answerKeyFile, created.data.uploadUrls.answerKey);
+        uploadTasks.push(uploadFileToTarget(answerKeyFile, created.data.uploadUrls.answerKey));
       }
       if (answerMode === 'OMR' && answerSheetFile && created.data.uploadUrls.answerSheet) {
-        await uploadFileToTarget(answerSheetFile, created.data.uploadUrls.answerSheet);
+        uploadTasks.push(uploadFileToTarget(answerSheetFile, created.data.uploadUrls.answerSheet));
+      }
+      if (uploadTasks.length > 0) {
+        await Promise.all(uploadTasks);
       }
 
       const startRes = await fetch(`/api/processing-jobs/${created.data.job.id}/start`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fastScoreMode: true,
+          deferClassification: true,
+          parallelExtraction: true,
+          handoffReason: browserProbe?.handoffReason ?? null,
+        }),
       });
       const started = (await startRes.json()) as {
         ok: boolean;
         data?: { job: ProcessingJobDto };
-        error?: { message: string; diagnostics?: ExtractionDiagnosticsJson };
+        error?: { code?: string; message: string; diagnostics?: ExtractionDiagnosticsJson };
       };
 
       if (!startRes.ok || !started.ok || !started.data?.job) {
+        setErrorCode(started.error?.code ?? null);
         setErrorMessage(started.error?.message ?? 'Falha ao executar o processamento da prova.');
         setErrorDiagnostics(started.error?.diagnostics ?? null);
         // Atualiza o job para refletir status FAILED no stepper
@@ -602,7 +923,14 @@ export function AutoProcessingFlow() {
         <Alert variant="error" role="alert" className="space-y-2.5">
           <div className="flex items-start gap-2">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="break-words">{errorMessage}</span>
+            <div className="space-y-1">
+              <span className="block break-words font-medium">{errorMessage}</span>
+              {errorCode === 'AI_DAILY_QUOTA_EXHAUSTED' ? (
+                <p className="text-xs opacity-90">
+                  A correção dependente de IA foi encerrada por limite diário. Provas já catalogadas ou PDFs digitais legíveis com regra salva continuam funcionando normalmente sem IA; para esta prova, tente novamente no próximo dia.
+                </p>
+              ) : null}
+            </div>
           </div>
 
           {activeDiagnostics ? (
@@ -755,11 +1083,126 @@ export function AutoProcessingFlow() {
         </Alert>
       ) : null}
 
-      {/* PASSO 1: UPLOAD INTUITIVO COM DRAG & DROP */}
+      {/* PASSO 1: UPLOAD INTUITIVO + SELECAO DIRETA DE PROVA NO CATALOGO */}
       {stage === 'upload' ? (
         <form onSubmit={handleStartProcessing} className="space-y-5">
           <Card>
             <CardContent className="space-y-5 pt-6">
+              {/* Selecao direta de prova no catalogo (Decisoes 8 e 13) */}
+              <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                    <BookOpen className="h-4 w-4 text-[var(--brand-primary)]" aria-hidden="true" />
+                    <span>Usar prova já disponível no catálogo (correção instantânea)</span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setCatalogOpen((prev) => !prev)}
+                  >
+                    {catalogOpen ? 'Fechar catálogo' : 'Buscar no catálogo'}
+                  </Button>
+                </div>
+
+                {selectedCatalogExam ? (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3 py-2 text-xs text-[var(--status-correct-fg)]">
+                    <div className="min-w-0">
+                      <p className="font-semibold">
+                        Prova selecionada: {selectedCatalogExam.title}
+                      </p>
+                      <p className="text-[11px] opacity-90">
+                        {selectedCatalogExam.questionCount} questões ·{' '}
+                        {selectedCatalogExam.evaluationMode === 'TRUE_FALSE'
+                          ? 'Certo / Errado'
+                          : 'Múltipla escolha'}
+                        {selectedCatalogExam.hasOfficialKey
+                          ? ' · Gabarito oficial disponível (você pode enviar outro abaixo se quiser)'
+                          : ' · Envie o gabarito oficial abaixo'}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setSelectedCatalogExam(null)}
+                    >
+                      Trocar
+                    </Button>
+                  </div>
+                ) : null}
+
+                {catalogOpen ? (
+                  <div className="mt-3 space-y-2.5">
+                    <div className="relative">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-secondary)]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={catalogQuery}
+                        onChange={(e) => setCatalogQuery(e.target.value)}
+                        placeholder="Filtrar por órgão, banca ou título (ex.: INSS, Cebraspe, FGV)..."
+                        className="h-8 w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] pl-8 pr-3 text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    {catalogLoading ? (
+                      <p className="text-xs text-[var(--text-secondary)]">Buscando provas...</p>
+                    ) : catalogItems.length === 0 ? (
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Nenhuma prova encontrada no catálogo. Envie os PDFs abaixo normalmente.
+                      </p>
+                    ) : (
+                      <ul className="scroll-stable max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                        {catalogItems.map((item) => (
+                          <li key={`${item.examId}-${item.bookletCode ?? 'def'}`}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCatalogExam(item);
+                                setExamFile(null);
+                                setIdentifiedMatch(null);
+                                setCatalogOpen(false);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-left text-xs transition-colors hover:border-[var(--brand-primary)]"
+                            >
+                              <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
+                                {item.title}
+                                {item.board ? ` · ${item.board}` : ''}
+                                {item.year ? ` (${item.year})` : ''}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                                {item.questionCount} q ·{' '}
+                                {item.hasOfficialKey ? 'Com gabarito' : 'Sem gabarito'}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+
+              {identifiedMatch?.matched && identifiedMatch.confidence === 'PROVEN' ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3.5 py-2.5 text-xs text-[var(--status-correct-fg)]">
+                  <span className="flex items-center gap-2 font-medium">
+                    <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Prova identificada com segurança ({identifiedMatch.title ?? 'Catálogo'} ·{' '}
+                    {identifiedMatch.questionCount} questões).
+                    {identifiedMatch.hasOfficialKey
+                      ? ' Gabarito já disponível — basta informar suas respostas.'
+                      : ' Envie o gabarito oficial e suas respostas.'}
+                  </span>
+                </div>
+              ) : isProbingFile ? (
+                <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  Verificando identificação rápida no navegador...
+                </div>
+              ) : null}
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {/* Caderno de prova (Drag & Drop) */}
                 <div
@@ -772,12 +1215,12 @@ export function AutoProcessingFlow() {
                     e.preventDefault();
                     setDragOverSlot(null);
                     const file = e.dataTransfer.files?.[0];
-                    if (file) setExamFile(file);
+                    if (file) void handleSelectExamFile(file);
                   }}
                   className={`relative rounded-[var(--radius-md)] border-2 border-dashed p-5 transition-colors ${
                     dragOverSlot === 'exam'
                       ? 'border-[var(--brand-primary)] bg-[var(--brand-primary)]/10'
-                      : examFile
+                      : examFile || selectedCatalogExam
                         ? 'border-[var(--status-correct-border)] bg-[var(--status-correct-bg)]'
                         : 'border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] hover:border-[var(--brand-primary)]'
                   }`}
@@ -786,13 +1229,13 @@ export function AutoProcessingFlow() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                         <FileText
-                          className={`h-4 w-4 ${examFile ? 'text-[var(--status-correct-fg)]' : 'text-[var(--brand-primary)]'}`}
+                          className={`h-4 w-4 ${examFile || selectedCatalogExam ? 'text-[var(--status-correct-fg)]' : 'text-[var(--brand-primary)]'}`}
                           aria-hidden="true"
                         />
                         Caderno de prova (PDF)
                       </span>
-                      <Badge variant={examFile ? 'correct' : 'neutral'}>
-                        {examFile ? 'Pronto ✓' : 'Obrigatório'}
+                      <Badge variant={examFile || selectedCatalogExam ? 'correct' : 'neutral'}>
+                        {selectedCatalogExam ? 'Do catálogo ✓' : examFile ? 'Pronto ✓' : 'Obrigatório'}
                       </Badge>
                     </div>
                     {examFile ? (
@@ -825,7 +1268,7 @@ export function AutoProcessingFlow() {
                     <input
                       type="file"
                       accept=".pdf,application/pdf"
-                      onChange={(e) => setExamFile(e.target.files?.[0] ?? null)}
+                      onChange={(e) => void handleSelectExamFile(e.target.files?.[0] ?? null)}
                       className="sr-only"
                       aria-label="Upload do caderno de prova em PDF"
                     />
@@ -1130,10 +1573,10 @@ export function AutoProcessingFlow() {
                   type="submit"
                   loading={isStarting}
                   loadingText="Enviando arquivos..."
-                  disabled={!examFile}
+                  disabled={!examFile && !selectedCatalogExam}
                 >
                   <Play className="h-4 w-4" aria-hidden="true" />
-                  Começar leitura da prova
+                  {selectedCatalogExam ? 'Corrigir prova selecionada' : 'Começar leitura da prova'}
                 </Button>
               </div>
             </CardContent>
@@ -1141,10 +1584,57 @@ export function AutoProcessingFlow() {
         </form>
       ) : null}
 
-      {/* PASSO 2: PROGRESSO */}
+      {/* PASSO 2: PROGRESSO + CARTAO ANTECIPADO + AVISO DE ATRASO ACIMA DE 8s */}
       {stage === 'progress' && job ? (
-        <Card>
-          <CardContent className="space-y-5 pt-6">
+        <div className="space-y-4">
+          {elapsedSeconds >= 8 &&
+          job.status !== 'READY_FOR_REVIEW' &&
+          job.status !== 'COMMITTED' &&
+          job.status !== 'FAILED' ? (
+            <Alert variant="warning" role="status" className="flex items-start gap-2.5">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div className="space-y-1 text-xs">
+                <p className="font-semibold">
+                  A correção levará mais tempo que o habitual ({elapsedSeconds}s decorridos).
+                </p>
+                <p className="opacity-90">
+                  <strong>Etapa responsável:</strong>{' '}
+                  {job.progressJson?.handoffReason
+                    ? `${job.progressJson.handoffReason} — ${job.progressJson?.message || 'Processando no servidor...'}`
+                    : job.progressJson?.message ||
+                      (job.status === 'EXTRACTING_KEY'
+                        ? 'Lendo o gabarito oficial no servidor.'
+                        : job.status === 'READING_OMR'
+                          ? 'Lendo as marcações da folha de respostas.'
+                          : 'Analisando o caderno de prova no servidor.')}
+                </p>
+              </div>
+            </Alert>
+          ) : null}
+
+          {answerMode === 'MANUAL' &&
+          job.status !== 'FAILED' &&
+          job.progressJson?.earlyMetadata?.questionCount ? (
+            <EarlyAnswerCard
+              questionCount={job.progressJson.earlyMetadata.questionCount}
+              evaluationMode={job.progressJson.earlyMetadata.evaluationMode}
+              title={job.progressJson.earlyMetadata.title}
+              board={job.progressJson.earlyMetadata.board}
+              isBackgroundReading={
+                job.status !== 'READY_FOR_REVIEW' && job.status !== 'COMMITTED'
+              }
+              activeStageLabel={
+                job.progressJson?.message || 'Lendo caderno e gabarito em segundo plano...'
+              }
+              elapsedSeconds={elapsedSeconds}
+              submittedAlready={earlyCardSubmitted}
+              isSubmitting={isSubmittingEarlyCard}
+              onSubmitAnswers={handleSubmitEarlyCard}
+            />
+          ) : null}
+
+          <Card>
+            <CardContent className="space-y-5 pt-6">
             {job.reusedExamSource ? (
               <div className="inline-flex items-center gap-2 rounded-[var(--radius-pill)] border border-[var(--status-correct-border)] bg-[var(--status-correct-bg)] px-3 py-1.5 text-xs font-medium text-[var(--status-correct-fg)]">
                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1391,6 +1881,7 @@ export function AutoProcessingFlow() {
             ) : null}
           </CardContent>
         </Card>
+        </div>
       ) : null}
     </div>
   );

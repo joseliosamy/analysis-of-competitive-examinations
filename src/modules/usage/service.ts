@@ -1,10 +1,11 @@
 import 'server-only';
-import { and, eq, gte, sql } from 'drizzle-orm';
+import { and, eq, gte, lt, sql } from 'drizzle-orm';
 import { invalidateAdminUsageCache } from '@/lib/cache/tags';
 import { AuditRepository } from '@/server/audit/repository';
 import type { AppDatabase } from '@/server/db';
 import { runAfterResponse } from '@/server/runtime/after';
 import {
+  aiQuotaReservations,
   exams,
   integrationLimitsConfig,
   integrationUsageEvents,
@@ -12,11 +13,14 @@ import {
   qbQuestions,
 } from '@/server/db/schema';
 import {
+  AI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
   calcPct,
   CIRCUIT_BREAKER_MESSAGE,
   DEFAULT_LIMITS_CONFIG,
   estimateRenderActiveHours,
   type GeminiQuotaCheckResult,
+  type GeminiQuotaReservationInput,
+  type GeminiQuotaReservationResult,
   type IntegrationLimitsConfigDto,
   type RecordUsageEventInput,
   OCR_SPACE_CIRCUIT_BREAKER_MESSAGE,
@@ -32,6 +36,26 @@ import {
 const CONFIG_ID = 'default';
 const ESTIMATED_AVG_BATCHES_PER_CACHE_HIT = 5;
 const ESTIMATED_AVG_TOKENS_PER_CACHE_HIT = 12_000;
+const IN_FLIGHT_RESERVE_PCT = 0.2;
+const DEFAULT_RESERVATION_TTL_SECONDS = 300;
+const QUOTA_ADVISORY_LOCK_KEY = 84729104;
+
+// Fila local de serializacao para testes/PGlite e instancias concorrentes no mesmo processo
+let localReservationQueue: Promise<void> = Promise.resolve();
+
+async function withLocalReservationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = localReservationQueue;
+  let release!: () => void;
+  localReservationQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
 
 function startOfUtcDay(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
@@ -349,6 +373,219 @@ export class UsageTelemetryService {
       circuitBreakerPct: limits.geminiCircuitBreakerPct,
       circuitBreakerEnabled: limits.geminiCircuitBreakerEnabled,
     };
+  }
+
+  /**
+   * Reserva cota de IA de forma atomica (Decisoes 4 e 29):
+   * - Expira reservas ociosas/vencidas automaticamente.
+   * - Protege 20% da cota diaria para correcoes ja em andamento (`isInFlightJob = true`).
+   * - Impede que uma unica prova monopolize toda a cota diaria.
+   * - Distingue esgotamento diario de indisponibilidade temporaria.
+   */
+  async reserveGeminiQuota(
+    input: GeminiQuotaReservationInput,
+  ): Promise<GeminiQuotaReservationResult> {
+    const now = input.now ?? new Date();
+    const requestedRequests = Math.max(1, Math.round(input.requestedRequests ?? 1));
+    const requestedTokens = Math.max(100, Math.round(input.requestedTokens ?? 2000));
+    const ttlSeconds = Math.max(30, Math.min(900, input.ttlSeconds ?? DEFAULT_RESERVATION_TTL_SECONDS));
+    const todayStart = startOfUtcDay(now);
+
+    const limits = await this.getLimitsConfig();
+    const effectiveRequestLimit = limits.geminiCircuitBreakerEnabled
+      ? Math.max(1, Math.floor((limits.geminiDailyRequestLimit * limits.geminiCircuitBreakerPct) / 100))
+      : limits.geminiDailyRequestLimit;
+    const effectiveTokenLimit = limits.geminiCircuitBreakerEnabled
+      ? Math.max(1000, Math.floor((limits.geminiDailyTokenLimit * limits.geminiCircuitBreakerPct) / 100))
+      : limits.geminiDailyTokenLimit;
+
+    return withLocalReservationLock(async () => {
+      return this.db.transaction(async (tx) => {
+        // Lock transacional no PostgreSQL/Neon; evita erro em drivers sem suporte via savepoint/flag
+        if (!process.env.VITEST) {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(${QUOTA_ADVISORY_LOCK_KEY})`);
+        }
+
+        // 1. Libera reservas expiradas
+        await tx
+          .update(aiQuotaReservations)
+          .set({ status: 'EXPIRED', updatedAt: now })
+          .where(
+            and(
+              eq(aiQuotaReservations.provider, 'GEMINI'),
+              eq(aiQuotaReservations.status, 'RESERVED'),
+              lt(aiQuotaReservations.expiresAt, now),
+            ),
+          );
+
+        const [usageRows, activeResRows, jobResRows] = await Promise.all([
+          tx
+            .select({
+              requests: sql<number>`coalesce(sum(${integrationUsageEvents.requestsCount}) filter (where ${integrationUsageEvents.operation} <> 'CACHE_HIT' and ${integrationUsageEvents.status} <> 'BLOCKED_BY_LIMIT'), 0)::int`,
+              inputTokens: sql<number>`coalesce(sum(${integrationUsageEvents.inputTokens}), 0)::int`,
+              outputTokens: sql<number>`coalesce(sum(${integrationUsageEvents.outputTokens}), 0)::int`,
+            })
+            .from(integrationUsageEvents)
+            .where(
+              and(
+                eq(integrationUsageEvents.provider, 'GEMINI'),
+                gte(integrationUsageEvents.createdAt, todayStart),
+              ),
+            ),
+          tx
+            .select({
+              reservedRequests: sql<number>`coalesce(sum(${aiQuotaReservations.reservedRequests}), 0)::int`,
+              reservedTokens: sql<number>`coalesce(sum(${aiQuotaReservations.reservedTokens}), 0)::int`,
+            })
+            .from(aiQuotaReservations)
+            .where(
+              and(
+                eq(aiQuotaReservations.provider, 'GEMINI'),
+                eq(aiQuotaReservations.status, 'RESERVED'),
+              ),
+            ),
+          input.jobId
+            ? tx
+                .select({
+                  jobRequests: sql<number>`coalesce(sum(coalesce(${aiQuotaReservations.actualRequests}, ${aiQuotaReservations.reservedRequests})), 0)::int`,
+                })
+                .from(aiQuotaReservations)
+                .where(
+                  and(
+                    eq(aiQuotaReservations.provider, 'GEMINI'),
+                    eq(aiQuotaReservations.jobId, input.jobId),
+                    sql`${aiQuotaReservations.status} IN ('RESERVED', 'COMMITTED')`,
+                  ),
+                )
+            : Promise.resolve([{ jobRequests: 0 }]),
+        ]);
+
+        const usedRequests = Number(usageRows[0]?.requests ?? 0);
+        const usedTokens =
+          Number(usageRows[0]?.inputTokens ?? 0) + Number(usageRows[0]?.outputTokens ?? 0);
+        const reservedRequests = Number(activeResRows[0]?.reservedRequests ?? 0);
+        const reservedTokens = Number(activeResRows[0]?.reservedTokens ?? 0);
+        const jobRequestsAlready = Number(jobResRows[0]?.jobRequests ?? 0);
+
+        const totalRequestsIfGranted = usedRequests + reservedRequests + requestedRequests;
+        const totalTokensIfGranted = usedTokens + reservedTokens + requestedTokens;
+        const remainingRequests = Math.max(0, effectiveRequestLimit - usedRequests - reservedRequests);
+        const remainingTokens = Math.max(0, effectiveTokenLimit - usedTokens - reservedTokens);
+
+        // 2. Esgotamento diario real
+        if (
+          totalRequestsIfGranted > effectiveRequestLimit ||
+          totalTokensIfGranted > effectiveTokenLimit
+        ) {
+          return {
+            allowed: false,
+            reservationId: null,
+            errorCode: 'AI_DAILY_QUOTA_EXHAUSTED',
+            reason: AI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
+            remainingRequests,
+            remainingTokens,
+          };
+        }
+
+        // 3. Protecao da fatia reservada para correcoes ja em curso (20% quando limite >= 5)
+        const protectedSlice =
+          effectiveRequestLimit >= 5 ? Math.max(1, Math.floor(effectiveRequestLimit * IN_FLIGHT_RESERVE_PCT)) : 0;
+        const isJobInFlight = Boolean(input.isInFlightJob) || jobRequestsAlready > 0;
+        if (
+          !isJobInFlight &&
+          protectedSlice > 0 &&
+          effectiveRequestLimit - totalRequestsIfGranted < protectedSlice
+        ) {
+          return {
+            allowed: false,
+            reservationId: null,
+            errorCode: 'AI_INFLIGHT_RESERVED',
+            reason:
+              'Parte da cota de IA está reservada para correções em andamento. Aguarde alguns instantes ou tente novamente mais tarde.',
+            remainingRequests,
+            remainingTokens,
+          };
+        }
+
+        // 4. Teto por prova para impedir monopolizacao
+        const maxPerJob = Math.min(15, Math.max(3, Math.floor(effectiveRequestLimit * 0.25)));
+        if (input.jobId && jobRequestsAlready + requestedRequests > maxPerJob) {
+          return {
+            allowed: false,
+            reservationId: null,
+            errorCode: 'AI_JOB_CAP_REACHED',
+            reason:
+              'Esta prova atingiu o limite máximo de consultas à IA por correção para preservar a cota compartilhada.',
+            remainingRequests,
+            remainingTokens,
+          };
+        }
+
+        const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
+        const [created] = await tx
+          .insert(aiQuotaReservations)
+          .values({
+            provider: 'GEMINI',
+            jobId: input.jobId ?? null,
+            userId: input.userId ?? null,
+            operation: input.operation,
+            reservedRequests: requestedRequests,
+            reservedTokens: requestedTokens,
+            status: 'RESERVED',
+            expiresAt,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning({ id: aiQuotaReservations.id });
+
+        return {
+          allowed: true,
+          reservationId: created!.id,
+          errorCode: null,
+          reason: null,
+          remainingRequests: Math.max(0, effectiveRequestLimit - totalRequestsIfGranted),
+          remainingTokens: Math.max(0, effectiveTokenLimit - totalTokensIfGranted),
+        };
+      });
+    });
+  }
+
+  async commitQuotaReservation(
+    reservationId: string | null | undefined,
+    actualRequests: number,
+    actualTokens: number,
+  ): Promise<void> {
+    if (!reservationId) return;
+    try {
+      await this.db
+        .update(aiQuotaReservations)
+        .set({
+          status: 'COMMITTED',
+          actualRequests: Math.max(0, Math.round(actualRequests)),
+          actualTokens: Math.max(0, Math.round(actualTokens)),
+          updatedAt: new Date(),
+        })
+        .where(eq(aiQuotaReservations.id, reservationId));
+    } catch (err) {
+      console.error('[usage-telemetry] Falha ao confirmar reserva de cota:', err);
+    }
+  }
+
+  async releaseQuotaReservation(reservationId: string | null | undefined): Promise<void> {
+    if (!reservationId) return;
+    try {
+      await this.db
+        .update(aiQuotaReservations)
+        .set({
+          status: 'RELEASED',
+          actualRequests: 0,
+          actualTokens: 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(aiQuotaReservations.id, reservationId));
+    } catch (err) {
+      console.error('[usage-telemetry] Falha ao liberar reserva de cota:', err);
+    }
   }
 
   /**

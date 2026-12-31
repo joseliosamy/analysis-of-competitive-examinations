@@ -42,6 +42,13 @@ async function initLocalPgliteDb(dataDir?: string): Promise<PgliteDatabase<typeo
 export async function getDb(): Promise<AppDatabase> {
   const env = parseServerEnv();
 
+  if (process.env.FORCE_LOCAL_PGLITE === '1' && canUseLocalPglite()) {
+    if (!globalForDb.dbPromise) {
+      globalForDb.dbPromise = initLocalPgliteDb().then((db) => db as unknown as AppDatabase);
+    }
+    return globalForDb.dbPromise;
+  }
+
   if (env.DATABASE_URL) {
     if (!globalForDb.neonDb) {
       const connectionString = requireDatabaseUrl();
