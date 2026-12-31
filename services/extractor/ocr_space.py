@@ -25,7 +25,8 @@ from typing import Any, Callable
 
 import httpx
 import pdfplumber
-from pypdf import PdfReader, PdfWriter
+from pypdf import PageObject, PdfReader, PdfWriter
+from pypdf.errors import PdfReadError
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 # Silencia avisos verbosos do pypdf sobre fontTools em PDFs com fontes Type1 embarcadas
@@ -270,29 +271,7 @@ def ocr_selected_pages_with_ocr_space(
             "texts_by_page": {},
         }
 
-    # Agrupa índices em lotes de até MAX_PAGES_PER_CHUNK páginas
-    chunks: list[tuple[list[int], bytes]] = []
-    cursor = 0
-    while cursor < len(valid_indices):
-        span = min(MAX_PAGES_PER_CHUNK, len(valid_indices) - cursor)
-        sub_indices = valid_indices[cursor : cursor + span]
-        writer = PdfWriter()
-        for p_idx in sub_indices:
-            writer.add_page(reader.pages[p_idx])
-        buf = io.BytesIO()
-        writer.write(buf)
-        raw_chunk = buf.getvalue()
-        while len(raw_chunk) > MAX_CHUNK_BYTES and span > 1:
-            span -= 1
-            sub_indices = valid_indices[cursor : cursor + span]
-            writer = PdfWriter()
-            for p_idx in sub_indices:
-                writer.add_page(reader.pages[p_idx])
-            buf = io.BytesIO()
-            writer.write(buf)
-            raw_chunk = buf.getvalue()
-        chunks.append((sub_indices, raw_chunk))
-        cursor += span
+    chunks = _split_page_chunks(reader, valid_indices, MAX_PAGES_PER_CHUNK, MAX_CHUNK_BYTES)
 
     texts_by_page: dict[int, str] = {}
     pages_done = 0
@@ -326,10 +305,60 @@ def ocr_selected_pages_with_ocr_space(
     }
 
 
-def _render_pages_bytes(reader: PdfReader, start: int, end: int, *, compress: bool = False) -> bytes:
+def _page_resources_for_ocr(page: PageObject) -> DictionaryObject | None:
+    """Remove XObjects não usados sem alterar as imagens ou o PDF de origem."""
+    try:
+        resources = page["/Resources"]
+        xobjects = resources["/XObject"]
+        contents = page.get_contents()
+        if not isinstance(xobjects, DictionaryObject) or contents is None:
+            return None
+        # Estes recursos podem carregar conteúdo que referencia os XObjects da página.
+        has_type3_font = any(
+            font.get_object().get("/Subtype") == "/Type3"
+            for font in resources.get("/Font", DictionaryObject()).get_object().values()
+        )
+        annotations = page["/Annots"] if "/Annots" in page else []
+        has_annotation_appearance = any(
+            "/AP" in annotation.get_object() for annotation in annotations
+        )
+        if (
+            "/Pattern" in resources
+            or "/ExtGState" in resources
+            or has_type3_font
+            or has_annotation_appearance
+        ):
+            return None
+        used_names = {operands[0] for operands, op in contents.operations if op == b"Do"}
+        if not used_names < xobjects.keys():
+            return None
+        for name in used_names:
+            obj = xobjects[name]
+            if obj.get("/Subtype") != "/Image" and (
+                obj.get("/Subtype") != "/Form" or "/Resources" not in obj
+            ):
+                return None
+        filtered = DictionaryObject(dict(resources))
+        filtered[NameObject("/XObject")] = DictionaryObject(
+            {name: xobjects.raw_get(name) for name in xobjects if name in used_names}
+        )
+        return filtered
+    except (AttributeError, IndexError, KeyError, PdfReadError, TypeError, ValueError):
+        return None
+
+
+def _render_pages_bytes(
+    reader: PdfReader, indices: list[int], *, compress: bool = False
+) -> bytes:
     writer = PdfWriter()
-    for idx in range(start, end):
-        page = writer.add_page(reader.pages[idx])
+    for idx in indices:
+        source_page = reader.pages[idx]
+        resources = _page_resources_for_ocr(source_page) if compress else None
+        if resources is None:
+            page = writer.add_page(source_page)
+        else:
+            page = writer.add_page(source_page, excluded_keys=["/Resources"])
+            page[NameObject("/Resources")] = resources.clone(writer)
         if compress:
             try:
                 page.compress_content_streams()
@@ -427,31 +456,35 @@ def split_pdf_chunks(
 ) -> list[tuple[int, int, bytes]]:
     """Divide o PDF em chunks de até `max_pages` páginas e até `max_bytes` (~950 KB)."""
     reader = PdfReader(str(input_pdf_path))
-    total_pages = len(reader.pages)
-    if total_pages == 0:
-        return []
+    indices = list(range(len(reader.pages)))
+    chunks = _split_page_chunks(reader, indices, max_pages, max_bytes)
+    return [(pages[0], pages[-1] + 1, raw) for pages, raw in chunks]
 
-    chunks: list[tuple[int, int, bytes]] = []
+
+def _split_page_chunks(
+    reader: PdfReader, indices: list[int], max_pages: int, max_bytes: int
+) -> list[tuple[list[int], bytes]]:
+    if max_pages < 1 or max_bytes < 1:
+        raise ValueError("Os limites de páginas e tamanho do lote de OCR devem ser positivos.")
+    chunks: list[tuple[list[int], bytes]] = []
     cursor = 0
-    while cursor < total_pages:
-        span = min(max_pages, total_pages - cursor)
-        chunk_bytes = _render_pages_bytes(reader, cursor, cursor + span)
-
-        while len(chunk_bytes) > max_bytes and span > 1:
+    while cursor < len(indices):
+        span = min(max_pages, len(indices) - cursor)
+        while True:
+            batch = indices[cursor : cursor + span]
+            chunk_bytes = _render_pages_bytes(reader, batch)
+            if len(chunk_bytes) > max_bytes:
+                chunk_bytes = _render_pages_bytes(reader, batch, compress=True)
+            if len(chunk_bytes) <= max_bytes:
+                break
+            if span == 1:
+                size_kb = max(1, round(len(chunk_bytes) / 1024))
+                raise ValueError(
+                    f"Chunk excedeu 1 MB (tamanho: {size_kb} KB) na página {batch[0] + 1} "
+                    f"(limite do plano gratuito da OCR.space)."
+                )
             span -= 1
-            chunk_bytes = _render_pages_bytes(reader, cursor, cursor + span)
-
-        if len(chunk_bytes) > max_bytes and span == 1:
-            chunk_bytes = _render_pages_bytes(reader, cursor, cursor + 1, compress=True)
-
-        if len(chunk_bytes) > max_bytes and span == 1:
-            size_kb = max(1, round(len(chunk_bytes) / 1024))
-            raise ValueError(
-                f"Chunk excedeu 1 MB (tamanho: {size_kb} KB) na página {cursor + 1} "
-                f"(limite do plano gratuito da OCR.space)."
-            )
-
-        chunks.append((cursor, cursor + span, chunk_bytes))
+        chunks.append((batch, chunk_bytes))
         cursor += span
 
     return chunks

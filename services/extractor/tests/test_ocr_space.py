@@ -9,12 +9,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
 from app import app
 from ocr_space import (
     _is_garbled_text,
     needs_ocr,
     ocr_pdf_with_ocr_space,
+    ocr_selected_pages_with_ocr_space,
     split_pdf_chunks,
 )
 
@@ -122,11 +124,10 @@ def test_split_pdf_chunks_reduces_span_when_exceeding_max_bytes(tmp_path: Path) 
     # Forca limite baixo para que 3 paginas excedam e o algoritmo reduza para 2 ou 1 pagina
     real_render = __import__("ocr_space")._render_pages_bytes
 
-    def fake_render(reader: PdfReader, start: int, end: int) -> bytes:
-        span = end - start
-        if span >= 3:
+    def fake_render(reader: PdfReader, indices: list[int], *, compress: bool = False) -> bytes:
+        if len(indices) >= 3:
             return b"X" * (960 * 1024)  # > 950 KB
-        return real_render(reader, start, end)
+        return real_render(reader, indices, compress=compress)
 
     with patch("ocr_space._render_pages_bytes", side_effect=fake_render):
         chunks = split_pdf_chunks(pdf_4, max_pages=3, max_bytes=950 * 1024)
@@ -134,6 +135,54 @@ def test_split_pdf_chunks_reduces_span_when_exceeding_max_bytes(tmp_path: Path) 
     assert all((end - start) <= 2 for start, end, _ in chunks)
     assert chunks[0][0] == 0
     assert chunks[-1][1] == 4
+
+
+def test_ocr_batches_remove_unused_images_from_shared_resources(tmp_path: Path) -> None:
+    writer = PdfWriter()
+    xobjects = DictionaryObject()
+    for index in range(4):
+        image = DecodedStreamObject()
+        image.update({
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Image"),
+            NameObject("/Width"): NumberObject(600),
+            NameObject("/Height"): NumberObject(600),
+            NameObject("/ColorSpace"): NameObject("/DeviceGray"),
+            NameObject("/BitsPerComponent"): NumberObject(8),
+        })
+        image.set_data(bytes([index * 40]) * 360_000)
+        xobjects[NameObject(f"/Scan{index}")] = writer._add_object(image)
+    resources = writer._add_object(DictionaryObject({NameObject("/XObject"): xobjects}))
+    for index in range(4):
+        page = writer.add_blank_page(width=600, height=600)
+        contents = DecodedStreamObject()
+        contents.set_data(f"q 600 0 0 600 0 0 cm /Scan{index} Do Q".encode())
+        page[NameObject("/Resources")] = resources
+        page[NameObject("/Contents")] = writer._add_object(contents)
+    source = tmp_path / "shared-scans.pdf"
+    writer.write(source)
+
+    assert len(PdfReader(source).pages[0]["/Resources"]["/XObject"]) == 4
+    chunks = split_pdf_chunks(source)
+    assert [(start, end) for start, end, _ in chunks] == [(0, 2), (2, 4)]
+
+    def assert_chunk(raw: bytes, expected: list[int]) -> None:
+        assert len(raw) <= 950 * 1024
+        pages = PdfReader(io.BytesIO(raw)).pages
+        assert len(pages) == len(expected)
+        for page, index in zip(pages, expected):
+            objects = page["/Resources"]["/XObject"]
+            assert list(objects) == [f"/Scan{index}"]
+            assert objects[f"/Scan{index}"].get_data() == bytes([index * 40]) * 360_000
+
+    for start, end, raw in chunks:
+        assert_chunk(raw, list(range(start, end)))
+
+    with patch("ocr_space._process_chunk_ocr_space", return_value=(None, ["página 1", "página 4"], [])) as send:
+        result = ocr_selected_pages_with_ocr_space(source, [0, 3], api_key="test")
+    send.assert_called_once()
+    assert_chunk(send.call_args.args[0], [0, 3])
+    assert result["texts_by_page"] == {0: "página 1", 3: "página 4"}
 
 
 def test_ocr_pdf_with_ocr_space_8_pages_chunks_and_exact_order(tmp_path: Path) -> None:

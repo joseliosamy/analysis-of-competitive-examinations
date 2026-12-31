@@ -81,3 +81,9 @@ Três observações da auditoria orientam a investigação de tempo. Um gabarito
 ## Estado da intervenção
 
 Implementação concluída nas 5 etapas (medição inicial, caminho rápido da nota, navegador e cartão antecipado, dúvidas/cache verificado/reserva atômica de cota e validação integrada). Evidências de baseline em [EXAM_CORRECTION_LATENCY_BASELINE.md](../audit/EXAM_CORRECTION_LATENCY_BASELINE.md) e validação final em [EXAM_CORRECTION_LATENCY_VALIDATION.md](../audit/EXAM_CORRECTION_LATENCY_VALIDATION.md).
+
+### Regressão de OCR em caderno digitalizado
+
+Um PDF de 11 páginas mantinha imagens de todo o caderno nos recursos compartilhados. Ao separar a primeira página, o extrator carregava também imagens que ela não usava e montava um lote de 1.512 KiB. O extrator agora tenta remover recursos de imagem não usados quando o lote excede o limite. A mesma divisão é usada no OCR de PDFs inteiros e no OCR seletivo de PDFs mistos.
+
+O caderno original gerou quatro lotes de 309 a 471 KiB. As 11 páginas tiveram renderização idêntica à do original e o gabarito associado retornou 50 itens com a leitura nativa. O teste de regressão cobre recursos compartilhados e páginas não consecutivas. A validação local cobriu a preparação do caderno e a leitura do gabarito. O tempo da correção completa com o serviço externo ainda precisa ser medido para esse caso.
