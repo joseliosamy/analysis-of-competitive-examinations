@@ -27,7 +27,9 @@ from ocr_space import sanitize_exam_text
 # 2) "1. Texto...", "01) Texto...", "1 - Texto...", "30 Com relação à expectativa..." (sem ponto!)
 # 3) Numero isolado na linha: "1", "02", "65" (padrao oficial FGV/Cesgranrio)
 QUESTION_START_RE = re.compile(
-    r"^(?:QUEST[ÃA]O\s+0?(\d{1,3})\s*[:.\-)]?\s*|0?(\d{1,3})\s*(?:[.)\-:]\s+|\s+-\s+)|0?(\d{1,3})\s+)(.*)$",
+    r"^(?:QUEST[ÃA]O\s+0?(\d{1,3})\s*[:.\-)]?\s*|"
+    r"0?(\d{1,3})\s*(?:[.)\-:]\s+|\.(?=(?-i:[A-ZÁÉÍÓÚÂÊÔÃÕÇ]))|\s+-\s+)|"
+    r"0?(\d{1,3})\s+)(.*)$",
     re.IGNORECASE,
 )
 BARE_QUESTION_NUM_RE = re.compile(r"^0?(\d{1,3})$")
@@ -169,11 +171,10 @@ def _extract_pages_lines(pdf_path: str | Path) -> list[tuple[int, list[str]]]:
                 pages_out.append((idx, lines))
                 continue
 
-            # Ignora cabecalho superior (y < 42pt) e rodape inferior (y > height - 42pt)
+            # Alguns cadernos começam as questões junto à borda superior.
+            # Os cabeçalhos conhecidos são filtrados depois de reconstruir as linhas.
             body_words = [
-                w
-                for w in words
-                if float(w["top"]) >= 38.0 and float(w["bottom"]) <= height - 38.0
+                w for w in words if float(w["bottom"]) <= height - 38.0
             ]
             if not body_words:
                 body_words = words

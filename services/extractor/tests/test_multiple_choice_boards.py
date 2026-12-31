@@ -4,11 +4,15 @@ import asyncio
 import sys
 from pathlib import Path
 
+import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
 EXTRACTOR_DIR = Path(__file__).resolve().parents[1]
 if str(EXTRACTOR_DIR) not in sys.path:
     sys.path.insert(0, str(EXTRACTOR_DIR))
 
-from app import extract_omr  # noqa: E402
+from app import _run_exam_extraction, extract_omr  # noqa: E402
 from extractors.multiple_choice import (  # noqa: E402
     extract_mc_exam_from_pages,
     extract_mc_key_from_text,
@@ -80,6 +84,46 @@ VUNESP_SAMPLE_PAGES = [
         ],
     )
 ]
+
+
+@pytest.mark.parametrize("separator", [". ", "."])
+def test_searchable_ocr_preserves_questions_at_top_of_both_columns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, separator: str
+) -> None:
+    scanned = tmp_path / "scan.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=600, height=840)
+    writer.write(scanned)
+
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+    })
+    lines = []
+    for number, x in [(1, 12), (2, 310)]:
+        lines.append(
+            f"BT /F1 9 Tf {x} 823 Td ({number:02}{separator}Assinale a alternativa correta:) Tj ET"
+        )
+        for index, option in enumerate("ABCDE"):
+            y = 790 - index * 20
+            lines.append(rf"BT /F1 9 Tf {x} {y} Td ({option}\) Alternativa de teste {option}.) Tj ET")
+    contents = DecodedStreamObject()
+    contents.set_data("\n".join(lines).encode())
+    page[NameObject("/Contents")] = writer._add_object(contents)
+
+    def mock_ocr(_source: Path, target: Path, **_kwargs: object) -> dict[str, int]:
+        writer.write(target)
+        return {"pages_processed": 1, "requests_used": 1, "chars_after_ocr": 320}
+
+    monkeypatch.setattr("app.ocr_pdf_with_ocr_space", mock_ocr)
+    result = _run_exam_extraction(scanned.read_bytes(), 2, "AUTO")
+    assert result["ocr_applied"] is True
+    assert [question["n"] for question in result["questions"]] == [1, 2]
+    assert all(len(question["a"]) == 5 for question in result["questions"])
 
 
 def test_board_detection_auto() -> None:
