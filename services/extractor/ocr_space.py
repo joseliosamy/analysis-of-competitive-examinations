@@ -767,7 +767,7 @@ def ocr_pdf_with_ocr_space(
             clean_parsed_pages.append(sanitize_exam_text(page_txt))
         for page_words in overlay_by_order.get(idx, []):
             combined_overlay_pages.append(page_words)
-    combined_parsed_text = "\f".join(clean_parsed_pages).strip()
+    combined_parsed_text = "\f".join(clean_parsed_pages) if any(clean_parsed_pages) else ""
 
     has_all_pdfs = all(pdf_by_order.get(idx) for idx in range(total_chunks))
     ocr_fallback_used: str | None = None

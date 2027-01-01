@@ -8,6 +8,12 @@
   },
   "scripts": {
     "dev": "next dev --webpack",
+    "dev:local": "node scripts/dev-local.mjs",
+    "dev:local:connected": "node scripts/dev-local.mjs --connected",
+    "dev:local:offline": "node scripts/dev-local.mjs --offline",
+    "correcao:conectado:check": "node scripts/check-connected-mode.mjs",
+    "correcao:teste": "tsx scripts/correcao-local.ts --test",
+    "correcao:local": "tsx scripts/correcao-local.ts",
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint .",

@@ -103,13 +103,16 @@ def test_metadata_extractor_cleans_trailing_caderno_de() -> None:
 
 
 def test_extract_omr_mc_triggers_ocr_space_fallback(monkeypatch) -> None:
+    import cv2
+    import numpy as np
     from fastapi.testclient import TestClient
     import app as worker_app
 
-    called = {"ocr": False}
+    called = {"ocr": False, "file_name": ""}
 
     def fake_ocr_image(image_bytes, file_name="sheet.jpg", mime_type="image/jpeg", **_kwargs):
         called["ocr"] = True
+        called["file_name"] = file_name
         return {
             "ocr_applied": True,
             "ocr_provider": "ocr_space",
@@ -119,15 +122,24 @@ def test_extract_omr_mc_triggers_ocr_space_fallback(monkeypatch) -> None:
             "duration_ms": 120,
         }
 
+    # Imagem sintética válida com cabeçalho separado da grade (respeitando Decisão 27)
+    img = np.full((360, 320, 3), 255, dtype=np.uint8)
+    for row_idx in range(5):
+        yc = 110 + row_idx * 35
+        for col_idx in range(4):
+            cv2.circle(img, (80 + col_idx * 50, yc), 10, (20, 20, 20), 2)
+    _, buf = cv2.imencode(".png", img)
+
     monkeypatch.setattr(worker_app, "ocr_image_with_ocr_space", fake_ocr_image)
     client = TestClient(worker_app.app)
     resp = client.post(
         "/extract/omr?board_hint=CESGRANRIO&evaluation_mode=SINGLE_CHOICE&allow_ocr=true",
-        files={"file": ("folha.jpg", b"\xff\xd8\xff\xe0fakejpeg", "image/jpeg")},
+        files={"file": ("folha-identificada.png", buf.tobytes(), "image/png")},
     )
     assert resp.status_code == 200
     body = resp.json()
     assert called["ocr"] is True
+    assert called["file_name"] == "grid-crop.png"
     assert body["ocr_applied"] is True
     assert body["ocr_provider"] == "ocr_space"
     assert body["ocr_requests_used"] == 1

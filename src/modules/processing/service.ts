@@ -38,14 +38,17 @@ import {
 } from './classifier';
 import { runBatchedClassification } from './classifier/batch-runner';
 import { recomputeDraftValidation } from './draft-utils';
+import { hasReviewedExamQuestion, inferExamOptionKeys, PENDING_EXAM_STATEMENT } from './exam-gap-review';
 import {
   type AnswersRecoveryProvider,
   createGeminiAnswersRecoveryProvider,
 } from './answers-recovery';
 import {
   createGeminiGapRecoveryProvider,
+  findGapExcerpt,
   type GapRecoveryProvider,
   groupGapWindowsIntoBatches,
+  verifyGapRecovery,
 } from './gap-recovery';
 import {
   createGeminiKeyRecoveryProvider,
@@ -681,7 +684,9 @@ export class ProcessingJobService {
     let examWorkerDiag: Record<string, unknown> = {};
     let examContextSnippets: Array<{ missing: number; after_question: number; excerpt: string }> =
       [];
-    let examGapWindows: Array<{ missing_numbers: number[]; text_window: string }> = [];
+    let examGapWindows: NonNullable<WorkerExamResponse['gap_windows']> = [];
+    const pendingExamDoubts: CorrectionDoubtItem[] = [];
+    let gapDiagnostics: ExtractionDiagnosticsDto | undefined;
     let extractedReviewRequired: number[] = [];
     let coverTextForRules = '';
     let preExtractedOmrRes: WorkerOmrResponse | null = null;
@@ -1132,15 +1137,20 @@ export class ProcessingJobService {
             .where(eq(processingJobs.id, jobId));
         };
 
-      // 1b. RESGATE CIRURGICO POR IA (antes de concluir a Etapa 1 — mantem cascata 100% em ordem!)
-      const hasValidMcOptions = (alts: Array<[string, string | null]> | null | undefined) =>
-        Array.isArray(alts) &&
-        alts.filter((pair) => pair && pair[0] && (pair[1] ?? '').trim().length > 0).length >= 2;
+      const optionKeys = detectedMode === 'SINGLE_CHOICE'
+        ? inferExamOptionKeys(extractedQuestions)
+        : [];
+      const missingSet = new Set(missingNumbers);
+      const filteredWindows = examGapWindows
+        .map((w) => ({ ...w, missing_numbers: w.missing_numbers.filter((n) => missingSet.has(n)) }))
+        .filter((w) => w.missing_numbers.length > 0 && w.text_window.trim().length > 0);
+      let sentWindows = 0;
+      let quotaBlocked = false;
 
       if (
         expectedTotal > 0 &&
         missingNumbers.length > 0 &&
-        examGapWindows.length > 0 &&
+        filteredWindows.length > 0 &&
         this.gapRecoveryProvider
       ) {
         const recoveryLabel = `Recuperando ${missingNumbers.length} questões faltantes com IA...`;
@@ -1159,14 +1169,6 @@ export class ProcessingJobService {
           })
           .where(eq(processingJobs.id, jobId));
 
-        const missingSet = new Set(missingNumbers);
-        const filteredWindows = examGapWindows
-          .map((w) => ({
-            missing_numbers: w.missing_numbers.filter((n) => missingSet.has(n)),
-            text_window: w.text_window,
-          }))
-          .filter((w) => w.missing_numbers.length > 0 && w.text_window.trim().length > 0);
-
         const batches = groupGapWindowsIntoBatches(filteredWindows, 5);
         const existingNumbers = new Set(extractedQuestions.map((q) => q.n));
 
@@ -1174,6 +1176,7 @@ export class ProcessingJobService {
           const totalChars = batch.windows.reduce((acc, w) => acc + w.text_window.length, 0);
           const quota = await this.usage.checkGeminiQuota();
           if (!quota.allowed) {
+            quotaBlocked = true;
             const reason = quota.reason ?? 'Resgate por IA pausado pela trava do plano gratuito.';
             await this.usage.recordEvent({
               provider: 'GEMINI',
@@ -1192,6 +1195,7 @@ export class ProcessingJobService {
           }
 
           const startMs = Date.now();
+          sentWindows += batch.windows.length;
           try {
             const recovered = await this.gapRecoveryProvider.recoverGapBatch({
               missingNumbers: batch.missingNumbers,
@@ -1228,80 +1232,28 @@ export class ProcessingJobService {
 
             const recoveredNums: number[] = [];
             for (const rq of recovered.questions) {
-              // Se o Gemini devolveu o enunciado limpo da questão anterior (q-1), remove o excesso colado
-              if (rq.cleanedPreviousStem && rq.cleanedPreviousStem.trim().length >= 10) {
-                const prevIdx = extractedQuestions.findIndex((item) => item.n === rq.n - 1);
-                if (prevIdx !== -1) {
-                  extractedQuestions[prevIdx] = {
-                    ...extractedQuestions[prevIdx]!,
-                    statement: rq.cleanedPreviousStem.trim(),
-                  };
-                }
+              if (!batch.missingNumbers.includes(rq.n) || existingNumbers.has(rq.n)) continue;
+              const verified = verifyGapRecovery(rq, batch.windows, detectedMode, optionKeys);
+              if (!verified) {
+                gapRecoveryWarnings.push(
+                  'A questão #' + rq.n + ' precisa ser conferida com o caderno original.',
+                );
+                continue;
               }
-              if (!existingNumbers.has(rq.n)) {
-                let finalAlts = rq.alternatives;
-                // Validacao SINGLE_CHOICE: se vier < 2 alternativas, faz 1 tentativa focada naquele numero
-                if (rq.questionType === 'SINGLE_CHOICE' && !hasValidMcOptions(finalAlts)) {
-                  const focusedWindows = batch.windows.filter((w) =>
-                    w.missing_numbers.includes(rq.n),
-                  );
-                  const retryQuota = await this.usage.checkGeminiQuota();
-                  if (retryQuota.allowed && focusedWindows.length > 0) {
-                    const retryStart = Date.now();
-                    try {
-                      const retryRes = await this.gapRecoveryProvider.recoverGapBatch({
-                        missingNumbers: [rq.n],
-                        windows: focusedWindows,
-                        evaluationMode: 'SINGLE_CHOICE',
-                      });
-                      await this.usage.recordEvent({
-                        provider: 'GEMINI',
-                        operation: 'GAP_RECOVERY',
-                        status: retryRes.questions.length > 0 ? 'SUCCESS' : 'ERROR',
-                        inputTokens: retryRes.inputTokens,
-                        outputTokens: retryRes.outputTokens,
-                        durationMs: Date.now() - retryStart,
-                        metadata: { jobId, focusedRetry: true, questionNumber: rq.n },
-                      });
-                      const retried = retryRes.questions.find((x) => x.n === rq.n);
-                      if (retried && hasValidMcOptions(retried.alternatives)) {
-                        finalAlts = retried.alternatives;
-                      }
-                    } catch {
-                      // fallback abaixo garante que nao quebre importacao
-                    }
-                  }
-                  if (!hasValidMcOptions(finalAlts)) {
-                    finalAlts = [
-                      ['A', null],
-                      ['B', null],
-                      ['C', null],
-                      ['D', null],
-                    ];
-                    if (!extractedReviewRequired.includes(rq.n)) {
-                      extractedReviewRequired.push(rq.n);
-                    }
-                    gapRecoveryWarnings.push(
-                      `Questão #${rq.n} recuperada sem alternativas completas; revise e preencha manualmente antes de confirmar.`,
-                    );
-                  }
-                }
-
-                extractedQuestions.push({
-                  n: rq.n,
-                  questionType: rq.questionType,
-                  statement: rq.statement,
-                  alternatives: finalAlts,
-                  pages: [],
-                  materialRefs: [],
-                  officialStatus: 'UNKNOWN',
-                  officialValue: null,
-                  recoveredByAi: true,
-                });
-                existingNumbers.add(rq.n);
-                recoveredByAiCount += 1;
-                recoveredNums.push(rq.n);
-              }
+              extractedQuestions.push({
+                n: rq.n,
+                questionType: rq.questionType,
+                statement: rq.statement,
+                alternatives: rq.alternatives,
+                pages: verified.pages,
+                materialRefs: [],
+                officialStatus: 'UNKNOWN',
+                officialValue: null,
+                recoveredByAi: true,
+              });
+              existingNumbers.add(rq.n);
+              recoveredByAiCount += 1;
+              recoveredNums.push(rq.n);
             }
             gapRecoveryWindowDetails.push({
               missing_numbers: batch.missingNumbers,
@@ -1356,11 +1308,7 @@ export class ProcessingJobService {
           recoveredByAiCount > 0
             ? ` (${recoveredByAiCount} foram recuperadas pela IA, mas ainda faltam ${missingNumbers.length}).`
             : '';
-        const message = `Extração incompleta: foram capturadas ${extractedQuestions.length} de ${expectedTotal} questões (faltando: ${previewMissing || 'verifique numeração'}${suffix})${recoveryNote} O processamento foi interrompido antes da classificação por IA para evitar consumo desnecessário.`;
-        failStep(
-          'EXTRACT_EXAM',
-          `Faltam ${missingNumbers.length} questões (${extractedQuestions.length}/${expectedTotal})`,
-        );
+        const message = `Extração incompleta: foram capturadas ${extractedQuestions.length} de ${expectedTotal} questões (faltando: ${previewMissing || 'verifique numeração'}${suffix})${recoveryNote} Confira as questões pendentes no caderno original.`;
         const incompleteDiagnostics: ExtractionDiagnosticsDto = {
           stage: 'INCOMPLETE_EXTRACTION',
           ocr_applied: examOcrApplied,
@@ -1380,41 +1328,97 @@ export class ProcessingJobService {
           context_snippets: examContextSnippets,
           ...(gapRecoveryWarnings.length > 0 ? { gap_recovery_warnings: gapRecoveryWarnings } : {}),
           gap_recovery_debug: {
-            windows_sent: gapRecoveryWindowDetails.length,
+            windows_sent: sentWindows,
+            status: quotaBlocked
+              ? 'QUOTA_BLOCKED'
+              : sentWindows > 0
+                ? 'ATTEMPTED'
+                : filteredWindows.length > 0
+                  ? 'NOT_CONFIGURED'
+                  : 'NO_SOURCE',
             window_details: gapRecoveryWindowDetails,
           },
           ...(fallbackModelUsed ? { fallback_model_used: fallbackModelUsed } : {}),
         };
-        warnings.push(message);
-        await this.db
-          .update(processingJobs)
-          .set({
-            status: 'FAILED',
-            examFileSha256: examSha256,
-            keyFileSha256: keySha256,
-            errorLog: message,
-            warningsJson: warnings,
-            progressJson: {
-              stage: 'FAILED',
-              completedSteps,
-              steps: stepsState,
-              diagnostics: incompleteDiagnostics,
-              message,
-            },
-            updatedAt: new Date(),
-          })
-          .where(eq(processingJobs.id, jobId));
-        throw new WorkerExtractionError(message, {
-          diagnostics: incompleteDiagnostics,
-          statusCode: 422,
-        });
+        // Preserva um rascunho em cadernos OCR com formato de resposta conhecido.
+        // Os campos vazios são revisáveis e bloqueiam nota final, exportação e confirmação.
+        if (
+          !quotaBlocked &&
+          examOcrApplied &&
+          expectedTotal <= 300 &&
+          (detectedMode === 'TRUE_FALSE' || optionKeys.length > 0)
+        ) {
+          gapDiagnostics = incompleteDiagnostics;
+          warnings.push(message);
+          for (const n of missingNumbers) {
+            const pages = [...new Set(filteredWindows.flatMap((w) =>
+              w.missing_numbers.includes(n) ? w.pages ?? [] : [],
+            ))].sort((a, b) => a - b);
+            const pageHint = pages.length ? ' Confira nas páginas ' + pages.join(', ') + ' do PDF.' : '';
+            extractedQuestions.push({
+              n,
+              questionType: detectedMode,
+              statement: PENDING_EXAM_STATEMENT,
+              alternatives: detectedMode === 'SINGLE_CHOICE' ? optionKeys.map((key) => [key, null]) : null,
+              pages,
+              materialRefs: [],
+              officialStatus: 'UNKNOWN',
+              officialValue: null,
+            });
+            pendingExamDoubts.push({
+              id: 'missing-exam-' + n,
+              questionNumber: n,
+              kind: 'MISSING_QUESTION_NUMBER',
+              reason: 'A extração não encontrou o texto desta questão.' + pageHint,
+              excerpt: findGapExcerpt(n, filteredWindows),
+              suggestedValue: null,
+              validOptions: optionKeys,
+              resolved: false,
+              resolvedBy: null,
+              requiresHumanReview: true,
+              affectsScore: true,
+            });
+            extractedReviewRequired.push(n);
+          }
+          extractedQuestions.sort((a, b) => a.n - b.n);
+        } else {
+          failStep('EXTRACT_EXAM', message);
+          warnings.push(message);
+          const failureMessage = quotaBlocked ? AI_DAILY_QUOTA_EXHAUSTED_MESSAGE : message;
+          await this.db
+            .update(processingJobs)
+            .set({
+              status: 'FAILED',
+              examFileSha256: examSha256,
+              keyFileSha256: keySha256,
+              errorLog: failureMessage,
+              warningsJson: warnings,
+              progressJson: {
+                stage: 'FAILED',
+                completedSteps,
+                steps: stepsState,
+                diagnostics: incompleteDiagnostics,
+                message: failureMessage,
+                ...(quotaBlocked ? { errorCode: 'AI_DAILY_QUOTA_EXHAUSTED' } : {}),
+              },
+              updatedAt: new Date(),
+            })
+            .where(eq(processingJobs.id, jobId));
+          if (quotaBlocked) throw new AiQuotaExhaustedError();
+          throw new WorkerExtractionError(message, {
+            diagnostics: incompleteDiagnostics,
+            statusCode: 422,
+          });
+        }
       }
 
       // Etapa 1 concluida 100% ANTES de abrir a Etapa 2
       completeStep(
         'EXTRACT_EXAM',
-        recoveredByAiCount > 0
-          ? `${extractedQuestions.length} questões (${recoveredByAiCount} recuperadas com IA)`
+        pendingExamDoubts.length > 0
+          ? 'Leitura parcial (' + pendingExamDoubts.length + ' questões para conferir)'
+          : recoveredByAiCount > 0
+            ? `${extractedQuestions.length} questões (${recoveredByAiCount} recuperadas com IA)`
           : `${extractedQuestions.length} questões extraídas`,
       );
       completedSteps.push('EXTRACTING_PDF');
@@ -1423,7 +1427,7 @@ export class ProcessingJobService {
       coverTextForRules = String(examRes.diagnostics?.text_sample ?? '');
       // Publica earlyMetadata imediatamente para liberar o cartao-resposta digital na interface!
       const earlyMetaNow = {
-        questionCount: Math.max(examRes.questions.length, expectedFromCover ?? 0),
+        questionCount: extractedQuestions.length,
         evaluationMode: detectedMode,
         board: detectedBoard,
         title: extractedMetadata.titulo ?? null,
@@ -2134,6 +2138,8 @@ export class ProcessingJobService {
       }),
     );
 
+    detectedDoubts.push(...pendingExamDoubts);
+
     const scorePreview = await tracker.measure('evaluateMs', async () =>
       evaluateDraftWithAssessmentEngine(draftPayload, detectedDoubts),
     );
@@ -2173,7 +2179,10 @@ export class ProcessingJobService {
     let classificationState: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'PAUSED' | 'SKIPPED' =
       allReusedClassified ? 'SKIPPED' : deferClassification ? 'PENDING' : 'RUNNING';
 
-    if (allReusedClassified) {
+    if (pendingExamDoubts.length > 0) {
+      classificationState = 'PAUSED';
+      finalMessage = 'Preencha as questões pendentes para concluir a conferência.';
+    } else if (allReusedClassified) {
       completeStep('CLASSIFY', 'Assuntos reaproveitados da base');
       await this.usage.recordEvent({
         provider: 'GEMINI',
@@ -2301,6 +2310,7 @@ export class ProcessingJobService {
             scoringRuleProvenance,
             scorePreview,
             doubtItems: detectedDoubts,
+            ...(gapDiagnostics ? { diagnostics: gapDiagnostics } : {}),
             classificationState,
             latency: latencySnapshot as unknown as Record<string, unknown>,
             ...(batchesDone !== undefined ? { batchesDone } : {}),
@@ -2323,7 +2333,12 @@ export class ProcessingJobService {
     );
 
     // Dispara classificacao em segundo plano fora do caminho critico da resposta HTTP (Stage 2)
-    if (deferClassification && !allReusedClassified && process.env.VITEST !== 'true') {
+    if (
+      deferClassification &&
+      !allReusedClassified &&
+      pendingExamDoubts.length === 0 &&
+      process.env.VITEST !== 'true'
+    ) {
       let bgClassifier: TaxonomyClassifier | null = null;
       try {
         bgClassifier = this.classifier ?? getTaxonomyClassifier();
@@ -2366,6 +2381,9 @@ export class ProcessingJobService {
 
     if (!job.draftPayloadJson) {
       throw new Error('Este job ainda não possui rascunho extraído para classificar.');
+    }
+    if (job.progressJson?.doubtItems?.some((d) => d.kind === 'MISSING_QUESTION_NUMBER' && !d.resolved)) {
+      throw new Error('Confira as questões que não foram lidas antes de classificar os assuntos.');
     }
 
     const parsedDraft = compactV2ImportSchema.parse(job.draftPayloadJson);
@@ -2427,6 +2445,7 @@ export class ProcessingJobService {
     jobId: string,
     rawPatch: DraftPatchInput,
   ): Promise<ProcessingJobRecord> {
+    const saveStartedAt = Date.now();
     const job = await this.getJobForUser(userId, jobId);
     if (!job) {
       throw new Error('Job de processamento não encontrado.');
@@ -2545,11 +2564,42 @@ export class ProcessingJobService {
         : {}),
     };
 
+    const currentDoubts = (job.progressJson.doubtItems ?? []) as CorrectionDoubtItem[];
+    let progressJson = job.progressJson;
+    if (currentDoubts.some((doubt) => doubt.kind === 'MISSING_QUESTION_NUMBER')) {
+      const questionsByNumber = new Map(recomputed.questions.map((q) => [q.n, q]));
+      const updatedDoubts = currentDoubts.map((doubt): CorrectionDoubtItem => {
+        if (doubt.kind !== 'MISSING_QUESTION_NUMBER' || doubt.questionNumber === null) return doubt;
+        const question = questionsByNumber.get(doubt.questionNumber);
+        const resolved = Boolean(
+          question && hasReviewedExamQuestion(question.s, question.a, doubt.validOptions ?? []),
+        );
+        return { ...doubt, resolved, requiresHumanReview: !resolved, resolvedBy: resolved ? 'HUMAN' : null };
+      });
+      const scorePreview = evaluateDraftWithAssessmentEngine(recomputed, updatedDoubts);
+      const justFinishedReview = job.progressJson.scorePreview?.isPartial && !scorePreview.isPartial;
+      progressJson = {
+        ...job.progressJson,
+        doubtItems: updatedDoubts,
+        scorePreview,
+        ...(justFinishedReview
+          ? {
+              latency: {
+                ...job.progressJson.latency,
+                scoreReadyAtIso: new Date().toISOString(),
+                timeFromReviewToFinalScoreMs: Math.max(1, Date.now() - saveStartedAt),
+              },
+            }
+          : {}),
+      };
+    }
+
     const [updated] = await this.db
       .update(processingJobs)
       .set({
         draftPayloadJson: recomputed as unknown as Record<string, unknown>,
         storageKeysJson: nextStorageKeys,
+        ...(progressJson === job.progressJson ? {} : { progressJson }),
         status: job.status === 'CLASSIFYING' ? 'READY_FOR_REVIEW' : job.status,
         updatedAt: new Date(),
       })
@@ -2809,7 +2859,7 @@ export class ProcessingJobService {
 
     const existingDoubts = (job.progressJson?.doubtItems ?? []) as unknown as CorrectionDoubtItem[];
     const updatedDoubts = existingDoubts.map((d) =>
-      resolvedIds.has(d.id)
+      d.kind !== 'MISSING_QUESTION_NUMBER' && resolvedIds.has(d.id)
         ? { ...d, resolved: true, resolvedBy: 'HUMAN' as const, requiresHumanReview: false }
         : d,
     );
@@ -3068,14 +3118,19 @@ export class ProcessingJobService {
 
     // Decisao 21: nao fechar a nota final enquanto existirem duvidas nao resolvidas que afetam o resultado
     const unresolvedReviewDoubts = (job.progressJson?.doubtItems ?? []).filter(
-      (d) => !d.resolved && d.requiresHumanReview && d.kind === 'LOW_CONFIDENCE_OMR',
+      (d) =>
+        !d.resolved &&
+        d.requiresHumanReview &&
+        (d.kind === 'LOW_CONFIDENCE_OMR' || d.kind === 'MISSING_QUESTION_NUMBER'),
     );
     if (unresolvedReviewDoubts.length > 0) {
       throw new CommitBlockedError(
-        `Existem ${unresolvedReviewDoubts.length} marcação(ões) duvidosa(s) aguardando conferência antes de fechar a nota final.`,
+        `Existem ${unresolvedReviewDoubts.length} pendência(s) de leitura antes de fechar a nota final.`,
         unresolvedReviewDoubts.map((d) => ({
           questionNumber: d.questionNumber,
-          field: d.questionNumber ? `questions[${d.questionNumber}].u` : 'draft',
+          field: d.questionNumber
+            ? `questions[${d.questionNumber}].${d.kind === 'MISSING_QUESTION_NUMBER' ? 's' : 'u'}`
+            : 'draft',
           code: 'UNRESOLVED_HUMAN_REVIEW_DOUBT',
           message: d.reason,
         })),
@@ -3279,6 +3334,9 @@ export class ProcessingJobService {
     }
     if (!job.draftPayloadJson) {
       throw new Error('Este job ainda não possui rascunho disponível para exportação.');
+    }
+    if (job.progressJson?.doubtItems?.some((d) => d.kind === 'MISSING_QUESTION_NUMBER' && !d.resolved)) {
+      throw new Error('Confira as questões que não foram lidas antes de exportar.');
     }
 
     const payload = recomputeDraftValidation(

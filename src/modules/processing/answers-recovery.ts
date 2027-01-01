@@ -30,8 +30,24 @@ export interface AnswersRecoveryProvider {
     ocrText?: string | null;
     imageBytes?: Buffer | null;
     mimeType?: string | null;
+    /** Decisão 27: somente recortes sanitizados (sem dados pessoais) podem ser enviados. */
+    isSanitizedCrop?: boolean;
     onRetry?: GeminiRetryCallback;
   }): Promise<AnswersRecoveryResult>;
+}
+
+const PII_LINE_RE =
+  /(?:^|\n)[^\n]*(?:\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b(?:NOME|CANDIDATO|INSCRICAO|INSCRIÇÃO|CPF|RG|ASSINATURA|DOCUMENTO|IDENTIDADE)\b)[^\n]*/gi;
+
+export function sanitizeAnswersOcrText(rawText: string | null | undefined): string {
+  if (!rawText) return '';
+  const stripped = rawText.replace(PII_LINE_RE, '');
+  return stripped
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && /\d{1,3}/.test(l))
+    .join('\n')
+    .slice(0, 25_000);
 }
 
 const answersRecoveryResponseSchema = z.object({
@@ -111,26 +127,37 @@ export class GeminiAnswersRecoveryProvider implements AnswersRecoveryProvider {
     ocrText?: string | null;
     imageBytes?: Buffer | null;
     mimeType?: string | null;
+    isSanitizedCrop?: boolean;
     onRetry?: GeminiRetryCallback;
   }): Promise<AnswersRecoveryResult> {
+    if (input.targetNumbers.length === 0) {
+      return {
+        items: [],
+        inputTokens: null,
+        outputTokens: null,
+        model: this.model,
+        warnings: [],
+      };
+    }
+
     const allowedSet = new Set(input.targetNumbers);
     const validDesc =
       input.evaluationMode === 'SINGLE_CHOICE'
         ? '"A", "B", "C", "D", "E" ou null (em branco)'
         : '"C", "E" ou null (em branco)';
 
+    const sanitizedOcrText = sanitizeAnswersOcrText(input.ocrText);
     const parts: Array<Record<string, unknown>> = [
       {
         text: [
-          'Voce e um leitor preciso de folhas de respostas de concursos publicos brasileiros.',
-          `Mapeie as marcacoes do candidato para as questoes de 1 ate ${input.expectedTotal}, focando especialmente nos numeros: ${input.targetNumbers.join(', ')}.`,
+          'Voce e um leitor preciso de recortes sanitizados de marcacoes de concursos publicos brasileiros.',
+          `Analise SOMENTE as questoes duvidosas solicitadas (de 1 ate ${input.expectedTotal}): ${input.targetNumbers.join(', ')}.`,
           `Valores permitidos para u: ${validDesc}.`,
           'Regras estritas:',
           '- Nao invente marcacoes. Se a questao estiver claramente em branco, retorne u: null.',
+          '- Retorne APENAS os numeros solicitados acima; nunca altere questoes ja confirmadas.',
           '- Nao duplique numeros.',
-          input.ocrText?.trim()
-            ? `\nTEXTO OCR EXTRAIDO DA FOLHA:\n${input.ocrText.slice(0, 25_000)}`
-            : '',
+          sanitizedOcrText ? `\nTEXTO SANITIZADO DAS MARCAÇÕES:\n${sanitizedOcrText}` : '',
         ]
           .filter(Boolean)
           .join('\n'),
@@ -138,28 +165,35 @@ export class GeminiAnswersRecoveryProvider implements AnswersRecoveryProvider {
     ];
 
     const mime = (input.mimeType ?? '').toLowerCase();
+    // Decisão 27: nunca enviar cartão original nem PDF original sem recorte sanitizado
+    const cropAllowed = input.isSanitizedCrop !== false && mime !== 'application/pdf';
     const canInlineImage =
+      cropAllowed &&
       input.imageBytes &&
       input.imageBytes.length > 0 &&
       input.imageBytes.length <= MAX_INLINE_IMAGE_BYTES &&
-      (mime.startsWith('image/') || mime === 'application/pdf');
+      mime.startsWith('image/');
 
     if (canInlineImage) {
       parts.push({
         inlineData: {
-          mimeType: mime || 'image/jpeg',
+          mimeType: mime || 'image/png',
           data: input.imageBytes!.toString('base64'),
         },
       });
     }
 
-    if (!input.ocrText?.trim() && !canInlineImage) {
+    if (!sanitizedOcrText && !canInlineImage) {
       return {
         items: [],
         inputTokens: null,
         outputTokens: null,
         model: this.model,
-        warnings: ['Sem texto OCR nem imagem utilizável para recuperar respostas via IA.'],
+        warnings: [
+          input.isSanitizedCrop === false || mime === 'application/pdf'
+            ? 'Envio bloqueado pela política de privacidade (Decisão 27): apenas recortes sanitizados podem ser enviados.'
+            : 'Sem texto sanitizado nem recorte utilizável para recuperar respostas via IA.',
+        ],
       };
     }
 
@@ -179,7 +213,10 @@ export class GeminiAnswersRecoveryProvider implements AnswersRecoveryProvider {
     });
 
     if (!res.ok || !res.body) {
-      const msg = res.error ?? 'Gemini Answers Recovery falhou.';
+      const msg =
+        res.errorStatus === 'RATE_LIMITED'
+          ? 'Cota diária da IA esgotada para esta leitura. Tente novamente no próximo dia.'
+          : (res.error ?? 'Gemini Answers Recovery falhou.');
       return {
         items: [],
         inputTokens: null,
@@ -272,8 +309,13 @@ export class GeminiAnswersRecoveryProvider implements AnswersRecoveryProvider {
 
     const seen = new Set<number>();
     const items: RecoveredAnswerItem[] = [];
+    const rejectedOutOfScope: number[] = [];
     for (const row of validated.data.items) {
-      if (!allowedSet.has(row.n) || seen.has(row.n)) continue;
+      if (!allowedSet.has(row.n)) {
+        rejectedOutOfScope.push(row.n);
+        continue;
+      }
+      if (seen.has(row.n)) continue;
       const norm = normalizeCandidateValue(row.u, input.evaluationMode);
       if (!norm) continue;
       seen.add(row.n);
@@ -289,7 +331,12 @@ export class GeminiAnswersRecoveryProvider implements AnswersRecoveryProvider {
       fallbackModelUsed: res.fallbackModelUsed,
       retriesCount: res.retriesCount,
       errorStatus: 'SUCCESS',
-      warnings: [],
+      warnings:
+        rejectedOutOfScope.length > 0
+          ? [
+              `Itens fora do escopo solicitado foram descartados (${rejectedOutOfScope.join(', ')}) para proteger respostas já confirmadas.`,
+            ]
+          : [],
     };
   }
 }

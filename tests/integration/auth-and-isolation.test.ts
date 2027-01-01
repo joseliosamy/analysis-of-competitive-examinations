@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AuthAccountService } from '@/modules/authentication/service';
 import { ExamRepository } from '@/modules/exams/repository';
 import { AuditRepository } from '@/server/audit/repository';
@@ -31,6 +31,28 @@ describe('Autenticacao Better Auth, Sessoes e Isolamento Multi-Tenant (Usuario A
 
   afterAll(async () => {
     await closeDb();
+  });
+
+  it('aceita os dois endereços locais em desenvolvimento e rejeita outras origens', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'http://localhost:3000');
+    try {
+      const localAuth = createAuthInstance(db);
+      for (const origin of ['http://localhost:3000', 'http://127.0.0.1:3000']) {
+        const response = await localAuth.handler(
+          new Request('http://localhost:3000/api/auth/sign-in/email', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', origin },
+            body: JSON.stringify({ email: 'missing@example.com', password: 'password123' }),
+          }),
+        );
+        expect(response.status).not.toBe(403);
+      }
+      expect(localAuth.options.trustedOrigins).toContain('http://127.0.0.1:3000');
+      expect(localAuth.options.trustedOrigins).not.toContain('http://example.com');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('valida cadastro, hash seguro de senha, login, cookie HttpOnly, sessao valida e revogacao no logout', async () => {

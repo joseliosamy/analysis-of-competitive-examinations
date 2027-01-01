@@ -44,6 +44,10 @@ import {
   sortQuestionOptions,
   type WeightRuleRange,
 } from '@/modules/processing/draft-utils';
+import {
+  hasReviewedExamQuestion,
+  PENDING_EXAM_STATEMENT,
+} from '@/modules/processing/exam-gap-review';
 import type {
   CanonicalCatalogItemDto,
   ProcessingJobDto,
@@ -440,7 +444,23 @@ export function ProcessingReviewWorkspace({
     () => new Map(perQuestionBreakdown.map((row) => [row.n, row])),
     [perQuestionBreakdown],
   );
-  const localBlockingErrors = React.useMemo(() => collectBlockingDraftErrors(draft), [draft]);
+  const localBlockingErrors = React.useMemo(() => {
+    const errors = collectBlockingDraftErrors(draft);
+    const questionsByNumber = new Map(draft.questions.map((q) => [q.n, q]));
+    for (const doubt of unresolvedHumanDoubts) {
+      if (doubt.kind !== 'MISSING_QUESTION_NUMBER' || doubt.questionNumber === null) continue;
+      const question = questionsByNumber.get(doubt.questionNumber);
+      if (question && hasReviewedExamQuestion(question.s, question.a, doubt.validOptions ?? [])) continue;
+      errors.push({
+        questionNumber: doubt.questionNumber,
+        field: 's',
+        code: doubt.kind,
+        message: 'Preencha o texto desta questão com base no caderno.',
+        targetTab: 'text',
+      });
+    }
+    return errors;
+  }, [draft, unresolvedHumanDoubts]);
   const blockingErrors = React.useMemo(() => {
     const activeServerErrors =
       isDirty && localBlockingErrors.length === 0 ? [] : serverBlockingErrors;
@@ -1001,6 +1021,12 @@ export function ProcessingReviewWorkspace({
       if (json.data.job.draftPayloadJson) {
         setDraft(recomputeDraftValidation(json.data.job.draftPayloadJson));
       }
+      if (json.data.job.progressJson.doubtItems) {
+        setDoubtItems(json.data.job.progressJson.doubtItems);
+      }
+      if (json.data.job.progressJson.scorePreview) {
+        setServerScorePreview(json.data.job.progressJson.scorePreview);
+      }
       onJobUpdated(json.data.job);
       dirtyUserAnswersRef.current.clear();
       dirtyOfficialKeysRef.current.clear();
@@ -1204,6 +1230,7 @@ export function ProcessingReviewWorkspace({
             </p>
             <ul className="space-y-2">
               {unresolvedHumanDoubts.map((d) => {
+                const isMissingQuestion = d.kind === 'MISSING_QUESTION_NUMBER';
                 const isRule = d.kind === 'UNCERTAIN_SCORING_RULE';
                 const isKey =
                   d.kind === 'MISSING_OFFICIAL_KEY' || d.kind === 'OUT_OF_RANGE_OFFICIAL_KEY';
@@ -1234,13 +1261,30 @@ export function ProcessingReviewWorkspace({
                         {d.reason}
                       </p>
                       {d.excerpt ? (
-                        <p className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                        <p className={`${isMissingQuestion ? 'break-words' : 'truncate'} font-mono text-[11px] text-[var(--text-secondary)]`}>
                           “{d.excerpt}”
                         </p>
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {isRule ? (
+                      {isMissingQuestion ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            handleJumpToError({
+                              questionNumber: d.questionNumber,
+                              code: d.kind,
+                              field: 's',
+                              message: d.reason,
+                              targetTab: 'text',
+                            })
+                          }
+                        >
+                          Preencher questão
+                        </Button>
+                      ) : isRule ? (
                         <Button
                           type="button"
                           size="sm"
@@ -2161,7 +2205,7 @@ export function ProcessingReviewWorkspace({
                     <textarea
                       rows={3}
                       aria-label={`Enunciado da questão ${q.n}`}
-                      value={q.s}
+                      value={q.s === PENDING_EXAM_STATEMENT ? '' : q.s}
                       onChange={(e) => updateQuestionStatement(q.n, e.target.value)}
                       className="w-full rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)]"
                     />

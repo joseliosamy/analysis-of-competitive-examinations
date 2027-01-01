@@ -36,6 +36,80 @@ export interface GapRecoveryProvider {
   }): Promise<GapRecoveryBatchResult>;
 }
 
+function normalizeEvidence(text: string): string {
+  return text
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/(\p{L})-\s*\n\s*(?=\p{L})/gu, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const numberedOcrLine = /^\s*(?:quest[ãa]o\s+)?(\d{1,3})(?:[.):–-]\s*|\s+|$)(?!\d)(.*)$/i;
+
+export function findGapExcerpt(questionNumber: number, windows: GapWindowJson[]): string | null {
+  for (const window of windows) {
+    if (!window.missing_numbers.includes(questionNumber)) continue;
+    const line = window.text_window.split(/\r?\n/).find((value) => {
+      const header = numberedOcrLine.exec(value);
+      return header && Number(header[1]) === questionNumber && (header[2]?.trim().length ?? 0) > 0;
+    });
+    if (line) return line.trim().slice(0, 280);
+  }
+  return null;
+}
+
+/** A resposta precisa reproduzir um bloco numerado da fonte, com alternativas em ordem. */
+export function verifyGapRecovery(
+  question: RecoveredQuestion,
+  windows: GapWindowJson[],
+  mode: 'TRUE_FALSE' | 'SINGLE_CHOICE',
+  optionKeys: string[],
+): { pages: number[] } | null {
+  if (question.questionType !== mode) return null;
+  const stem = normalizeEvidence(question.statement);
+  if (!stem) return null;
+
+  const alternatives = question.alternatives ?? [];
+  if (mode === 'SINGLE_CHOICE') {
+    if (
+      optionKeys.length < 2 ||
+      alternatives.length !== optionKeys.length ||
+      alternatives.some(([key, value], i) => key !== optionKeys[i] || !normalizeEvidence(value ?? ''))
+    ) return null;
+  } else if (alternatives.length > 0) {
+    return null;
+  }
+  const expected = [stem, ...alternatives.map(([key, value]) => normalizeEvidence(`${key} ${value ?? ''}`))].join(' ');
+
+  for (const window of windows) {
+    if (!window.missing_numbers.includes(question.n)) continue;
+    const lines = window.text_window.split(/\r?\n/);
+    let page: number | undefined;
+    for (const [index, line] of lines.entries()) {
+      const pageMarker = /^--- PÁGINA (\d+) ---$/.exec(line.trim());
+      if (pageMarker) page = Number(pageMarker[1]);
+      const header = numberedOcrLine.exec(line);
+      if (!header || Number(header[1]) !== question.n) continue;
+      const body = [header[2] ?? ''];
+      for (const next of lines.slice(index + 1)) {
+        if (/^--- PÁGINA \d+ ---$/.test(next.trim())) break;
+        const nextHeader = /^\s*(?:quest[ãa]o\s+)?(\d{1,3})[.):–-](?!\d)/i.exec(next);
+        const number = Number(nextHeader?.[1]);
+        if (number > question.n && number <= question.n + 5) break;
+        body.push(next);
+      }
+      const source = body
+        .join('\n')
+        .replace(/(^|\n)[ \t]*(?:\([ \t]*([A-E])[ \t]*\)|([A-E])[).:])[ \t]*/g, '$1$2$3 ');
+      if (normalizeEvidence(source) === expected) {
+        return { pages: page ? [page] : (window.pages?.length === 1 ? window.pages : []) };
+      }
+    }
+  }
+  return null;
+}
+
 const gapRecoveryResponseSchema = z.object({
   questions: z
     .array(
@@ -151,7 +225,7 @@ export class GeminiGapRecoveryProvider implements GapRecoveryProvider {
       '- O texto pode vir de layout de 2 colunas embaralhadas pelo OCR: separe corretamente cada questao mesmo quando:',
       '  1) O OCR omitiu o ponto/parentese apos o numero (ex.: "30 Com relacao a expectativa...").',
       '  2) As alternativas vieram na mesma linha ou fora de ordem (ex.: "(A) ... (C) ... (B) ... (D) ...").',
-      '  3) A questao faltante ficou colada no final da questao anterior (q-1). Nesse caso, se identificar o enunciado limpo da questao anterior (q-1) sem o excesso colado, preencha cleaned_previous_stem.',
+      '  3) A questao faltante ficou colada no final da questao anterior. Retorne somente o texto da questao solicitada.',
       '- NUNCA invente ou resuma enunciados; se o texto da questao nao estiver presente na pagina, NAO inclua esse numero.',
       '- Preserve o texto fiel em stem e options.',
       '- Se houver referencia a texto base compartilhado, preencha shared_material_hint.',

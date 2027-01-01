@@ -61,6 +61,9 @@ export function evaluateDraftWithAssessmentEngine(
       .filter((d) => !d.resolved && d.requiresHumanReview && d.affectsScore && d.questionNumber !== null)
       .map((d) => d.questionNumber!),
   );
+  const missingExamQuestions = new Set(
+    doubts.filter((d) => !d.resolved && d.kind === 'MISSING_QUESTION_NUMBER').map((d) => d.questionNumber),
+  );
 
   const inputs: QuestionEvaluationInput[] = draft.questions.map((q) => {
     const isTf = (q.t || 'TRUE_FALSE').trim().toUpperCase() === 'TRUE_FALSE';
@@ -94,10 +97,10 @@ export function evaluateDraftWithAssessmentEngine(
           ? String(q.u.value)
           : null,
       officialAnswer:
-        gStatus !== 'VOID' && gStatus !== 'UNKNOWN' && q.g.value !== null && q.g.value !== undefined
+        !missingExamQuestions.has(q.n) && gStatus !== 'VOID' && gStatus !== 'UNKNOWN' && q.g.value !== null && q.g.value !== undefined
           ? String(q.g.value)
           : null,
-      isVoid: gStatus === 'VOID',
+      isVoid: gStatus === 'VOID' && !missingExamQuestions.has(q.n),
       weight: q.w ?? null,
     };
   });

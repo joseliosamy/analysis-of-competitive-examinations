@@ -1,0 +1,38 @@
+import type reference from '../../services/extractor/tests/corpus_keys.json';
+
+// Expected points for a perfect sheet, an empty sheet and a sheet with only
+// the first and last valid item marked correctly. Calculated from the notices.
+export const points: Record<keyof typeof reference, [number, number, number]> = {
+  '2025-bcb-procap': [40, 3, 5],
+  '2026-artesp-agente-fiscalizacao-transporte': [100, 0, 10],
+  '2014-tj-sp-escrevente-tecnico-judiciario': [10, 0, 0.2],
+  '2013-tj-sp-escrevente-tecnico-judiciario': [10, 0, 68 / 342],
+  '2013-pm-to-soldado-policia-militar': [80, 2, 5],
+  '2009-sejuc-rn-agente-penitenciario': [100, 6.5, 10],
+  '2010-mpe-rn-agente-administrativo': [10, 0, 0.375],
+  '2010-al-sc-analista-de-sistemas': [10, 0, 0.4],
+  '2010-al-sc-tecnico-legislativo': [10, 0, 0.4],
+  '2014-ministerio-fazenda-assistente-tecnico-adm': [120, 9, 13],
+  '2014-receita-federal-auditor-fiscal-prova-01': [70, 6, 8],
+  '2026-al-rs-administracao': [100, 0, 7],
+  '2025-inss-curso-formacao-3-turma': [120, 2, 4],
+  '2024-tce-pa-auditor-controle-externo-adm-tipo-1': [100, 3, 5],
+  '2025-mpu-analista-arquivologia-tipo-1': [80, 2, 4],
+  '2012-inss-tecnico-seguro-social': [60, 0, 2],
+  '2023-banco-do-brasil-agente-comercial-prova-a-gab1': [100, 0, 3],
+  '2023-banco-do-brasil-agente-tecnologia-ti-gab1': [100, 0, 3],
+  '2014-pc-se-agente-policia-judiciaria': [85, 1.5, 4],
+  '2014-pc-se-escrivao-substituto': [85, 0, 2.5],
+  '2025-esp-df-prova-objetiva-tipo-a': [100, 0, 5],
+  '2025-mte-curso-formacao-aft': [60, 0, 2],
+  '2017-pm-go-aspirante-policia-militar': [85, 9, 12],
+  '2017-pm-go-soldado-policia-militar': [85, 4, 7],
+  '2010-anvisa-tecnico-administrativo': [100, 0, 2.5],
+  '2013-anvisa-tecnico-administrativo-area-1': [100, 0, 2.5],
+  '2026-ifal-exame-selecao-tecnico-integrado-tipo-1': [40, 0, 2],
+  '2026-ufal-letras-libras-lingua-portuguesa': [70, 0, 7],
+  '2026-prefeitura-limoeiro-guarda-municipal-cad01': [100, 2, 6],
+  '2026-ses-pe-residencia-medica-grupo-01': [99.96, 0, 2.04],
+  '2010-ibge-recenseador-prova-branca-gab1': [100, 2, 7],
+  '2022-campinas-agente-educacao-infantil-v4': [90, 0, 4],
+};

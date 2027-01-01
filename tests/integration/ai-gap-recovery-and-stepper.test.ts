@@ -4,10 +4,7 @@ import { compactV2ImportSchema } from '@/modules/imports/compact-v2-adapter';
 import type { TaxonomyClassifier } from '@/modules/processing/classifier/types';
 import type { GapRecoveryProvider } from '@/modules/processing/gap-recovery';
 import { ProcessingJobService } from '@/modules/processing/service';
-import {
-  type ExtractorWorkerClient,
-  WorkerExtractionError,
-} from '@/modules/processing/worker-client';
+import type { ExtractorWorkerClient } from '@/modules/processing/worker-client';
 import { createIsolatedTestDatabase } from '@/server/db';
 import { integrationUsageEvents, users } from '@/server/db/schema';
 import { seedCanonicalTaxonomy } from '@/server/db/seeds/canonical-taxonomy';
@@ -61,7 +58,14 @@ function make48of50Fixtures() {
   const gapWindows = [
     {
       missing_numbers: [19, 20],
-      text_window: '19 Enunciado recuperado da 19... (A) A19 ... 20 Enunciado recuperado da 20...',
+      pages: [1],
+      text_window: [
+        '--- PÁGINA 1 ---',
+        ...[19, 20].flatMap((n) => [
+          `${n}. Enunciado recuperado da ${n} com IA.`,
+          ...[...'ABCDE'].map((key) => `(${key}) ${key}${n}`),
+        ]),
+      ].join('\n'),
     },
   ];
   return { questions48, key50, gapWindows };
@@ -224,7 +228,7 @@ describe('AI Gap Recovery + Stepper em Cascata (Vitest + PGlite)', () => {
     expect(steps?.CLASSIFY?.status).toBe('COMPLETED');
   });
 
-  it('aborta em INCOMPLETE_EXTRACTION sem classificar se resgate recuperar apenas 1 de 2 lacunas', async () => {
+  it('preserva rascunho de OCR e bloqueia nota final até preencher a questão que a IA não verificou', async () => {
     const storage = createMemoryStorage();
     const { questions48, key50, gapWindows } = make48of50Fixtures();
 
@@ -233,6 +237,7 @@ describe('AI Gap Recovery + Stepper em Cascata (Vitest + PGlite)', () => {
         ok: true,
         board: 'CESGRANRIO',
         evaluation_mode: 'SINGLE_CHOICE',
+        ocr_applied: true,
         expected_questions_from_cover: 50,
         gap_windows: gapWindows,
         questions: questions48,
@@ -259,8 +264,19 @@ describe('AI Gap Recovery + Stepper em Cascata (Vitest + PGlite)', () => {
           {
             n: 19,
             questionType: 'SINGLE_CHOICE' as const,
-            statement: 'Apenas a 19 foi recuperada.',
-            alternatives: [['A', 'A'], ['B', 'B'], ['C', 'C'], ['D', 'D']] as Array<
+            statement: 'Enunciado recuperado da 19 com IA.',
+            alternatives: [...'ABCDE'].map((key) => [key, `${key}19`]) as Array<
+              [string, string | null]
+            >,
+            sharedMaterialHint: null,
+            cleanedPreviousStem: 'Alteração proposta sem comprovação.',
+            recoveredByAi: true as const,
+          },
+          {
+            n: 20,
+            questionType: 'SINGLE_CHOICE' as const,
+            statement: 'Enunciado inventado sem correspondência com o documento.',
+            alternatives: [...'ABCDE'].map((key) => [key, `${key}20`]) as Array<
               [string, string | null]
             >,
             sharedMaterialHint: null,
@@ -303,15 +319,10 @@ describe('AI Gap Recovery + Stepper em Cascata (Vitest + PGlite)', () => {
       contentType: 'application/pdf',
     });
 
-    let err: unknown;
-    try {
-      await svc.startJob(userId, created.job.id);
-    } catch (caught) {
-      err = caught;
-    }
-
-    expect(err).toBeInstanceOf(WorkerExtractionError);
-    const diag = (err as WorkerExtractionError).diagnostics;
+    const ready = await svc.startJob(userId, created.job.id);
+    expect(ready.status).toBe('READY_FOR_REVIEW');
+    expect(ready.progressJson.scorePreview?.isPartial).toBe(true);
+    const diag = ready.progressJson.diagnostics;
     expect(diag?.stage).toBe('INCOMPLETE_EXTRACTION');
     expect(diag?.extracted_count).toBe(49);
     expect(diag?.recovered_by_ai_count).toBe(1);
@@ -324,8 +335,37 @@ describe('AI Gap Recovery + Stepper em Cascata (Vitest + PGlite)', () => {
     expect(diag?.gap_recovery_debug?.window_details[0]?.text_window_chars).toBeGreaterThan(10);
     expect(classifySpy).not.toHaveBeenCalled();
 
-    const saved = await svc.getJobForUser(userId, created.job.id);
-    expect(saved?.progressJson?.steps?.EXTRACT_EXAM?.status).toBe('FAILED');
+    const draft = compactV2ImportSchema.parse(ready.draftPayloadJson);
+    expect(draft.questions).toHaveLength(50);
+    expect(draft.questions.find((q) => q.n === 18)?.s).toBe('Questão 18 extraída pelo Python.');
+    expect(draft.questions.find((q) => q.n === 19)?.p).toEqual([1]);
+    expect(draft.questions.find((q) => q.n === 20)?.s).toBe('Enunciado pendente de conferência.');
+    await expect(svc.commitJob(userId, created.job.id)).rejects.toThrow(/pendência/);
+    await expect(svc.exportJobDraft(userId, created.job.id)).rejects.toThrow(/antes de exportar/);
+
+    await svc.updateAnswers(userId, created.job.id, {
+      mode: 'MANUAL',
+      answers: key50.map(({ n, value }) => ({ n, status: 'ANSWERED' as const, value })),
+    });
+    const stillPending = await svc.resolveHumanDoubts(userId, created.job.id, {
+      resolutions: [{ doubtId: 'missing-exam-20', target: 'USER_ANSWER', questionNumber: 20, value: 'E' }],
+    });
+    expect(stillPending.scorePreview.isPartial).toBe(true);
+    expect(stillPending.scorePreview.netScore).toBe(49);
+    const reviewed = await svc.updateDraft(userId, created.job.id, {
+      questions: [{
+        n: 20,
+        s: 'Enunciado conferido diretamente no caderno.',
+        a: [...'ABCDE'].map((key): [string, string] => [key, `Alternativa conferida ${key}.`]),
+      }],
+    });
+    expect(reviewed.progressJson.scorePreview).toMatchObject({ isPartial: false, netScore: 50 });
+    expect(reviewed.progressJson.doubtItems?.find((d) => d.id === 'missing-exam-20')).toMatchObject({
+      resolved: true,
+      resolvedBy: 'HUMAN',
+    });
+    const exported = await svc.exportJobDraft(userId, created.job.id);
+    expect(exported.payload.questions[19]?.u.value).toBe('E');
   });
 
   it('preserva histórico de substeps durante o polling de OCR no caderno e no gabarito', async () => {

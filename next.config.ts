@@ -43,7 +43,13 @@ const PRIVATE_PREFIXES = [
   '/simulator',
 ];
 
+const devDistDir =
+  process.env.NODE_ENV === 'development' && process.env.NEXT_DIST_DIR?.startsWith('.tmp/')
+    ? process.env.NEXT_DIST_DIR
+    : undefined;
+
 const nextConfig: NextConfig = {
+  ...(devDistDir ? { distDir: devDistDir } : {}),
   poweredByHeader: false,
   reactStrictMode: true,
   serverExternalPackages: ['@electric-sql/pglite'],

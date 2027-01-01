@@ -51,6 +51,15 @@ def test_build_gap_windows_empty_when_no_missing_questions() -> None:
     assert build_gap_windows("Qualquer texto", [{"n": 1, "s": "Q1", "a": []}], []) == []
 
 
+def test_ocr_gap_without_text_does_not_send_unrelated_pages() -> None:
+    questions = [
+        {"n": 13, "s": "Questão anterior", "p": [4]},
+        {"n": 15, "s": "Questão posterior", "p": [4]},
+    ]
+    pages = ["Texto de outra página", "", "", ""]
+    assert build_gap_windows(pages[0], questions, [14], pages_clean_text=pages) == []
+
+
 def test_build_gap_windows_separates_distant_pages() -> None:
     pages_clean = [
         "1 Q1\n2 Q2 perdida\n3 Q3",

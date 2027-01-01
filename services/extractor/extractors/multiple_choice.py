@@ -32,7 +32,7 @@ QUESTION_START_RE = re.compile(
     r"0?(\d{1,3})\s+)(.*)$",
     re.IGNORECASE,
 )
-BARE_QUESTION_NUM_RE = re.compile(r"^0?(\d{1,3})$")
+BARE_QUESTION_NUM_RE = re.compile(r"^0?(\d{1,3})(?:\.)?$")
 
 # Reconhece inicio sem ponto quando seguido de letra maiuscula (ex.: "30 Com relação...")
 NO_DOT_CAPITAL_START_RE = re.compile(r"^[A-ZÁÉÍÓÚÂÊÔÃÕÇ]")
@@ -204,14 +204,17 @@ def _extract_pages_lines(pdf_path: str | Path) -> list[tuple[int, list[str]]]:
 
             page_lines: list[str] = []
             for seg in ordered_segments:
-                # Agrupa palavras em linhas horizontais (tolerancia 4pt)
-                rows: dict[int, list[dict[str, Any]]] = {}
-                for w in seg:
-                    yb = round(float(w["top"]) / 4.0) * 4
-                    rows.setdefault(yb, []).append(w)
-                for yb in sorted(rows.keys()):
+                # Uma diferença pequena de altura não deve separar o número do enunciado
+                # só porque as palavras caíram em lados opostos da fronteira de um múltiplo de 4.
+                rows: list[list[dict[str, Any]]] = []
+                for word in sorted(seg, key=lambda item: float(item["top"])):
+                    if rows and float(word["top"]) - float(rows[-1][0]["top"]) <= 3:
+                        rows[-1].append(word)
+                    else:
+                        rows.append([word])
+                for row in rows:
                     raw_line = " ".join(
-                        w["text"] for w in sorted(rows[yb], key=lambda item: float(item["x0"]))
+                        w["text"] for w in sorted(row, key=lambda item: float(item["x0"]))
                     ).strip()
                     line = sanitize_exam_text(raw_line)
                     if line and not _is_noise_line(line):
@@ -363,7 +366,15 @@ def extract_mc_exam_from_pages(
                     )
                     # Nunca corta uma questao no meio antes de ler pelo menos a alternativa A/B (a menos que seja Q+1 exato apos D/E)
                     current_has_alts = current_q_num is None or len(current_alts) >= 3 or current_alt_letter in ("D", "E")
-                    if 1 <= q_num <= 300 and is_expected_next and current_has_alts:
+                    next_line = next(
+                        (probe.strip() for probe in lines[line_idx + 1 :] if probe.strip()), ""
+                    )
+                    if (
+                        1 <= q_num <= 300
+                        and is_expected_next
+                        and current_has_alts
+                        and (not line.endswith(".") or bool(NO_DOT_CAPITAL_START_RE.match(next_line)))
+                    ):
                         if in_material:
                             flush_material()
                         flush_question()

@@ -86,7 +86,7 @@ VUNESP_SAMPLE_PAGES = [
 ]
 
 
-@pytest.mark.parametrize("separator", [". ", "."])
+@pytest.mark.parametrize("separator", [". ", ".", "split-line"])
 def test_searchable_ocr_preserves_questions_at_top_of_both_columns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, separator: str
 ) -> None:
@@ -105,9 +105,13 @@ def test_searchable_ocr_preserves_questions_at_top_of_both_columns(
     })
     lines = []
     for number, x in [(1, 12), (2, 310)]:
-        lines.append(
-            f"BT /F1 9 Tf {x} 823 Td ({number:02}{separator}Assinale a alternativa correta:) Tj ET"
-        )
+        if separator == "split-line":
+            lines.append(f"BT /F1 9 Tf {x} 823 Td ({number:02}.) Tj ET")
+            lines.append(f"BT /F1 9 Tf {x} 810 Td (Assinale a alternativa correta:) Tj ET")
+        else:
+            lines.append(
+                f"BT /F1 9 Tf {x} 823 Td ({number:02}{separator}Assinale a alternativa correta:) Tj ET"
+            )
         for index, option in enumerate("ABCDE"):
             y = 790 - index * 20
             lines.append(rf"BT /F1 9 Tf {x} {y} Td ({option}\) Alternativa de teste {option}.) Tj ET")

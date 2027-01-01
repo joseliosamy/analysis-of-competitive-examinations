@@ -77,6 +77,7 @@ export interface GapRecoveryWindowDebugJson {
 
 export interface GapRecoveryDebugJson {
   windows_sent: number;
+  status?: 'NO_SOURCE' | 'NOT_CONFIGURED' | 'QUOTA_BLOCKED' | 'ATTEMPTED';
   window_details: GapRecoveryWindowDebugJson[];
 }
 
@@ -179,6 +180,7 @@ export interface ProcessingProgressJson {
     reason: string;
     excerpt: string | null;
     suggestedValue: string | null;
+    validOptions?: string[];
     resolved: boolean;
     resolvedBy?: 'AUTO' | 'AI_VERIFIED' | 'HUMAN' | null;
     requiresHumanReview: boolean;

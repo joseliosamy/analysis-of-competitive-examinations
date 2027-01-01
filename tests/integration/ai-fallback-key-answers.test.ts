@@ -56,7 +56,7 @@ describe('Fallback IA: Gabarito (KEY_RECOVERY), Folha (ANSWERS_RECOVERY), Q#19 e
     await handle.close();
   });
 
-  it('recupera gabarito (3/4->4/4), folha com OCR+IA, valida Q#3 sem opcoes (1 retry) e mantem ordem cronologica dos substeps', async () => {
+  it('recupera gabarito e folha, encaminha questão sem alternativas para revisão e preserva a ordem das etapas', async () => {
     const storage = createMemoryStorage();
     let gapCalls = 0;
 
@@ -91,7 +91,7 @@ describe('Fallback IA: Gabarito (KEY_RECOVERY), Folha (ANSWERS_RECOVERY), Q#19 e
           },
           expected_questions_from_cover: 4,
           gap_windows: [
-            { missing_numbers: [3], pages: [2], text_window: '3 Enunciado completo da questao 3...' },
+            { missing_numbers: [3], pages: [2], text_window: '3. Enunciado recuperado da questão 3' },
           ],
           questions: [1, 2, 4].map((n) => ({
             n,
@@ -157,7 +157,6 @@ describe('Fallback IA: Gabarito (KEY_RECOVERY), Folha (ANSWERS_RECOVERY), Q#19 e
     const fakeGapRecovery: GapRecoveryProvider = {
       recoverGapBatch: async ({ missingNumbers }) => {
         gapCalls += 1;
-        // 1a tentativa retorna Q#3 SEM alternativas (<2); 2a tentativa focada continua sem alternativas
         return {
           questions: missingNumbers.map((n) => ({
             n,
@@ -260,8 +259,10 @@ describe('Fallback IA: Gabarito (KEY_RECOVERY), Folha (ANSWERS_RECOVERY), Q#19 e
     const finalJob = await svc.startJob(userId, created.job.id);
     expect(finalJob.status).toBe('READY_FOR_REVIEW');
 
-    // Q#3 teve 1 retry focado (total 2 chamadas) e nao quebrou o draft
-    expect(gapCalls).toBe(2);
+    expect(gapCalls).toBe(1);
+    expect(finalJob.progressJson.doubtItems).toContainEqual(
+      expect.objectContaining({ questionNumber: 3, kind: 'MISSING_QUESTION_NUMBER', resolved: false }),
+    );
     const draft = finalJob.draftPayloadJson as {
       questions: Array<{ n: number; a: unknown; g: { value: string | null }; u: { value: string | null } }>;
       validation: { review_required: number[] };

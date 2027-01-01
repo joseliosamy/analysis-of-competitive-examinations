@@ -16,27 +16,22 @@ Plataforma web de diagnóstico analítico de desempenho em provas e simulados de
 
 - **Node.js:** `22 LTS` (consulte `.nvmrc`)
 - **npm:** `10+` *(no Windows PowerShell 5.1 com ExecutionPolicy restrita, utilize `npm.cmd`)*
+- **Python:** `3.12` para o extrator de provas
 
 ## Início Rápido Local
 
-```bash
-# 1. Instalar dependencias
-npm install
-
-# 2. Configurar variaveis de ambiente locais
-cp .env.example .env.local
-# Preencha DATABASE_URL (Neon dev pooled) e demais variaveis quando disponiveis
-
-# 3. Iniciar servidor de desenvolvimento
-npm run dev
+```bat
+npm.cmd ci
+npm.cmd run dev:local
 ```
 
-A aplicação ficará disponível em `http://localhost:3000` e o diagnóstico de saúde em `http://localhost:3000/api/health`.
+Use `npm.cmd ci` na primeira instalação. Em macOS e Linux, use `npm` no lugar de `npm.cmd`. O perfil local inicia a aplicação e o extrator. A aplicação fica em `http://localhost:3000`. Consulte o [guia de desenvolvimento local](docs/architecture/DESENVOLVIMENTO_LOCAL.md) para detalhes do banco, dos arquivos e dos testes de correção.
 
 ## Scripts Disponíveis
 
 | Comando | Finalidade |
 | --- | --- |
+| `npm run dev:local` | Inicia Next.js, extrator Python e banco local para desenvolvimento |
 | `npm run dev` | Inicia o servidor Next.js local |
 | `npm run build` | Executa o build de produção |
 | `npm run start` | Sobe o servidor de produção após build |

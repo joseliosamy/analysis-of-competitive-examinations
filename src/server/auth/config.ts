@@ -17,10 +17,17 @@ export function createAuthInstance(db: AppDatabase) {
   const isVercelPreview = process.env.VERCEL_ENV === 'preview';
 
   const effectiveBaseUrl = isVercelPreview && vercelUrl ? vercelUrl : publicEnv.NEXT_PUBLIC_APP_URL;
+  const appUrl = new URL(publicEnv.NEXT_PUBLIC_APP_URL);
+  const alternateLocalOrigin =
+    serverEnv.NODE_ENV === 'development' &&
+    appUrl.protocol === 'http:' &&
+    (appUrl.hostname === 'localhost' || appUrl.hostname === '127.0.0.1')
+      ? `http://${appUrl.hostname === 'localhost' ? '127.0.0.1' : 'localhost'}${appUrl.port ? `:${appUrl.port}` : ''}`
+      : null;
 
   const trustedOrigins = Array.from(
     new Set(
-      [publicEnv.NEXT_PUBLIC_APP_URL, vercelUrl, vercelProductionUrl].filter(
+      [publicEnv.NEXT_PUBLIC_APP_URL, alternateLocalOrigin, vercelUrl, vercelProductionUrl].filter(
         (origin): origin is string => Boolean(origin),
       ),
     ),

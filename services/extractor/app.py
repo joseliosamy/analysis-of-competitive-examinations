@@ -41,6 +41,13 @@ from ocr_space import (
     ocr_selected_pages_with_ocr_space,
     sanitize_exam_text,
 )
+from sheet_privacy import (
+    NEUTRAL_CROP_FILENAME,
+    build_sanitized_external_payload,
+    decode_sheet_to_bgr,
+    deskew_bgr,
+    sanitize_ocr_text_for_answers,
+)
 
 MULTIPLE_CHOICE_BOARDS = {"FGV", "FCC", "VUNESP", "CESGRANRIO", "GENERIC_MC", "SINGLE_CHOICE"}
 OCR_REVIEW_WARNING = (
@@ -273,8 +280,6 @@ def build_gap_windows(
                 if page_txt:
                     parts.append(f"--- PÁGINA {pnum} ---\n{page_txt}")
             combined = "\n\n".join(parts).strip()
-            if not combined and full_clean_text.strip():
-                combined = full_clean_text[:max_window_chars].strip()
             if len(combined) > max_window_chars:
                 combined = combined[:max_window_chars]
             if combined:
@@ -285,8 +290,7 @@ def build_gap_windows(
                         "text_window": combined,
                     }
                 )
-        if windows:
-            return windows
+        return windows
 
     # 2. Fallback sem page_number: inclui o texto INTEIRO de q-1 até o final de q+1 (nunca vazio)
     base_text = (full_clean_text or "").strip()
@@ -703,25 +707,26 @@ def _run_exam_extraction(
         )
         context_snippets = _build_context_snippets(questions, missing_for_snippets)
 
-        # Separa o texto limpo por página (1..N) para montar janelas inteiras nas lacunas
-        from ocr_space import sanitize_exam_text as _sanitize_text
-
         pages_clean_text: list[str] = []
-        if clean_ocr_text:
-            raw_split = clean_ocr_text.split("\f") if "\f" in clean_ocr_text else [clean_ocr_text]
-            pages_clean_text = [_sanitize_text(p) for p in raw_split]
-        elif missing_for_snippets:
-            if native_pages_clean_text:
+        if missing_for_snippets:
+            if clean_ocr_text is not None:
+                # Mantém o índice de páginas vazias, inclusive a primeira e a última.
+                pages_clean_text = [sanitize_exam_text(p) for p in clean_ocr_text.split("\f")]
+            elif effective_path == tmp_path:
                 pages_clean_text = native_pages_clean_text
             else:
                 try:
-                    import pdfplumber as _pdfp
-
-                    with _pdfp.open(effective_path) as _pdf:
-                        for _p in _pdf.pages:
-                            pages_clean_text.append(_sanitize_text(_p.extract_text() or ""))
+                    pages_clean_text = list(inspect_pdf_text_stats(effective_path)["pages_clean_text"])
                 except Exception:
                     pages_clean_text = []
+                parsed_text = (ocr_stats or {}).get("parsed_text")
+                if isinstance(parsed_text, str):
+                    parsed_pages = [sanitize_exam_text(p) for p in parsed_text.split("\f")]
+                    if len(parsed_pages) == pages_total:
+                        searchable_pages = pages_clean_text if len(pages_clean_text) == pages_total else [""] * pages_total
+                        pages_clean_text = [
+                            searchable or parsed for searchable, parsed in zip(searchable_pages, parsed_pages)
+                        ]
 
         full_clean_text = "\n\n".join(c for c in pages_clean_text if c) or (clean_ocr_text or "")
 
@@ -1287,19 +1292,29 @@ def _run_sheet_ocr_fallback(
     mime_type: str,
     suffix: str,
     allow_ocr: bool,
+    *,
+    structure_known: bool = False,
+    uncertain_numbers: list[int] | None = None,
+    row_boxes: dict[int, tuple[int, int, int, int]] | None = None,
 ) -> dict[str, Any]:
-    """Extrai texto limpo da folha de respostas (PDF ou imagem) usando pdfplumber ou OCR.space."""
+    """Extrai texto sanitizado da folha de respostas aplicando Decisão 27 (envio mínimo sem PII).
+
+    Nunca envia o cartão original, o nome original do arquivo, metadados EXIF/PDF ou cabeçalhos
+    identificáveis ao OCR.space. Quando a separação segura falhar, bloqueia o envio externo.
+    """
+    _ = file_name  # Proibido encaminhar nome original do arquivo do candidato (Decisão 27)
     if suffix == ".pdf":
         tmp_pdf = _write_temp_file(raw, suffix=".pdf")
-        ocr_pdf: Path | None = None
         try:
             clean_text = ""
             try:
                 import pdfplumber as _pdfp
 
                 with _pdfp.open(tmp_pdf) as _pdf:
-                    clean_text = sanitize_exam_text(
-                        "\n\n".join((_p.extract_text() or "") for _p in _pdf.pages)
+                    clean_text = sanitize_ocr_text_for_answers(
+                        sanitize_exam_text(
+                            "\n\n".join((_p.extract_text() or "") for _p in _pdf.pages)
+                        )
                     )
             except Exception:
                 clean_text = ""
@@ -1311,60 +1326,44 @@ def _run_sheet_ocr_fallback(
                     "ocr_pages_used": 0,
                     "ocr_requests_used": 0,
                     "ocr_text": clean_text[:30000],
+                    "privacy_sanitized": True,
                 }
-
-            if not allow_ocr:
-                return {
-                    "ocr_applied": False,
-                    "ocr_provider": "ocr_space",
-                    "ocr_pages_used": 0,
-                    "ocr_requests_used": 0,
-                    "ocr_text": clean_text[:30000] if clean_text else None,
-                    "ocr_error": OCR_BLOCKED_DETAIL,
-                }
-
-            stats = inspect_pdf_text_stats(tmp_pdf)
-            ocr_pdf = _write_temp_file(b"", suffix="-sheet-ocr.pdf")
-            ocr_stats = ocr_pdf_with_ocr_space(
-                tmp_pdf,
-                ocr_pdf,
-                chars_before_ocr=int(stats["total_chars"]),
-                pages_total=int(stats["pages_total"]),
-                corrupted_font_detected=bool(stats.get("corrupted_font_detected", False)),
-            )
-            parsed = str(ocr_stats.get("parsed_text") or "").strip()
-            if not parsed:
-                try:
-                    import pdfplumber as _pdfp
-
-                    with _pdfp.open(ocr_pdf) as _pdf:
-                        parsed = sanitize_exam_text(
-                            "\n\n".join((_p.extract_text() or "") for _p in _pdf.pages)
-                        )
-                except Exception:
-                    parsed = ""
-            return {
-                "ocr_applied": True,
-                "ocr_provider": "ocr_space",
-                "ocr_pages_used": int(ocr_stats.get("pages_processed", 0)),
-                "ocr_requests_used": int(ocr_stats.get("requests_used", 0)),
-                "ocr_text": parsed[:30000] if parsed else None,
-            }
-        except Exception as exc:
-            return {
-                "ocr_applied": False,
-                "ocr_provider": "ocr_space",
-                "ocr_pages_used": 0,
-                "ocr_requests_used": 0,
-                "ocr_text": None,
-                "ocr_error": str(exc),
-            }
         finally:
             tmp_pdf.unlink(missing_ok=True)
-            if ocr_pdf is not None:
-                ocr_pdf.unlink(missing_ok=True)
 
-    # Imagem (JPG/PNG/WEBP)
+    # Decisão 27: gerar recorte novo, sem metadados, apenas das áreas permitidas
+    try:
+        bgr = decode_sheet_to_bgr(raw, mime_type=mime_type)
+        upright, _ = deskew_bgr(bgr)
+        payload = build_sanitized_external_payload(
+            upright,
+            structure_known=structure_known,
+            uncertain_numbers=list(uncertain_numbers or []),
+            row_boxes=row_boxes,
+        )
+    except Exception as exc:
+        return {
+            "ocr_applied": False,
+            "ocr_provider": None,
+            "ocr_pages_used": 0,
+            "ocr_requests_used": 0,
+            "ocr_text": None,
+            "privacy_sanitized": False,
+            "ocr_error": f"Falha ao isolar grade sem dados pessoais: {exc}",
+        }
+
+    if not payload.should_send or payload.image_bytes is None:
+        return {
+            "ocr_applied": False,
+            "ocr_provider": None,
+            "ocr_pages_used": 0,
+            "ocr_requests_used": 0,
+            "ocr_text": None,
+            "privacy_sanitized": payload.safe_separation,
+            "privacy_blocked": not payload.safe_separation,
+            "privacy_reason": payload.reason,
+        }
+
     if not allow_ocr:
         return {
             "ocr_applied": False,
@@ -1372,16 +1371,24 @@ def _run_sheet_ocr_fallback(
             "ocr_pages_used": 0,
             "ocr_requests_used": 0,
             "ocr_text": None,
+            "privacy_sanitized": True,
             "ocr_error": OCR_BLOCKED_DETAIL,
         }
     try:
-        ocr_stats = ocr_image_with_ocr_space(raw, file_name=file_name, mime_type=mime_type)
+        ocr_stats = ocr_image_with_ocr_space(
+            payload.image_bytes,
+            file_name=NEUTRAL_CROP_FILENAME,
+            mime_type="image/png",
+        )
+        sanitized_text = sanitize_ocr_text_for_answers(str(ocr_stats.get("parsed_text") or ""))
         return {
             "ocr_applied": True,
             "ocr_provider": "ocr_space",
             "ocr_pages_used": int(ocr_stats.get("pages_processed", 1)),
             "ocr_requests_used": int(ocr_stats.get("requests_used", 1)),
-            "ocr_text": str(ocr_stats.get("parsed_text") or "")[:30000] or None,
+            "ocr_text": sanitized_text[:30000] or None,
+            "privacy_sanitized": True,
+            "external_crop_mode": payload.mode,
         }
     except Exception as exc:
         return {
@@ -1390,6 +1397,7 @@ def _run_sheet_ocr_fallback(
             "ocr_pages_used": 0,
             "ocr_requests_used": 0,
             "ocr_text": None,
+            "privacy_sanitized": True,
             "ocr_error": str(exc),
         }
 
@@ -1509,11 +1517,44 @@ async def extract_omr(
                 **ocr_info,
             }
 
-        has_unreadable = any(it["status"] == "UNREADABLE" for it in items)
+        unreadable_nums = [int(it["n"]) for it in items if it["status"] == "UNREADABLE"]
+        has_unreadable = len(unreadable_nums) > 0
+        row_boxes: dict[int, tuple[int, int, int, int]] = {}
+        if has_unreadable:
+            try:
+                bgr_tmp = decode_sheet_to_bgr(raw, mime_type=mime_type)
+                h_tmp, w_tmp = bgr_tmp.shape[:2]
+                for n_unc in unreadable_nums:
+                    col_idx = (n_unc - 1) // 30
+                    row_idx = (n_unc - 1) % 30
+                    cx0 = int(w_tmp * (col_idx * 0.25))
+                    cx1 = int(w_tmp * ((col_idx + 1) * 0.25))
+                    cy0 = int(h_tmp * (0.04 + (row_idx / 30.0) * 0.92))
+                    cy1 = min(h_tmp, cy0 + max(18, int(h_tmp / 28)))
+                    row_boxes[n_unc] = (cx0, cy0, cx1, cy1)
+            except Exception:
+                row_boxes = {}
+
         ocr_info = (
-            _run_sheet_ocr_fallback(raw, file_name, mime_type, suffix, effective_allow_ocr)
+            _run_sheet_ocr_fallback(
+                raw,
+                file_name,
+                mime_type,
+                suffix,
+                effective_allow_ocr,
+                structure_known=True,
+                uncertain_numbers=unreadable_nums,
+                row_boxes=row_boxes,
+            )
             if has_unreadable
-            else {"ocr_applied": False, "ocr_provider": None, "ocr_pages_used": 0, "ocr_requests_used": 0, "ocr_text": None}
+            else {
+                "ocr_applied": False,
+                "ocr_provider": None,
+                "ocr_pages_used": 0,
+                "ocr_requests_used": 0,
+                "ocr_text": None,
+                "privacy_sanitized": True,
+            }
         )
 
         return {

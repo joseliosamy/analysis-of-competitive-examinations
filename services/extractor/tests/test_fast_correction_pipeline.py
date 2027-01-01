@@ -21,6 +21,37 @@ EXAM_PDF = FIXTURES_DIR / "pv_objetiva_tecn_seguro_social_cad_alga.pdf"
 KEY_PDF = FIXTURES_DIR / "gab_definitivo_alga.pdf"
 
 
+def test_searchable_full_ocr_supplies_gap_windows_from_processed_pages(tmp_path: Path) -> None:
+    source = tmp_path / "scanned.pdf"
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=595, height=842)
+    writer.write(source)
+
+    def question(n: int) -> str:
+        return (
+            f"{n:02}. Assinale a alternativa correta neste caderno de teste.\n"
+            + "\n".join(f"({letter}) Alternativa de teste {letter}." for letter in "ABCDE")
+        )
+
+    pages = [question(1), "TRECHO UNICO DA PAGINA DIGITALIZADA", question(3)]
+
+    def searchable_ocr(_source: Path, target: Path, **_kwargs: object) -> dict[str, int]:
+        build_text_fallback_pdf(pages, target)
+        return {"pages_processed": 3, "requests_used": 1, "chars_after_ocr": sum(map(len, pages))}
+
+    with patch("app.ocr_pdf_with_ocr_space", side_effect=searchable_ocr):
+        result = _run_exam_extraction(source.read_bytes(), expected_questions=3, board_hint="AUTO")
+
+    assert result["ocr_fallback_used"] is None
+    assert result["missing_numbers"] == [2]
+    assert [q["page_number"] for q in result["questions"]] == [1, 3]
+    [window] = result["gap_windows"]
+    assert window["missing_numbers"] == [2]
+    assert window["pages"] == [1, 2, 3]
+    assert "--- PÁGINA 2 ---\nTRECHO UNICO DA PAGINA DIGITALIZADA" in window["text_window"]
+
+
 def test_short_digital_key_uses_native_text_without_ocr(tmp_path: Path) -> None:
     short_key_pdf = tmp_path / "short_key.pdf"
     build_text_fallback_pdf(["1 C 2 E"], short_key_pdf)
