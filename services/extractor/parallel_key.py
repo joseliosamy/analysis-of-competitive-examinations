@@ -67,6 +67,7 @@ class Candidate:
     weights: tuple[float, ...] = ()
     version: str = ""
     code: str = ""
+    group: str = ""
 
 
 def choice(raw: str) -> str:
@@ -155,10 +156,52 @@ def _parallel_columns(text: str, page: int) -> list[Candidate]:
             for v, col in zip(versions, columns)]
 
 
-def parse_page(text: str, page: int, language_block: int | None = None) -> list[Candidate]:
+_VERSION_ONLY_HEADING = re.compile(
+    r"^(?:PROVA (?:TIPO )?[A-Z0-9]+|VERSAO \d+|GABARITO \d+|PROVA DE GABARITO TIPO \d+)$"
+)
+_GROUP_NOISE_LINE = re.compile(
+    r"^(?:PCIMARKPCI\b|INSTITUTO\b|SIBS\b|FONE:|PAGINA\s+\d+|PREFEITURA\b|SECRETARIA\b|"
+    r"ESCOLA\b|SELECAO\s+PUBLICA\b|CONCURSO\s+PUBLICO\b|GABARITOS?\s+(?:DEFINITIV|PRELIMINAR|OFICIA)|"
+    r"\(?GABARITOS?\s+DIVULGADOS|WWW\.|LEGENDA:|#\s+QUESTAO|X\s+GABARITO|BRASILIA|COORDENACAO\b|"
+    r"PROVA\s+APLICADA|AREA\s+PROFISSIONAL|SAUDE\s*-?\s*\d{4})"
+)
+
+
+def _extract_group_heading_before(chunk: str) -> str:
+    """Extracts a multi-line cargo/profession header that precedes a version-only heading (e.g. IADES)."""
+    raw_lines = [ln.strip() for ln in chunk.splitlines() if ln.strip()]
+    kept: list[str] = []
+    for ln in reversed(raw_lines):
+        # Stop as soon as we hit an answer row or number row from the previous table
+        if re.fullmatch(r"\d{1,3}(?: \d{1,3})+", ln) or ROW.fullmatch(ln) or PAIR.fullmatch(ln):
+            break
+        if _GROUP_NOISE_LINE.match(ln) or _VERSION_ONLY_HEADING.match(ln):
+            if kept:
+                break
+            continue
+        if len(ln) <= 3:
+            continue
+        kept.append(ln)
+        if len(kept) >= 4:
+            break
+    if not kept:
+        return ""
+    candidate = " ".join(reversed(kept))
+    # Only treat as a cargo/profession group when it contains a cargo separator or numeric code
+    if " - " in candidate or re.search(r"\(\d{3}\)", candidate):
+        return candidate
+    return ""
+
+
+def _parse_page_with_group(
+    text: str,
+    page: int,
+    language_block: int | None = None,
+    active_group: str = "",
+) -> tuple[list[Candidate], str]:
     columns = _parallel_columns(text, page)
     if columns:
-        return columns
+        return columns, active_group
     # FCC PDFs can list the two job titles before either table in text order.
     # The caller restores physical line order for that layout.
     if re.search(r"(?m)^GABARITO *\n(?:[A-E] *\n){5,}", text):
@@ -171,29 +214,60 @@ def parse_page(text: str, page: int, language_block: int | None = None) -> list[
         if len(nums) != len(vals):
             raise ReviewRequired("Colunas incompletas.")
         label = text.split(groups[0])[0].strip().splitlines()[-3]
-        return [Candidate(label.strip(), _ordered([(int(n), v) for n, v in zip(nums, vals)]), page)]
+        return [Candidate(label.strip(), _ordered([(int(n), v) for n, v in zip(nums, vals)]), page)], active_group
 
     heads = list(HEADING.finditer(text))
     sections = [(m.start(), heads[i + 1].start() if i + 1 < len(heads) else len(text))
                 for i, m in enumerate(heads)] or [(0, len(text))]
     results = []
+    current_group = active_group
+    prev_start = 0
     for start, end in sections:
+        preamble = text[prev_start:start]
+        prev_start = start
         part = text[start:end]
+        raw_label = part.partition("\n")[0].strip()
+        if _VERSION_ONLY_HEADING.fullmatch(raw_label):
+            found_group = _extract_group_heading_before(preamble)
+            if found_group:
+                current_group = found_group
+        else:
+            current_group = ""
+
         answers, weights = parse_rows(part, language_block)
         if not answers:
             continue
-        label = part.splitlines()[0].strip()
+        label = raw_label
         if not heads:
             first_row = re.search(r"(?m)^1(?: 2|\n[A-E*]\n)", part)
             if first_row:
                 label = part[:first_row.start()].strip().split("\n")[-1]
-        match = re.search(r"\b(?:TIPO|GABARITO|VERSAO|PROVA) +([A-Z]|\d+)\b", label)
+        if current_group and _VERSION_ONLY_HEADING.fullmatch(label):
+            label = f"{current_group} - {label}"
+        match = re.search(r"\b(?:TIPO|GABARITO|VERSAO|PROVA) +([A-Z]|\d+)\b", raw_label or label)
         if not match:
             match = re.search(r" - (\d+)$", label)
         version = match[1] if match else ""
         code = re.search(r"^(?:CARGO OU OPCAO:? )?([A-Z]{1,2}\d{2}|\d{1,3})\b", label)
-        results.append(Candidate(label, answers, page, weights, version, code[1] if code else ""))
+        results.append(Candidate(
+            label, answers, page, weights, version, code[1] if code else "",
+            current_group if _VERSION_ONLY_HEADING.fullmatch(raw_label) else "",
+        ))
+    return results, current_group
+
+
+def parse_page(text: str, page: int, language_block: int | None = None) -> list[Candidate]:
+    results, _ = _parse_page_with_group(text, page, language_block)
     return results
+
+
+def parse_pages(pages: list[str], language_block: int | None = None) -> list[Candidate]:
+    options: list[Candidate] = []
+    active_group = ""
+    for i, t in enumerate(pages, 1):
+        page_opts, active_group = _parse_page_with_group(t, i, language_block, active_group=active_group)
+        options.extend(o for o in page_opts if o.answers)
+    return options
 
 
 def document_version(cover: str) -> str:
@@ -220,20 +294,34 @@ def select_candidate(options: list[Candidate], cover: str, version: str = "") ->
     numeric = re.search(r"(?m)^(\d{3}) - [A-Z]", cover)
     if numeric and any(len(o.code) == 3 and o.code.isdigit() for o in options):
         options = [o for o in options if o.code == numeric[1]]
+    paren_codes = set(re.findall(r"\((\d{3})\)", cover))
+    coded_groups = [o for o in options if re.search(r"\(\d{3}\)", o.group)]
+    if paren_codes and coded_groups:
+        options = [
+            o for o in coded_groups
+            if paren_codes & set(re.findall(r"\((\d{3})\)", o.group))
+        ]
     group = re.search(r"(?m)^(\d+) A (\d+) - VAGAS", cover)
     if group:
         options = [o for o in options if o.code.isdigit() and int(group[1]) <= int(o.code) <= int(group[2])]
     if len(options) > 1:
         flat = re.sub(r"\W+", " ", cover)
-        matches = []
+        full_matches = []
+        primary_matches = []
         for o in options:
-            role = re.sub(r" - (?:TIPO )?\d+$", "", o.label)
+            role = re.sub(r" - (?:PROVA )?(?:TIPO )?[A-Z0-9]+$", "", o.label)
             role = re.sub(r"^\d+ - ", "", role).split(" - PROMOCAO")[0]
-            needle = re.sub(r"\W+", " ", role).strip()
-            if len(needle) >= 6 and needle in flat:
-                matches.append(o)
-        if matches:
-            options = matches
+            needle_full = re.sub(r"\W+", " ", role).strip()
+            if len(needle_full) >= 6 and needle_full in flat:
+                full_matches.append(o)
+            primary_role = role.split(" - ")[0].strip()
+            needle_primary = re.sub(r"\W+", " ", primary_role).strip()
+            if len(needle_primary) >= 5 and re.search(rf"\b{re.escape(needle_primary)}\b", flat):
+                primary_matches.append(o)
+        if full_matches:
+            options = full_matches
+        elif primary_matches:
+            options = primary_matches
     if not options:
         raise ReviewRequired("Cargo ou versão sem identificação segura.")
     if len({(o.answers, o.weights) for o in options}) != 1:
@@ -448,9 +536,50 @@ _KNOWN_INSTITUTIONS: list[tuple[str, str]] = [
     (r"\bANVISA\b|AGENCIA NACIONAL DE VIGILANCIA SANITARIA", "ANVISA"),
     (r"\bARTESP\b", "ARTESP"),
     (r"\bTRIBUNAL DE JUSTICA DE SAO PAULO\b|\bTJ[- ]?SP\b", "TJ-SP"),
+    (r"\bPREFEITURA DO MUNICIPIO DE SAO PAULO\b|\bPREFEITURA DE SAO PAULO\b", "Prefeitura de São Paulo"),
     (r"\bPREFEITURA MUNICIPAL DE CAMPINAS\b|\bPREFEITURA DE CAMPINAS\b", "Prefeitura de Campinas"),
     (r"\bTRIBUNAL DE CONTAS DO ESTADO DO PARA\b|\bTCE[- ]?PA\b", "TCE-PA"),
 ]
+
+_KNOWN_PROFESSION_ROLES = [
+    "ENFERMAGEM", "ODONTOLOGIA", "FARMACIA", "FISIOTERAPIA", "FONOAUDIOLOGIA",
+    "NUTRICAO", "PSICOLOGIA", "SERVICO SOCIAL", "TERAPIA OCUPACIONAL",
+    "BIOLOGIA", "EDUCACAO FISICA", "MEDICINA", "RECENSEADOR",
+]
+
+
+def _extract_body_discipline_ranges(raw_exam: bytes, count: int) -> list[dict]:
+    """Deterministically extracts discipline ranges like 'LÍNGUA PORTUGUESA / Questões de 1 a 10' from exam pages."""
+    try:
+        all_pages = read_pages(raw_exam, 40)
+    except Exception:
+        return []
+    found: list[tuple[int, int, str]] = []
+    seen_ranges: set[tuple[int, int]] = set()
+    pattern = re.compile(
+        r"(?m)^([A-Z][A-Z /&-]{3,65})\n\s*QUESTOES\s+(?:DE\s+)?0*(\d{1,3})\s+A\s+0*(\d{1,3})\b"
+    )
+    for page_txt in all_pages[1:]:
+        for m in pattern.finditer(page_txt):
+            name_raw = m.group(1).strip()
+            a, b = int(m.group(2)), int(m.group(3))
+            if 1 <= a <= b <= count and (a, b) not in seen_ranges:
+                if _GROUP_NOISE_LINE.match(name_raw):
+                    continue
+                seen_ranges.add((a, b))
+                found.append((a, b, _human_title_case(name_raw)))
+    if not found:
+        return []
+    covered: set[int] = set()
+    for a, b, _ in found:
+        for n in range(a, b + 1):
+            if n in covered:
+                return []
+            covered.add(n)
+    if covered != set(range(1, count + 1)):
+        return []
+    found.sort(key=lambda item: item[0])
+    return [{"name": name, "from": a, "to": b} for a, b, name in found]
 
 _MONTH_MAP = {
     "JANEIRO": "01", "FEVEREIRO": "02", "MARCO": "03", "ABRIL": "04",
@@ -496,8 +625,11 @@ def _extract_deterministic_cover_metadata(cover: str, version: str = "") -> dict
     role_match = re.search(r"(?m)^(?:CARGO|EMPREGO|FUNCAO)\s*[:\-]\s*(.+)$", cover)
     if role_match:
         role = _clean_opt_str(role_match[1].title(), 100)
-    elif re.search(r"\bRECENSEADOR\b", cover):
-        role = "Recenseador"
+    else:
+        for prof in _KNOWN_PROFESSION_ROLES:
+            if re.search(rf"(?m)^\s*{re.escape(prof)}\s*$", cover):
+                role = _human_title_case(prof)
+                break
 
     booklet_parts: list[str] = []
     color = re.search(r"\bPROVA\s+(BRANCA|AMARELA|VERDE|AZUL|ROSA|CINZA|TIPO\s+[A-Z0-9]+|[A-E])\b", cover)
@@ -862,7 +994,7 @@ def read_pair(exam: bytes, key: bytes, *, version: str = "", language_block: int
                 tail = re.match(r"\s*((?:\d+ - [A-EX*#]\s*)+)", pages[i][header.end():])
                 if tail and int(tail[1].split()[0]) > 1:
                     pages[i-1] += "\n" + tail[1]
-        options = [o for i, t in enumerate(pages, 1) for o in parse_page(t, i, language_block) if o.answers]
+        options = parse_pages(pages, language_block)
         selected = select_candidate(options, cover, version or detected)
         provisional_flag = is_provisional(pages[selected.page - 1], pages[0])
 
@@ -926,6 +1058,8 @@ def read_pair(exam: bytes, key: bytes, *, version: str = "", language_block: int
             meta["bookletVersion"] = vis_ver
         if isinstance(vis_year, int) and 1980 <= vis_year <= 2100:
             meta["examYear"] = vis_year
+    if not cover_disciplines and not exam_unusable:
+        cover_disciplines = _extract_body_discipline_ranges(exam, count)
     meta["disciplines"] = cover_disciplines
     meta["weightsFromCover"] = weights_from_cover
 

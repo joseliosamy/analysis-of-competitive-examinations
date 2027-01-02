@@ -65,6 +65,22 @@ const alesc: Profile = {
 // An id is assigned only after the reader verifies both PDFs byte for byte.
 const profiles = new Map<string, Profile>([
   [
+    '2023-sao-paulo-residencia-enfermagem-iades',
+    {
+      count: 60,
+      ranges: [
+        [1, 20, 1],
+        [21, 60, 2],
+      ],
+      sources: [
+        {
+          url: 'https://www.iades.com.br/inscricao/upload/312/20220916115848103.pdf#page=27',
+          section: 'Edital 02/2022, itens 11.2.1 e 15.6 e Anexo III',
+        },
+      ],
+    },
+  ],
+  [
     '2026-artesp-agente-fiscalizacao-transporte',
     {
       count: 20,
@@ -487,6 +503,19 @@ function matchVerifiedProfileByMetadata(reading: LocalReading): Profile | null {
   const inst = norm(m.institution);
   const role = norm(m.role);
   const board = norm(m.board);
+  if (
+    inst === 'PREFEITURA DE SAO PAULO' &&
+    role === 'ENFERMAGEM' &&
+    board === 'IADES' &&
+    m.examYear === 2022 &&
+    m.originalExamDate === '27/11/2022' &&
+    reading.answers.length === 60 &&
+    reading.choices === 'ABCDE' &&
+    m.disciplines?.map((d) => `${norm(d.name)}:${d.from}-${d.to}`).join('|') ===
+      'LINGUA PORTUGUESA:1-10|POLITICAS PUBLICAS DE SAUDE:11-20|CONHECIMENTOS ESPECIFICOS:21-60'
+  ) {
+    return profiles.get('2023-sao-paulo-residencia-enfermagem-iades') ?? null;
+  }
   if (
     inst === 'IBGE' &&
     role.includes('RECENSEADOR') &&

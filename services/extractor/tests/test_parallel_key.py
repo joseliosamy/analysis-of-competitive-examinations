@@ -203,3 +203,118 @@ def test_cover_metadata_and_weight_range_discipline_merging():
         {"name": "Língua Portuguesa", "from": 1, "to": 10},
         {"name": "Matemática", "from": 11, "to": 20},
     ]
+
+
+def test_iades_multi_profession_multi_page_key_disambiguation():
+    from textwrap import dedent
+    from parallel_key import (
+        _extract_deterministic_cover_metadata,
+        document_version,
+        normalize,
+        parse_pages,
+        select_candidate,
+    )
+
+    page1 = normalize(
+        dedent(
+            """
+            PREFEITURA DO MUNICÍPIO DE SÃO PAULO
+            GABARITOS DEFINITIVOS DAS PROVAS OBJETIVAS
+            Biologia – Multiprofissional em Práticas Integrativas e Complementares em Saúde (511)
+            Prova Tipo “U”
+            1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+            E A C B D A D B E C A C E B D C A E B D
+            21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40
+            B A D B E C B C A A E D D E A C A C C A
+            41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60
+            E C E D C B E B C A E B D B E A D B D A
+            Enfermagem – Multiprofissional em Neonatologia (201), Multiprofissional em Atenção Urgência e
+            Emergência (301), Multiprofissional em Atenção à Terapia Intensiva (401), Multiprofissional em Práticas
+            Integrativas e Complementares em Saúde (501) e Multiprofissional em Saúde da Família (701)
+            Prova Tipo “A”
+            1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+            E A C B D A D B E C A C E B D C A E B D
+            21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40
+            A E B D B E C A C E D A D B D A C A B D
+            41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60
+            C E C E B D C E B A B C E C A D E C D C
+            Prova Tipo “B”
+            1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+            B D A D B E C E A C E B D A C E B D C A
+            21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40
+            E C E B D C E B A B C E C A D E C D C A
+            41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60
+            E B D B E C A C E D A D B D A C A B D C
+            """
+        )
+    )
+    page2 = normalize(
+        dedent(
+            """
+            Instituto Americano de Desenvolvimento - IADES – www.iades.com.br Página 2
+            Prova Tipo “C”
+            1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+            B E C E A C B D A D E B D C A A C B D E
+            21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40
+            E D A D B D A C A B D C A E B D B E C A
+            41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60
+            C A B C E C A D E C D C E C E B D C E B
+            Odontologia – Profissional em Cirurgia e Traumatologia Buco Maxilo Facial (106) e Multiprofissional
+            em Saúde da Família (706)
+            Prova Tipo “A”
+            1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
+            E A C B D A D B E C A C E B D C A E B D
+            21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40
+            B D C E B A D A C E D A E B C A E C B D
+            41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60
+            B E A D C A E C B D A C D A E B D C B E
+            """
+        )
+    )
+
+    all_opts = parse_pages([page1, page2])
+
+    cover_enf_a = normalize(
+        dedent(
+            """
+            Tipo “A”
+            PREFEITURA DO MUNICÍPIO DE SÃO PAULO
+            SELEÇÃO PÚBLICA PARA RESIDÊNCIA MULTIPROFISSIONAL E ÁREA PROFISSIONAL EM SAÚDE – 2023
+            ENFERMAGEM
+            (201) Multiprofissional em Neonatologia,
+            (301) Multiprofissional em Atenção Urgência e Emergência,
+            (401) Multiprofissional em Atenção à Terapia Intensiva,
+            (501) Multiprofissional em Práticas Integrativas e Complementares em Saúde e
+            (701) Multiprofissional em Saúde da Família.
+            Data da prova: Domingo, 27/11/2022.
+            Realização IADES
+            """
+        )
+    )
+    ver = document_version(cover_enf_a)
+    assert ver == "A"
+    sel_a = select_candidate(all_opts, cover_enf_a, ver)
+    assert sel_a.version == "A"
+    assert len(sel_a.answers) == 60
+    assert sel_a.answers == "EACBDADBECACEBDCAEBDAEBDBECACEDADBDACABDCECEBDCEBABCECADECDC"
+
+    # Cross-page continuation: Enfermagem Tipo "C" on page 2 inherits Enfermagem from page 1
+    cover_enf_c = cover_enf_a.replace("TIPO A", "TIPO C")
+    sel_c = select_candidate(all_opts, cover_enf_c, "C")
+    assert sel_c.page == 2
+    assert sel_c.answers.startswith("BECEACBDADEBDCAACBD")
+
+    # Odontologia Tipo "A" resolves to Odontologia, NOT Enfermagem
+    cover_odonto_a = normalize(
+        "Tipo “A”\nPREFEITURA DO MUNICÍPIO DE SÃO PAULO\nODONTOLOGIA\n(106) Cirurgia\n(706) Saúde da Família\nIADES"
+    )
+    sel_odonto = select_candidate(all_opts, cover_odonto_a, "A")
+    assert sel_odonto.answers.endswith("BEADCAECBDACDAEBDCBE")
+    with pytest.raises(ReviewRequired):
+        select_candidate([sel_odonto], cover_enf_a, "A")
+
+    meta = _extract_deterministic_cover_metadata(cover_enf_a, version=ver)
+    assert meta["institution"] == "Prefeitura de São Paulo"
+    assert meta["role"] == "Enfermagem"
+    assert meta["board"] == "IADES"
+    assert meta["originalExamDate"] == "27/11/2022"

@@ -36,6 +36,10 @@ _Q_START_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Some digital booklets place a rule of underscores after every question number.
+# PDF text already has the correct reading order in this format.
+_RULED_QUESTION_RE = re.compile(r"(?im)^QUEST[AÃ]O[ \t]+(\d{1,3})[ \t]*_{3,}[ \t]*$")
+
 # Running header/footer noise that often follows a standalone page number
 _RUNNING_NOISE_RE = re.compile(
     r"^(?:BANCO\s+DO\s+BRASIL|GABARITO\s+\d+|PROVA\s+[A-Z0-9]|AGENTE\s+|CONCURSO\s+P[UÚ]BLICO|"
@@ -453,9 +457,20 @@ def extract_objective_questions_background(
             continue
         objective_page_indices.append(idx)
 
-    # Detect and reorder 2-column objective pages when needed (native PDFs only; OCR pages already reordered)
+    native_headers = [
+        int(match[1])
+        for idx in objective_page_indices
+        for match in _RULED_QUESTION_RE.finditer(raw_pages[idx])
+    ]
+    has_complete_ruled_headers = (
+        not used_external_ocr and native_headers == list(range(1, expected_total + 1))
+    )
+
+    # Preserve native order when explicit headers already cover the entire booklet.
     two_col_map = (
-        {} if used_external_ocr else _extract_two_column_page_text(exam_bytes, objective_page_indices)
+        {}
+        if used_external_ocr or has_complete_ruled_headers
+        else _extract_two_column_page_text(exam_bytes, objective_page_indices)
     )
 
     materials: list[dict[str, Any]] = []
@@ -492,6 +507,13 @@ def extract_objective_questions_background(
     seen_q: set[int] = set()
     last_q = 0
     for line_idx, (page_num, line) in enumerate(full_lines):
+        if has_complete_ruled_headers:
+            match = _RULED_QUESTION_RE.fullmatch(line)
+            if match:
+                q_num = int(match[1])
+                full_lines[line_idx] = (page_num, f"{q_num}.")
+                anchors.append((q_num, line_idx, page_num))
+            continue
         if _PASSAGE_LINE_NUM_RE.match(line):
             continue
         m = _Q_START_RE.match(line)

@@ -79,6 +79,15 @@ class LocalReader:
             )
             if profile.get("role") and profile["role"] != data["role"]:
                 raise ReviewRequired("Seção do gabarito incompatível com o cargo.")
+            # Exact pairs can use the weights independently checked on the original cover.
+            if verified_weights := profile.get("coverWeights"):
+                weights = []
+                for end, weight in verified_weights:
+                    weights.extend([weight] * (end - len(weights)))
+                if len(weights) != len(data["answers"]):
+                    raise ReviewRequired("Pesos verificados incompatíveis com o gabarito.")
+                data["weights"] = weights
+                data["metadata"]["weightsFromCover"] = True
             if not catalog_verified and len(data["answers"]) < 5:
                 raise ReviewRequired("Gabarito fora do catálogo com poucas questões para confirmação segura.")
             detected_choices = data.get("choices") or ("CE" if data["mode"] == "TRUE_FALSE" else "ABCDE")

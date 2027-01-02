@@ -61,6 +61,10 @@ function runReader(requests: Pair[]) {
 }
 
 function weightsFor(id: string, n: number) {
+  if (id === '2010-ibge-recenseador-prova-branca-gab1') {
+    // Ten five-question groups printed in item 01-a of the booklet.
+    return [1, 2, 1.5, 2.5, 1, 2, 1, 2, 3, 4][Math.floor((n - 1) / 5)]!;
+  }
   if (id.startsWith('2023-banco-do-brasil-'))
     return n <= 10 || (n >= 16 && n <= 20) || n >= 26 ? 1.5 : 1;
   if (id === '2009-sejuc-rn-agente-penitenciario') {

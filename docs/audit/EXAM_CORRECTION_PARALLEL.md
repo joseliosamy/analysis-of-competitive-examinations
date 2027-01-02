@@ -302,3 +302,23 @@ Correções finais após validação ao vivo com o cartão real de 50 respostas 
    - Polling controlado a cada `3,5 s` enquanto houver extração/classificação em andamento (`isBackgroundExtractionInFlight`), atualizando a tela sem precisar recarregar a página até **50/50 concluídas**.
    - Árvore de **Desempenho por Matéria e Assunto** exibida já aberta tanto na aba **Resultado Geral** quanto em **Por Matéria e Assunto**, mostrando acertos, erros, anuladas, pontos ponderados (`pts`) e `%` em cada matéria, assunto e subassunto.
    - Validado ao vivo no navegador com as 50 respostas reais (`01 - B` .. `50 - C`): **65,00 / 100,00 pts**, **65,31%**, 4 matérias (`11/15`, `12/20`, `9/15`, `33/50`) e **todas as 50/50 questões classificadas** em 14 assuntos/subassuntos em `1440px`, `768px` e `390px`.
+
+## 15. IADES · Residência Multiprofissional 2023 · Enfermagem
+
+O caderno tipo A foi aplicado em 27/11/2022. O ano de aplicação aparece como 2022 na plataforma e o edital identifica a seleção como 2023.
+
+1. **Identificação do gabarito.** O leitor associa cada tipo ao cabeçalho da profissão e preserva esse vínculo quando a tabela passa para outra página. Quando caderno e setores do gabarito têm códigos de programa entre parênteses, exige uma correspondência. Isso também rejeita um gabarito que só traga Odontologia tipo A para um caderno de Enfermagem. O teste cobre os tipos A e C de Enfermagem e A de Odontologia.
+2. **Disciplinas e nota.** Os cabeçalhos do caderno identificam Língua Portuguesa (1–10), Políticas Públicas de Saúde (11–20) e Conhecimentos Específicos (21–60). A regra cadastrada vale para a combinação de órgão, profissão, banca, data e distribuição da prova. As primeiras 20 questões valem 1 ponto por acerto e as demais valem 2, totalizando 100 pontos. O item 15.6 credita as anulações a todos. A nota objetiva dispensa nova consulta à IA neste caso. [Edital IADES 02/2022, itens 11.2.1 e 15.6 e Anexo III](https://www.iades.com.br/inscricao/upload/312/20220916115848103.pdf#page=27).
+3. **Enunciados.** O extrator preserva a sequência nativa quando os cabeçalhos numerados seguidos de sublinhados cobrem toda a prova em ordem. Isso evita confundir números do texto de apoio com questões e evita rearranjar colunas quando a sequência do PDF já está correta.
+4. **IBGE 2010.** O teste do lote comparava a leitura visual da capa com peso 1 em todas as questões. O teste agora confere os dez grupos impressos no caderno. Para o par já conferido por impressão digital, os pesos verificados da capa têm prioridade sobre a leitura visual variável.
+
+| Verificação com o par IADES recebido | Resultado |
+| --- | --- |
+| Gabarito com 4 páginas e múltiplas profissões | 60/60 respostas iguais à tabela de Enfermagem A, página 1, em segunda leitura com pdfplumber |
+| Leitura direta e reaproveitamento | 322 ms e 10 ms, respectivamente, no processo Python |
+| Extração em segundo plano | 60/60 enunciados, cinco alternativas em cada um, nenhuma questão faltante e sem OCR externo |
+| Navegador local | 4,97 s de espera até a nota de 60/100, com 40 acertos simulados e 20 respostas em branco |
+| Tentativa salva | Três matérias, com 10/10, 10/10 e 40/80 pontos. Conferido em 1440, 768 e 390 px. A classificação exibiu assuntos nas três matérias e concluiu sem indicação de pendências |
+| Regressão da pasta `provas/` | 32/32 pares, 416 simulações. Maior tempo de leitura e cálculo de 7.315 ms. O par IADES recebido foi validado separadamente |
+
+O teste usou uma conta local de validação. Os arquivos reais recebidos foram lidos diretamente da pasta de anexos. O repositório contém os testes de regressão e as regras verificadas. As três capturas locais ficam em `.tmp/iades-{1440,768,390}.png`.

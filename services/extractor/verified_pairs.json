@@ -164,7 +164,19 @@
     "exam": "9b57c8ad6f2d0788035d0dbe665c7f2f72feeb99ef9e4f8e08f69ad38d63b0f0",
     "key": "bfe05ceeb82818df3333d3d95e6ae3e87ed3221980f1d93a7f6641b22d3d0df2",
     "choices": "ABCD",
-    "version": "1"
+    "version": "1",
+    "coverWeights": [
+      [5, 1],
+      [10, 2],
+      [15, 1.5],
+      [20, 2.5],
+      [25, 1],
+      [30, 2],
+      [35, 1],
+      [40, 2],
+      [45, 3],
+      [50, 4]
+    ]
   },
   {
     "id": "2022-campinas-agente-educacao-infantil-v4",

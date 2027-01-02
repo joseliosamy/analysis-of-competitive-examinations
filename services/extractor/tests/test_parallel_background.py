@@ -11,6 +11,36 @@ from parallel_key import AmbiguousVersionError
 from parallel_reader import LocalReader
 
 
+def test_complete_ruled_question_headings_keep_native_order(monkeypatch):
+    import parallel_background as pb
+
+    def question(n):
+        options = "\n".join(f"({key}) Alternativa {key} da questão {n}" for key in "ABCDE")
+        return f"QUESTÃO {n} __________\nEnunciado completo da questão {n}.\n{options}"
+
+    pages = [
+        "CONCURSO PUBLICO\nINSTRUCOES\nESCREVA SEU NOME E NUMERO DE INSCRICAO",
+        "1\n4\n7\nTexto de apoio.\n" + question(1) + "\n" + question(2),
+        question(3),
+    ]
+    monkeypatch.setattr(pb, "_extract_pages_fast", lambda _: pages)
+
+    def reject_geometry(*_):
+        pytest.fail("Os cabeçalhos completos já estabelecem a ordem.")
+
+    monkeypatch.setattr(pb, "_extract_two_column_page_text", reject_geometry)
+    result = extract_objective_questions_background(
+        b"fixture", expected_total=3, allow_external_ocr=False,
+    )
+    assert result["foundAnchorsCount"] == result["extractedCount"] == 3
+    assert result["missingNumbers"] == []
+    assert result["usedExternalOcr"] is False
+    for n, extracted in enumerate(result["questions"], 1):
+        assert extracted["statement"] == f"Enunciado completo da questão {n}."
+        assert len(extracted["options"]) == 5
+        assert extracted["cropValid"]
+
+
 def test_bb_2023_mixed_booklet_excludes_cover_and_essay_and_extracts_all_70_objective_items():
     root = Path(__file__).resolve().parents[3]
     bb = root / "provas" / "05-cesgranrio" / "2023-banco-do-brasil-agente-comercial-prova-a-gab1-prova.pdf"

@@ -4,6 +4,43 @@ import reference from '../../services/extractor/tests/corpus_keys.json';
 import { gradeLocal, localReadingSchema, readMarks } from '@/modules/processing/parallel-score';
 import { resolveLocalRule } from '@/modules/processing/parallel-rules';
 
+it('aplica o edital da Enfermagem IADES apenas aos metadados do concurso correspondente', () => {
+  const reading = localReadingSchema.parse({
+    id: 'generic:exame:gabarito',
+    answers: 'A'.repeat(60),
+    choices: 'ABCDE',
+    mode: 'MULTIPLE_CHOICE',
+    weights: [],
+    provisional: false,
+    page: 1,
+    version: 'A',
+    cached: false,
+    readMs: 0,
+    metadata: {
+      institution: 'Prefeitura de São Paulo',
+      role: 'Enfermagem',
+      board: 'IADES',
+      examYear: 2022,
+      originalExamDate: '27/11/2022',
+      disciplines: [
+        { name: 'Língua Portuguesa', from: 1, to: 10 },
+        { name: 'Políticas Públicas de Saúde', from: 11, to: 20 },
+        { name: 'Conhecimentos Específicos', from: 21, to: 60 },
+      ],
+    },
+  });
+  const profile = resolveLocalRule(reading);
+  expect(profile?.sources[0]?.url).toContain('iades.com.br');
+  expect(gradeLocal(reading, 'A'.repeat(20) + '-'.repeat(40), profile?.rule).score).toBe(20);
+  expect(gradeLocal(reading, '-'.repeat(20) + 'A'.repeat(40), profile?.rule).score).toBe(80);
+  expect(
+    resolveLocalRule({
+      ...reading,
+      metadata: { ...reading.metadata, originalExamDate: '27/11/2023' },
+    }),
+  ).toBeNull();
+});
+
 describe('Respostas pessoais', () => {
   it('distingue ausência de marcação, em branco e pendência', () => {
     expect(readMarks('03: b; 1 -; 4 ?', 4, 'ABCD')).toEqual(['-', '?', 'B', '?']);
