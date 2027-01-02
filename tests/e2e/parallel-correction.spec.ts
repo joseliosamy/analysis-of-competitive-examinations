@@ -266,7 +266,7 @@ test('corrige e salva IBGE 2010 com título, metadados, 65/100, 65,31% e pontos 
   context,
   baseURL,
 }, testInfo) => {
-  test.setTimeout(90000);
+  test.setTimeout(150000);
   const root = path.resolve('provas');
   const ibgeExam = path.join(root, '16-ibge', 'ibge prova_branca_gabarito1.pdf');
   const ibgeKey = path.join(root, '16-ibge', 'gabaritos_ibge (2).pdf');
@@ -316,22 +316,65 @@ test('corrige e salva IBGE 2010 com título, metadados, 65/100, 65,31% e pontos 
   await expect(field).toBeVisible({ timeout: 25000 });
   await expect(card.getByText('IBGE — Recenseador — 2010 (Cesgranrio)')).toBeVisible();
 
-  const ibgeOfficial = reference['2010-ibge-recenseador-prova-branca-gab1'];
-  const wrongIndices = new Set([4, 5, 10, 14, 15, 19, 20, 24, 25, 29, 30, 35, 40, 44, 45, 49, 50]);
-  const choices = ['A', 'B', 'C', 'D'];
-  const marks = [...ibgeOfficial]
-    .map((ans, idx) => {
-      if (ans === 'X') return 'A';
-      if (wrongIndices.has(idx + 1)) return choices.find((c) => c !== ans) ?? 'A';
-      return ans;
-    })
-    .join('');
+  const marks = [
+    '01 - B',
+    '02 - A',
+    '03 - A',
+    '04 - D',
+    '05 - C',
+    '06 - C',
+    '07 - D',
+    '08 - A',
+    '09 - A',
+    '10 - B',
+    '11 - D',
+    '12 - B',
+    '13 - C',
+    '14 - B',
+    '15 - B',
+    '16 - D',
+    '17 - C',
+    '18 - C',
+    '19 - A',
+    '20 - D',
+    '21 - D',
+    '22 - B',
+    '23 - C',
+    '24 - A',
+    '25 - A',
+    '26 - B',
+    '27 - A',
+    '28 - A',
+    '29 - C',
+    '30 - D',
+    '31 - B',
+    '32 - C',
+    '33 - D',
+    '34 - D',
+    '35 - B',
+    '36 - C',
+    '37 - A',
+    '38 - C',
+    '39 - D',
+    '40 - D',
+    '41 - A',
+    '42 - A',
+    '43 - D',
+    '44 - C',
+    '45 - A',
+    '46 - D',
+    '47 - B',
+    '48 - A',
+    '49 - A',
+    '50 - C',
+  ].join('\n');
 
   await field.fill(marks);
   await card.getByRole('button', { name: 'Corrigir respostas' }).click();
   const metric = (label: string) =>
     card.getByText(label, { exact: true }).locator('..').locator('dd');
   await expect(metric('Nota')).toHaveText('65 / 100');
+  await expect(metric('Aproveitamento')).toHaveText('65,31%');
   await expect(metric('Acertos')).toHaveText('32');
   await expect(metric('Erros')).toHaveText('17');
   await expect(metric('Anuladas')).toHaveText('1');
@@ -349,22 +392,43 @@ test('corrige e salva IBGE 2010 com título, metadados, 65/100, 65,31% e pontos 
   await expect(page.getByText(/65,31%/)).toBeVisible();
   await expect(page.getByText(/\/ 100,00 pts/)).toBeVisible();
   await expect(page.getByText(/Pesos individuais \(máx\. 100,00 pts\)/)).toBeVisible();
+
+  // Resultado Geral já exibe o desempenho por matéria + pontos ponderados
+  await expect(page.getByText('11,00/15,00 pts').first()).toBeVisible();
+  await expect(page.getByText('12,00/20,00 pts').first()).toBeVisible();
+  await expect(page.getByText('9,00/15,00 pts').first()).toBeVisible();
+  await expect(page.getByText('33,00/50,00 pts').first()).toBeVisible();
+
+  // No desktop, aguarda a classificação em segundo plano concluir TODAS as 50/50 questões ao vivo!
+  if (testInfo.project.name === 'desktop-1440') {
+    await expect(page.getByText(/\d+ assuntos?/)).toHaveCount(4, { timeout: 110000 });
+    await expect(page.getByText(/Classificação de assuntos.*pendente/i)).toHaveCount(0, {
+      timeout: 30000,
+    });
+  }
+
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
 
   const dir = path.resolve('.tmp', 'correcao-visual');
   mkdirSync(dir, { recursive: true });
-  await page.screenshot({ path: path.join(dir, `ibge-geral-${testInfo.project.name}.png`) });
+  await page.screenshot({
+    path: path.join(dir, `ibge-geral-${testInfo.project.name}.png`),
+    fullPage: true,
+  });
 
   await page.getByRole('tab', { name: 'Por Matéria e Assunto' }).click();
-  await expect(page.getByText('11,00/15,00 pts')).toBeVisible();
-  await expect(page.getByText('12,00/20,00 pts')).toBeVisible();
-  await expect(page.getByText('9,00/15,00 pts')).toBeVisible();
-  await expect(page.getByText('33,00/50,00 pts')).toBeVisible();
+  await expect(page.getByText('11,00/15,00 pts').first()).toBeVisible();
+  await expect(page.getByText('12,00/20,00 pts').first()).toBeVisible();
+  await expect(page.getByText('9,00/15,00 pts').first()).toBeVisible();
+  await expect(page.getByText('33,00/50,00 pts').first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  await page.screenshot({ path: path.join(dir, `ibge-materias-${testInfo.project.name}.png`) });
+  await page.screenshot({
+    path: path.join(dir, `ibge-materias-${testInfo.project.name}.png`),
+    fullPage: true,
+  });
   expect(errors).toEqual([]);
 });

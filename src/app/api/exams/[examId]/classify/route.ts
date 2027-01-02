@@ -5,6 +5,7 @@ import {
   classifyExamQuestionsPersistently,
   discoverOfficialRuleForExam,
 } from '@/modules/processing/parallel-classification';
+import { isBackgroundExtractionInFlight } from '@/modules/processing/parallel-commit';
 import { requireApiUser } from '@/server/auth/session';
 import { getDb } from '@/server/db';
 import { assertValidUuid } from '@/server/repositories/base';
@@ -32,9 +33,24 @@ export async function POST(request: Request, context: { params: Promise<{ examId
     const assessment = new AssessmentService(db);
     await assessment.getExamSummaryOnly(userId, validExamId);
 
+    // Se a extração de enunciados em segundo plano ainda está rodando, retorna progresso atual sem duplicar trabalho
+    if (isBackgroundExtractionInFlight(validExamId)) {
+      const detail = await assessment.getExamAssessmentDetail(userId, validExamId);
+      return NextResponse.json({
+        ok: true,
+        data: {
+          inProgress: true,
+          detail,
+        },
+      });
+    }
+
     const [ruleResult, classificationResult] = await Promise.all([
       discoverOfficialRuleForExam(db, userId, validExamId),
-      classifyExamQuestionsPersistently(db, userId, validExamId, { maxBatchesPerCall: 5 }),
+      classifyExamQuestionsPersistently(db, userId, validExamId, {
+        batchSize: 15,
+        maxBatchesPerCall: 6,
+      }),
     ]);
 
     const detail = await assessment.getExamAssessmentDetail(userId, validExamId);
@@ -42,6 +58,7 @@ export async function POST(request: Request, context: { params: Promise<{ examId
     return NextResponse.json({
       ok: true,
       data: {
+        inProgress: false,
         rule: ruleResult,
         classification: classificationResult,
         detail,

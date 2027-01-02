@@ -228,6 +228,8 @@ export default function ParallelCorrection() {
     setSaving(true);
     setSaveError('');
     try {
+      const now = new Date();
+      const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       const commitReq = () =>
         fetch('/api/processing-jobs/parallel/commit', {
           method: 'POST',
@@ -235,6 +237,7 @@ export default function ParallelCorrection() {
           body: JSON.stringify({
             pair: info.pair,
             marks: effectiveMarks,
+            takenAt: localDate,
           }),
         });
       let res = await commitReq();

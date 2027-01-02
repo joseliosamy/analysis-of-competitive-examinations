@@ -279,29 +279,40 @@ def _rescue_missing_page_with_gemini(
     }
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
     resp = None
+    raw_txt = ""
     for attempt in range(3):
         try:
+            if attempt > 0:
+                payload["generationConfig"]["temperature"] = 0.15
+                payload["contents"][0]["parts"][0]["text"] = (
+                    f"Analise esta pagina de prova de concurso e estruture APENAS as questoes [{nums_str}] "
+                    f"em JSON. {opts_note} Para tabelas, inclua os dados necessarios no statement."
+                )
             resp = httpx.post(url, json=payload, timeout=55.0)
             if resp.is_success:
-                break
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(2.5 * (attempt + 1))
+                body = resp.json()
+                raw_txt = "".join(
+                    p.get("text", "")
+                    for p in body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                    if not p.get("thought")
+                ).strip()
+                if raw_txt:
+                    break
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
                 continue
             return []
         except Exception:
             if attempt < 2:
-                time.sleep(2.0 * (attempt + 1))
+                time.sleep(1.5 * (attempt + 1))
                 continue
             return []
-    if resp is None or not resp.is_success:
+    if not raw_txt:
         return []
-    body = resp.json()
-    raw_txt = "".join(
-        p.get("text", "")
-        for p in body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-        if not p.get("thought")
-    )
-    parsed = json.loads(raw_txt)
+    try:
+        parsed = json.loads(raw_txt)
+    except Exception:
+        return []
     allowed_nums = set(target_numbers)
     allowed_keys = set(choices)
     rescued: list[dict[str, Any]] = []
@@ -330,6 +341,44 @@ def _rescue_missing_page_with_gemini(
             }
         )
     return rescued
+
+
+def _split_second_option_block(block: str, choices: str) -> tuple[str, str] | None:
+    """When OCR drops a single question number between q and q+2, splits at the end of q's last option."""
+    if choices == "CE":
+        return None
+    allowed = set(choices)
+    last_letter = choices[-1]
+    matches = [m for m in _OPT_LINE_RE.finditer(block) if ((m.group(1) or m.group(2) or "").upper() in allowed)]
+    if len(matches) < len(choices) * 2:
+        return None
+    # Find the first full option sequence ending at last_letter followed later by a second "(A)"
+    first_end_idx = None
+    seen: set[str] = set()
+    for i, m in enumerate(matches):
+        letter = (m.group(1) or m.group(2) or "").upper()
+        if letter == "A" and seen and last_letter in seen:
+            first_end_idx = i
+            break
+        seen.add(letter)
+    if first_end_idx is None:
+        return None
+    # Split right after the line of the last option before the second "(A)" block
+    prev_opt = matches[first_end_idx - 1]
+    after_prev_end = block.find("\n", prev_opt.end())
+    if after_prev_end == -1:
+        return None
+    first_part = block[:after_prev_end].strip()
+    second_part = block[after_prev_end:].strip()
+    # Strip trailing running headers/discipline banners before the second stem if present
+    second_lines = [
+        ln for ln in second_part.splitlines()
+        if not _RUNNING_NOISE_RE.match(ln.strip())
+    ]
+    second_part = "\n".join(second_lines).strip()
+    if len(second_part) < 20:
+        return None
+    return first_part, second_part
 
 
 def _parse_options_from_block(block: str, choices: str) -> tuple[str, list[dict[str, str]]]:
@@ -477,22 +526,26 @@ def extract_objective_questions_background(
     questions: list[dict[str, Any]] = []
     extracted_count = 0
     crop_validated_count = 0
-    for pos, (q_num, start_idx, page_num) in enumerate(anchors):
-        end_idx = anchors[pos + 1][1] if pos + 1 < len(anchors) else len(full_lines)
-        block_text = "\n".join(l for _, l in full_lines[start_idx:end_idx]).strip()
-        stem, options = _parse_options_from_block(block_text, choices)
-        # Strip leading question number from stem
-        clean_stem = re.sub(rf"^(?:QUEST[AÃ]O\s+)?0*{q_num}\s*[.)–—-]?\s*", "", stem, flags=re.IGNORECASE).strip()
+
+    def _append_parsed_question(q_num: int, page_num: int, raw_block: str, synthesized_header: bool = False) -> None:
+        nonlocal extracted_count, crop_validated_count
+        stem, options = _parse_options_from_block(raw_block, choices)
+        clean_stem = re.sub(
+            rf"^(?:QUEST[AÃ]O\s+)?0*{q_num}\s*[.)–—-]?\s*", "", stem, flags=re.IGNORECASE
+        ).strip()
+        check_text = f"{q_num}. {raw_block}" if synthesized_header else raw_block
         crop_check = validate_provisional_question_crop(
             question_number=q_num,
-            crop_text=block_text,
+            crop_text=check_text,
             booklet_id=booklet_id,
             expected_booklet_id=booklet_id,
             evaluation_mode="TRUE_FALSE" if mode == "TRUE_FALSE" else "MULTIPLE_CHOICE",
         )
         has_valid_mc = mode == "TRUE_FALSE" or len(options) >= min(4, len(choices))
-        status = "EXTRACTED" if (len(clean_stem) >= 12 and has_valid_mc) else (
-            "PROVISIONAL_CROP_ONLY" if crop_check.safe_crop else "PENDING_RECOVERY"
+        status = (
+            "EXTRACTED"
+            if (len(clean_stem) >= 12 and has_valid_mc)
+            else ("PROVISIONAL_CROP_ONLY" if crop_check.safe_crop else "PENDING_RECOVERY")
         )
         if status == "EXTRACTED":
             extracted_count += 1
@@ -509,6 +562,22 @@ def extract_objective_questions_background(
                 "status": status,
             }
         )
+
+    for pos, (q_num, start_idx, page_num) in enumerate(anchors):
+        end_idx = anchors[pos + 1][1] if pos + 1 < len(anchors) else len(full_lines)
+        next_q_num = anchors[pos + 1][0] if pos + 1 < len(anchors) else expected_total + 1
+        block_text = "\n".join(l for _, l in full_lines[start_idx:end_idx]).strip()
+
+        # Deterministic single-gap splitter: if OCR dropped number q_num+1 inside this block, split at option boundary
+        if next_q_num == q_num + 2 and mode != "TRUE_FALSE":
+            split_pair = _split_second_option_block(block_text, choices)
+            if split_pair is not None:
+                first_block, second_block = split_pair
+                _append_parsed_question(q_num, page_num, first_block)
+                _append_parsed_question(q_num + 1, page_num, second_block, synthesized_header=True)
+                continue
+
+        _append_parsed_question(q_num, page_num, block_text)
 
     missing_numbers = sorted(set(range(1, expected_total + 1)) - {q["questionNumber"] for q in questions})
 

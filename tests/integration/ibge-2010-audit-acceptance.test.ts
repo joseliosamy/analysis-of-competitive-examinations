@@ -399,4 +399,99 @@ describe('Auditoria do pipeline de provas — Caso de referência IBGE 2010, con
       'Conhecimentos Técnicos > Coleta Censitária > Setor Censitário',
     );
   });
+
+  it('auto-repara tentativa antiga salva com título genérico e 32/49 ao reenviar a mesma prova', async () => {
+    const ibgeOfficial = reference['2010-ibge-recenseador-prova-branca-gab1'];
+    const marks = buildIbgeReferenceMarks(ibgeOfficial);
+    const pairId = 'generic:ibge-legacy-broken:ibge-legacy-key';
+
+    // 1. Simula a gravação antiga quebrada (sem metadados, sem pesos, regra presumida 32/49, 0 disciplinas)
+    const oldBrokenReading = localReadingSchema.parse({
+      id: pairId,
+      answers: ibgeOfficial,
+      choices: 'ABCD',
+      mode: 'MULTIPLE_CHOICE',
+      provisional: false,
+      weights: [],
+      page: 1,
+      version: '1',
+      catalogVerified: false,
+      cached: false,
+      readMs: 100,
+    });
+    const oldCommit = await commitParallelAttempt(mockDbHandle.db, USER_ID, {
+      reading: oldBrokenReading,
+      marks,
+      takenAt: '2027-01-02',
+      scheduleBackgroundEnrichment: false,
+    });
+    const oldDetail = await new AssessmentService(mockDbHandle.db).getExamAssessmentDetail(
+      USER_ID,
+      oldCommit.examId,
+    );
+    expect(oldDetail.exam.name).toBe('Prova objetiva (50 questões)');
+    expect(oldDetail.taxonomyRollup.subjects).toHaveLength(0);
+
+    // 2. Reenvia a mesma prova agora com o motor corrigido (metadados + tabela de pesos + disciplinas da capa)
+    const healedReading = localReadingSchema.parse({
+      id: pairId,
+      answers: ibgeOfficial,
+      choices: 'ABCD',
+      mode: 'MULTIPLE_CHOICE',
+      provisional: false,
+      weights: [
+        ...Array<number>(5).fill(1),
+        ...Array<number>(5).fill(2),
+        ...Array<number>(5).fill(1.5),
+        ...Array<number>(5).fill(2.5),
+        ...Array<number>(5).fill(1),
+        ...Array<number>(5).fill(2),
+        ...Array<number>(5).fill(1),
+        ...Array<number>(5).fill(2),
+        ...Array<number>(5).fill(3),
+        ...Array<number>(5).fill(4),
+      ],
+      page: 1,
+      version: '1',
+      catalogVerified: false,
+      cached: false,
+      readMs: 100,
+      metadata: {
+        institution: 'IBGE',
+        role: 'Recenseador',
+        board: 'Cesgranrio',
+        examYear: 2010,
+        originalExamDate: 'Maio/2010',
+        bookletVersion: 'Prova Branca · Gabarito 1',
+        disciplines: [
+          { name: 'Língua Portuguesa', from: 1, to: 10 },
+          { name: 'Matemática', from: 11, to: 20 },
+          { name: 'Conhecimentos Gerais', from: 21, to: 30 },
+          { name: 'Conhecimentos Técnicos', from: 31, to: 50 },
+        ],
+        weightsFromCover: true,
+      },
+    });
+    const healedCommit = await commitParallelAttempt(mockDbHandle.db, USER_ID, {
+      reading: healedReading,
+      marks,
+      takenAt: '2027-01-02',
+      scheduleBackgroundEnrichment: false,
+    });
+
+    // Mesmo ID (sem duplicar tentativa!), agora 100% reparado
+    expect(healedCommit.examId).toBe(oldCommit.examId);
+    expect(healedCommit.alreadyCommitted).toBe(true);
+    expect(healedCommit.summary.score).toBe(65);
+    expect(healedCommit.summary.possible).toBe(100);
+
+    const healedDetail = await new AssessmentService(mockDbHandle.db).getExamAssessmentDetail(
+      USER_ID,
+      healedCommit.examId,
+    );
+    expect(healedDetail.exam.name).toBe('IBGE — Recenseador — 2010 (Cesgranrio)');
+    expect(healedDetail.summary.netScore).toBe(65);
+    expect(healedDetail.summary.maxPossibleScore).toBe(100);
+    expect(healedDetail.taxonomyRollup.subjects).toHaveLength(4);
+  });
 });

@@ -290,3 +290,15 @@ Após teste real da prova **IBGE — Recenseador — 2010 (Cesgranrio · Prova B
 - `npm.cmd run test:integration` (PGlite): **37 arquivos, 111/111 aprovados** (inclui `tests/integration/ibge-2010-audit-acceptance.test.ts` validando IBGE 2010 `32` acertos, `17` erros, `1` anulada Q37, `65,31%` simples, `65/100` atribuindo anulada, `63/98` / `64,29%` excluindo anulada, disciplinas `11/15`, `12/20`, `9/15`, `33/50`, consistência de regra não confirmada e retomada persistente após 429).
 - `npm.cmd run typecheck`, `npm.cmd run lint` e `npm.cmd run build`: **0 erros, 0 avisos, 38/38 rotas** (incluindo `/api/exams/[examId]/classify`).
 - E2E + visual nas 3 resoluções (`1440×900`, `768×1024`, `390×844`): **12/12 aprovados** (`0` erros de console/rede, `0` overflow horizontal), cobrindo as 32 provas + fluxo completo IBGE 2010 salvo + fluxo legado `?job=`.
+
+## 14. Auto-reparo idempotente, 50/50 determinístico no IBGE e atualização ao vivo de Assuntos/Subassuntos
+
+Correções finais após validação ao vivo com o cartão real de 50 respostas do usuário (`01 - B` até `50 - C`):
+
+1. **Auto-reparo em reenvio idempotente (`parallel-commit.ts`):** quando o usuário já havia salvado antes uma tentativa antiga no mesmo dia com título genérico (`Prova objetiva`), regra presumida (`32/49`) ou sem disciplinas, reenviar a mesma prova agora **atualiza e repara** o registro existente (`PARALLEL_RECONCILED`) sem duplicar a tentativa no histórico.
+2. **Data local do simulado (`parallel-commit.ts`, `parallel-correction.tsx`):** trocado `toISOString()` (UTC, que virava o dia às 21h em Brasília) pela data local (`America/Sao_Paulo` / navegador).
+3. **Extração 50/50 no IBGE 2010 sem filtro `RECITATION` (`parallel_background.py`):** adicionado divisor determinístico `_split_second_option_block` para lacunas unitárias em que o OCR omite o número isolado da questão entre dois blocos de alternativas (recuperando Q8 e Q11 em `< 1 ms`, fechando **50/50 questões extraídas**).
+4. **Atualização ao vivo e visibilidade imediata de Matérias → Assuntos → Subassuntos (`resultado-prova-workspace.tsx`, `POST /api/exams/[examId]/classify`):**
+   - Polling controlado a cada `3,5 s` enquanto houver extração/classificação em andamento (`isBackgroundExtractionInFlight`), atualizando a tela sem precisar recarregar a página até **50/50 concluídas**.
+   - Árvore de **Desempenho por Matéria e Assunto** exibida já aberta tanto na aba **Resultado Geral** quanto em **Por Matéria e Assunto**, mostrando acertos, erros, anuladas, pontos ponderados (`pts`) e `%` em cada matéria, assunto e subassunto.
+   - Validado ao vivo no navegador com as 50 respostas reais (`01 - B` .. `50 - C`): **65,00 / 100,00 pts**, **65,31%**, 4 matérias (`11/15`, `12/20`, `9/15`, `33/50`) e **todas as 50/50 questões classificadas** em 14 assuntos/subassuntos em `1440px`, `768px` e `390px`.

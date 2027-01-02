@@ -92,8 +92,18 @@ function getSubjectNameFromPath(fullPath: string | null | undefined): string {
   return normalizeSubjectDisplayName(firstSegment);
 }
 
-function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: number }) {
-  const [expanded, setExpanded] = React.useState(false);
+function TopicBranchRow({
+  node,
+  depth,
+  showWeightedScore = true,
+  defaultExpanded = false,
+}: {
+  node: TopicPerformanceNode;
+  depth: number;
+  showWeightedScore?: boolean;
+  defaultExpanded?: boolean;
+}) {
+  const [expanded, setExpanded] = React.useState(defaultExpanded);
   const nonEmptyChildren = node.children.filter((c) => c.summary.totalQuestions > 0);
   const hasChildren = nonEmptyChildren.length > 0;
   const counts = {
@@ -116,6 +126,7 @@ function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: nu
               type="button"
               onClick={() => setExpanded((p) => !p)}
               aria-expanded={expanded}
+              aria-label={expanded ? `Recolher ${node.name}` : `Expandir ${node.name}`}
               className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]"
             >
               {expanded ? (
@@ -133,6 +144,12 @@ function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: nu
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-7 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
           <StatusCountersRow counts={counts} compact />
           <div className="flex items-center gap-3">
+            {showWeightedScore && node.summary.maxPossibleScore > 0 ? (
+              <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+                {formatScoreHuman(node.summary.netScore)}/
+                {formatScoreHuman(node.summary.maxPossibleScore)} pts
+              </span>
+            ) : null}
             <SegmentedStatusBar counts={counts} className="hidden h-2 w-28 sm:flex lg:w-32" />
             <span className="w-12 text-right text-xs font-semibold text-[var(--text-primary)] tabular-nums">
               {formatPctHuman(node.summary.overallAccuracyPct)}
@@ -144,7 +161,13 @@ function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: nu
       {hasChildren && expanded ? (
         <div>
           {nonEmptyChildren.map((child) => (
-            <TopicBranchRow key={child.id} node={child} depth={depth + 1} />
+            <TopicBranchRow
+              key={child.id}
+              node={child}
+              depth={depth + 1}
+              showWeightedScore={showWeightedScore}
+              defaultExpanded={defaultExpanded}
+            />
           ))}
         </div>
       ) : null}
@@ -155,11 +178,13 @@ function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: nu
 function SubjectAccordionCard({
   subject,
   showWeightedScore = true,
+  defaultExpanded = false,
 }: {
   subject: SubjectPerformanceNode;
   showWeightedScore?: boolean;
+  defaultExpanded?: boolean;
 }) {
-  const [expanded, setExpanded] = React.useState(false);
+  const [expanded, setExpanded] = React.useState(defaultExpanded);
   const nonEmptyNodes = subject.topics.filter((n) => n.summary.totalQuestions > 0);
   const hasChildren = nonEmptyNodes.length > 0;
   const counts = {
@@ -191,6 +216,11 @@ function SubjectAccordionCard({
           <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
             {normalizeSubjectDisplayName(subject.name)}
           </span>
+          {hasChildren ? (
+            <span className="shrink-0 rounded-[var(--radius-pill)] bg-[var(--bg-surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
+              {nonEmptyNodes.length} {nonEmptyNodes.length === 1 ? 'assunto' : 'assuntos'}
+            </span>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-6 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
@@ -213,7 +243,13 @@ function SubjectAccordionCard({
       {hasChildren && expanded ? (
         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]/40">
           {nonEmptyNodes.map((node) => (
-            <TopicBranchRow key={node.id} node={node} depth={1} />
+            <TopicBranchRow
+              key={node.id}
+              node={node}
+              depth={1}
+              showWeightedScore={showWeightedScore}
+              defaultExpanded={defaultExpanded}
+            />
           ))}
         </div>
       ) : null}
@@ -234,7 +270,7 @@ export function ResultadoProvaWorkspace({
   );
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [isResumingEnrichment, setIsResumingEnrichment] = React.useState(false);
-  const autoResumedRef = React.useRef(false);
+  const pollAttemptsRef = React.useRef(0);
 
   const [subjectSort, setSubjectSort] = React.useState<SubjectSort>('lowest');
   const [questionFilter, setQuestionFilter] = React.useState<QuestionFilter>('ALL');
@@ -540,7 +576,7 @@ export function ResultadoProvaWorkspace({
       const res = await fetch(`/api/exams/${exam.id}/classify`, { method: 'POST' });
       const payload = (await res.json()) as {
         ok: boolean;
-        data?: { detail?: ExamAssessmentDetailDto };
+        data?: { inProgress?: boolean; detail?: ExamAssessmentDetailDto };
       };
       if (res.ok && payload.ok && payload.data?.detail) {
         setDetail(payload.data.detail);
@@ -556,10 +592,15 @@ export function ResultadoProvaWorkspace({
   }, [exam.id]);
 
   React.useEffect(() => {
-    if (autoResumedRef.current || !needsBackgroundResume) return;
-    autoResumedRef.current = true;
-    void handleResumeClassification();
-  }, [needsBackgroundResume, handleResumeClassification]);
+    if (!needsBackgroundResume || isResumingEnrichment) return;
+    if (pollAttemptsRef.current >= 25) return;
+    const delayMs = pollAttemptsRef.current === 0 ? 400 : 3500;
+    const timer = window.setTimeout(() => {
+      pollAttemptsRef.current += 1;
+      void handleResumeClassification();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [needsBackgroundResume, isResumingEnrichment, handleResumeClassification]);
 
   const hasDistinctWeights = React.useMemo(
     () => new Set(detail.questions.map((q) => q.weight)).size > 1,
@@ -914,6 +955,47 @@ export function ResultadoProvaWorkspace({
             pendingCount={summary.pendingCount}
             overallAccuracyPct={summary.overallAccuracyPct}
           />
+
+          {/* RESUMO DE MATERIAS E ASSUNTOS DIRETO NA VISAO GERAL */}
+          {sortedSubjects.length > 0 ? (
+            <Card>
+              <CardContent className="space-y-3 pt-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                      Desempenho por Matéria e Assunto
+                    </h2>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      {classifProgress && classifProgress.pending > 0
+                        ? isResumingEnrichment
+                          ? `Classificando assuntos e subassuntos em segundo plano (${classifProgress.withTopic}/${classifProgress.total})…`
+                          : `Classificação de assuntos pendente em ${classifProgress.pending} de ${classifProgress.total} questões.`
+                        : 'Acertos, erros, anuladas e pontos ponderados por disciplina e assunto.'}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setActiveTab('materias')}
+                  >
+                    Ver árvore completa
+                  </Button>
+                </div>
+
+                <div className="space-y-2">
+                  {sortedSubjects.map((subject) => (
+                    <SubjectAccordionCard
+                      key={subject.id}
+                      subject={subject}
+                      showWeightedScore={scoringConfirmed}
+                      defaultExpanded
+                    />
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          ) : null}
         </div>
       ) : null}
 
@@ -968,6 +1050,7 @@ export function ResultadoProvaWorkspace({
                   key={subject.id}
                   subject={subject}
                   showWeightedScore={scoringConfirmed}
+                  defaultExpanded
                 />
               ))}
             </div>
