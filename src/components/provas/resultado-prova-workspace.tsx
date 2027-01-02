@@ -43,10 +43,9 @@ const DistributionDonutChart = dynamic(
   { loading: () => <Skeleton className="h-56 w-full" /> },
 );
 
-const QuestionViewer = dynamic(
-  () => import('./question-viewer').then((m) => m.QuestionViewer),
-  { loading: () => <CardBlockSkeleton /> },
-);
+const QuestionViewer = dynamic(() => import('./question-viewer').then((m) => m.QuestionViewer), {
+  loading: () => <CardBlockSkeleton />,
+});
 import {
   formatAnswerLabel,
   formatPctHuman,
@@ -153,7 +152,13 @@ function TopicBranchRow({ node, depth }: { node: TopicPerformanceNode; depth: nu
   );
 }
 
-function SubjectAccordionCard({ subject }: { subject: SubjectPerformanceNode }) {
+function SubjectAccordionCard({
+  subject,
+  showWeightedScore = true,
+}: {
+  subject: SubjectPerformanceNode;
+  showWeightedScore?: boolean;
+}) {
   const [expanded, setExpanded] = React.useState(false);
   const nonEmptyNodes = subject.topics.filter((n) => n.summary.totalQuestions > 0);
   const hasChildren = nonEmptyNodes.length > 0;
@@ -191,6 +196,12 @@ function SubjectAccordionCard({ subject }: { subject: SubjectPerformanceNode }) 
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-6 sm:shrink-0 sm:flex-nowrap sm:justify-end sm:pl-0">
           <StatusCountersRow counts={counts} />
           <div className="flex items-center gap-3">
+            {showWeightedScore && subject.summary.maxPossibleScore > 0 ? (
+              <span className="text-xs font-medium text-[var(--text-secondary)] tabular-nums">
+                {formatScoreHuman(subject.summary.netScore)}/
+                {formatScoreHuman(subject.summary.maxPossibleScore)} pts
+              </span>
+            ) : null}
             <SegmentedStatusBar counts={counts} className="hidden h-2 w-28 sm:flex lg:w-32" />
             <span className="w-12 text-right text-sm font-semibold text-[var(--text-primary)] tabular-nums">
               {formatPctHuman(subject.summary.overallAccuracyPct)}
@@ -218,8 +229,12 @@ export function ResultadoProvaWorkspace({
   const router = useRouter();
   const [detail, setDetail] = React.useState<ExamAssessmentDetailDto>(initialDetail);
   const [activeTab, setActiveTab] = React.useState<ResultTab>(initialTab);
-  const [heroMetric, setHeroMetric] = React.useState<'score' | 'pct'>('score');
+  const [heroMetric, setHeroMetric] = React.useState<'score' | 'pct'>(
+    initialDetail.scoringValidation?.confirmed === false ? 'pct' : 'score',
+  );
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const [isResumingEnrichment, setIsResumingEnrichment] = React.useState(false);
+  const autoResumedRef = React.useRef(false);
 
   const [subjectSort, setSubjectSort] = React.useState<SubjectSort>('lowest');
   const [questionFilter, setQuestionFilter] = React.useState<QuestionFilter>('ALL');
@@ -338,9 +353,7 @@ export function ResultadoProvaWorkspace({
         return {
           ...prev,
           questions: prev.questions.map((item) =>
-            item.id === question.id
-              ? { ...item, answerState, selectedAnswer }
-              : item,
+            item.id === question.id ? { ...item, answerState, selectedAnswer } : item,
           ),
         };
       });
@@ -512,11 +525,59 @@ export function ResultadoProvaWorkspace({
     return filteredQuestions.findIndex((q) => q.questionNumber === viewerQuestionNumber);
   }, [filteredQuestions, viewerQuestionNumber]);
 
+  const scoringConfirmed = detail.scoringValidation?.confirmed !== false;
+  const ruleStatus = detail.scoringValidation?.status ?? 'CONFIRMED';
+  const classifProgress = detail.classificationProgress ?? null;
+  const needsBackgroundResume =
+    ruleStatus === 'PENDING_DISCOVERY' ||
+    Boolean(
+      classifProgress && classifProgress.pending > 0 && classifProgress.status !== 'COMPLETE',
+    );
+
+  const handleResumeClassification = React.useCallback(async () => {
+    setIsResumingEnrichment(true);
+    try {
+      const res = await fetch(`/api/exams/${exam.id}/classify`, { method: 'POST' });
+      const payload = (await res.json()) as {
+        ok: boolean;
+        data?: { detail?: ExamAssessmentDetailDto };
+      };
+      if (res.ok && payload.ok && payload.data?.detail) {
+        setDetail(payload.data.detail);
+        if (payload.data.detail.scoringValidation?.confirmed !== false) {
+          setHeroMetric('score');
+        }
+      }
+    } catch {
+      // Silencioso em auto-retomada; usuário pode tentar novamente pelo botão
+    } finally {
+      setIsResumingEnrichment(false);
+    }
+  }, [exam.id]);
+
+  React.useEffect(() => {
+    if (autoResumedRef.current || !needsBackgroundResume) return;
+    autoResumedRef.current = true;
+    void handleResumeClassification();
+  }, [needsBackgroundResume, handleResumeClassification]);
+
+  const hasDistinctWeights = React.useMemo(
+    () => new Set(detail.questions.map((q) => q.weight)).size > 1,
+    [detail.questions],
+  );
+
   const subtitleParts = [
+    exam.institution,
     exam.contestName,
     exam.board,
-    formatIsoDatePtBr(exam.takenAt),
-    formatScoringRuleHuman(exam.scoring),
+    exam.originalExamDate ? `Aplicação original: ${exam.originalExamDate}` : null,
+    exam.bookletVersion ? `Caderno: ${exam.bookletVersion}` : null,
+    `Simulado em ${formatIsoDatePtBr(exam.takenAt)}`,
+    !scoringConfirmed
+      ? 'Regra oficial pendente'
+      : hasDistinctWeights
+        ? `Pesos individuais (máx. ${formatScoreHuman(summary.maxPossibleScore)} pts)`
+        : formatScoringRuleHuman(exam.scoring),
   ].filter(Boolean);
 
   return (
@@ -697,20 +758,33 @@ export function ResultadoProvaWorkspace({
                 <div className="flex items-baseline gap-2 tabular-nums">
                   <span className="text-4xl font-bold tracking-tight text-[var(--text-primary)] sm:text-5xl">
                     {heroMetric === 'score'
-                      ? formatScoreHuman(summary.netScore)
+                      ? scoringConfirmed
+                        ? formatScoreHuman(summary.netScore)
+                        : '—'
                       : formatPctHuman(summary.overallAccuracyPct)}
                   </span>
                   <span className="text-sm font-medium text-[var(--text-secondary)]">
                     {heroMetric === 'score'
-                      ? `/ ${formatScoreHuman(summary.maxPossibleScore)} pts`
+                      ? scoringConfirmed
+                        ? `/ ${formatScoreHuman(summary.maxPossibleScore)} pts`
+                        : 'regra oficial pendente'
                       : `em ${summary.validQuestions} válidas`}
                   </span>
                 </div>
 
                 <p className="text-xs text-[var(--text-secondary)] tabular-nums">
                   {heroMetric === 'score'
-                    ? `Aproveitamento: ${formatPctHuman(summary.overallAccuracyPct)} · Precisão nas respondidas: ${formatPctHuman(summary.answeredPrecisionPct)}`
-                    : `Nota líquida: ${formatScoreHuman(summary.netScore)} / ${formatScoreHuman(summary.maxPossibleScore)} pts · ${formatVoidPolicyHuman(exam.scoring.voidPolicy)}`}
+                    ? scoringConfirmed
+                      ? `Aproveitamento simples: ${formatPctHuman(summary.overallAccuracyPct)} · Precisão nas respondidas: ${formatPctHuman(summary.answeredPrecisionPct)}`
+                      : isResumingEnrichment || ruleStatus === 'PENDING_DISCOVERY'
+                        ? 'Buscando regra oficial do edital em segundo plano…'
+                        : (detail.scoringValidation?.reason ??
+                          'Regra oficial do edital não confirmada. Ajuste em Regras de pontuação quando desejar.')
+                    : scoringConfirmed
+                      ? `Pontuação ponderada: ${formatScoreHuman(summary.netScore)} / ${formatScoreHuman(summary.maxPossibleScore)} pts · ${formatVoidPolicyHuman(exam.scoring.voidPolicy)}`
+                      : isResumingEnrichment || ruleStatus === 'PENDING_DISCOVERY'
+                        ? 'Pontuação oficial pendente (buscando regra do edital em segundo plano…)'
+                        : 'Pontuação oficial pendente até confirmação da regra do edital.'}
                 </p>
               </div>
 
@@ -861,6 +935,26 @@ export function ResultadoProvaWorkspace({
             </select>
           </div>
 
+          {classifProgress && classifProgress.pending > 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+              <span>
+                {isResumingEnrichment
+                  ? `Classificando assuntos e subassuntos em segundo plano (${classifProgress.withTopic}/${classifProgress.total})…`
+                  : `Classificação de assuntos/subassuntos pendente em ${classifProgress.pending} de ${classifProgress.total} questões.`}
+              </span>
+              {!isResumingEnrichment ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleResumeClassification()}
+                >
+                  Retomar classificação
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
           {sortedSubjects.length === 0 ? (
             <Card>
               <CardContent className="py-10 text-center text-sm text-[var(--text-secondary)]">
@@ -870,7 +964,11 @@ export function ResultadoProvaWorkspace({
           ) : (
             <div className="space-y-2.5">
               {sortedSubjects.map((subject) => (
-                <SubjectAccordionCard key={subject.id} subject={subject} />
+                <SubjectAccordionCard
+                  key={subject.id}
+                  subject={subject}
+                  showWeightedScore={scoringConfirmed}
+                />
               ))}
             </div>
           )}

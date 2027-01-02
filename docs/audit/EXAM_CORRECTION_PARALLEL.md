@@ -267,3 +267,26 @@ Após o usuário configurar `GEMINI_API_KEY` e `OCR_SPACE_API_KEY` em `.env.loca
 - `/provas/nova` agora abre a **Correção rápida** diretamente por padrão em ambiente local (`defaultToParallel`), preservando acesso imediato ao fluxo clássico pelo botão **Usar envio clássico (por etapas)** e abrindo automaticamente links antigos `/provas/nova?job=<id>`.
 - `npm.cmd run dev:local` ativa o modo conectado por padrão quando `GEMINI_API_KEY` / `OCR_SPACE_API_KEY` estão presentes em `.env.local` (sempre mantendo o banco isolado em PGlite local), com `npm.cmd run dev:local:offline` disponível para rodar sem chaves externas.
 - Revalidação visual completa nas 3 resoluções (`1440×900`, `768×1024`, `390×844`) com **9/9 testes E2E aprovados** (`parallel-correction.spec.ts` 6/6 + `exam-gap-review.spec.ts` 3/3).
+
+## 13. Auditoria e correção do pipeline de provas (Caso de referência IBGE 2010)
+
+Após teste real da prova **IBGE — Recenseador — 2010 (Cesgranrio · Prova Branca · Gabarito 1)**, foram auditadas e corrigidas as 5 causas-raiz identificadas no pipeline (preservando integralmente as funcionalidades existentes e sem alterações destrutivas no banco):
+
+1. **Extração e apresentação de metadados (`parallel_key.py`, `parallel-score.ts`, `parallel-commit.ts`, `AssessmentService`, `ResultadoProvaWorkspace`):**
+   - Extração automática de órgão (`institution`), cargo (`role`/`contestName`), banca (`board`), ano (`examYear`), data original de aplicação (`originalExamDate`), versão do caderno (`bookletVersion`), quantidade de alternativas e faixas de disciplinas da capa (determinística em PDFs nativos e via JSON estruturado rápido `gemini-3.5-flash-lite` apenas em capas escaneadas/corrompidas, com fallback resiliente a timeout `E101` do OCR.space).
+   - Título gerado dinamicamente sem inventar campos ausentes (ex.: **`IBGE — Recenseador — 2010 (Cesgranrio)`**) e diferenciação explícita entre **Aplicação original** (`Maio/2010`) e **Simulado em** (`takenAt`).
+2. **Pesos da capa e consistência entre prévia e resultado salvo (`parallel-rules.ts`, `parallel-commit.ts`, `AssessmentService`, `ResultadoProvaWorkspace`):**
+   - Suporte a tabelas de pesos da capa (ex.: 10 faixas `1,0` a `4,0` = `100` pontos no IBGE 2010), inclusive para cópias regravadas (`generic:...`).
+   - Quando a regra oficial do edital ainda não está confirmada, o sistema **não presume** `+1 por acerto / 32/49`: mantém `scoringValidation.confirmed = false`, exibe `—` na pontuação oficial (mostrando acertos, erros, anuladas e aproveitamento simples) e dispara descoberta automática em segundo plano (`discoverOfficialRuleForExam`), atualizando a prova somente mediante alta confiança e fonte explícita (ou quando ajustada manualmente pelo usuário).
+   - Provas com pesos individuais exibem `Pesos individuais (máx. 100,00 pts)` no subtítulo em vez de `+1 por acerto`, e a aba **Por Matéria e Assunto** exibe os pontos ponderados por disciplina (`11,00/15,00 pts`, `12,00/20,00 pts`, `9,00/15,00 pts`, `33,00/50,00 pts`).
+3. **Classificação híbrida persistente (`parallel-classification.ts`, `POST /api/exams/[examId]/classify`):**
+   - **Camada 1 (imediata no commit):** vincula cada questão à disciplina oficial impressa na capa/perfil (`Língua Portuguesa`, `Matemática`, `Conhecimentos Gerais`, `Conhecimentos Técnicos`).
+   - **Camada 2 (persistente e retomável em lotes):** classifica `Assunto → Subassunto` com checkpoint por lote usando o `GeminiTaxonomyClassifier` gratuito (`gemini-3.5-flash-lite`) preservando a disciplina oficial, com retomada automática em `/provas/[id]` e botão **"Retomar classificação"** em caso de pausa/429.
+
+### Evidências verificadas (Seção 13)
+
+- `pytest services/extractor/tests -q`: **90/90 aprovados** (inclui `test_cover_metadata_and_weight_range_discipline_merging`).
+- `npm.cmd run test:unit`: **32 arquivos, 206/206 aprovados**.
+- `npm.cmd run test:integration` (PGlite): **37 arquivos, 111/111 aprovados** (inclui `tests/integration/ibge-2010-audit-acceptance.test.ts` validando IBGE 2010 `32` acertos, `17` erros, `1` anulada Q37, `65,31%` simples, `65/100` atribuindo anulada, `63/98` / `64,29%` excluindo anulada, disciplinas `11/15`, `12/20`, `9/15`, `33/50`, consistência de regra não confirmada e retomada persistente após 429).
+- `npm.cmd run typecheck`, `npm.cmd run lint` e `npm.cmd run build`: **0 erros, 0 avisos, 38/38 rotas** (incluindo `/api/exams/[examId]/classify`).
+- E2E + visual nas 3 resoluções (`1440×900`, `768×1024`, `390×844`): **12/12 aprovados** (`0` erros de console/rede, `0` overflow horizontal), cobrindo as 32 provas + fluxo completo IBGE 2010 salvo + fluxo legado `?job=`.

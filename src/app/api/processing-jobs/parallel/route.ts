@@ -9,7 +9,7 @@ import {
   LocalDocumentError,
 } from '@/server/parallel-reader';
 import { measureServerOp } from '@/lib/perf/measure';
-import { gradeLocal } from '@/modules/processing/parallel-score';
+import { buildExamTitleFromMetadata, gradeLocal } from '@/modules/processing/parallel-score';
 import { resolveLocalRule } from '@/modules/processing/parallel-rules';
 
 export const runtime = 'nodejs';
@@ -82,6 +82,7 @@ export async function POST(req: Request) {
       if (!reading) return reply({ error: 'Leitura expirada.' }, 409);
       const profile = resolveLocalRule(reading);
       const info = {
+        title: buildExamTitleFromMetadata(reading, profile?.metadata),
         note: profile?.note,
         pair: reading.id,
         total: reading.answers.length,
@@ -91,6 +92,7 @@ export async function POST(req: Request) {
         catalogVerified: reading.catalogVerified,
         cached: reading.cached,
         readMs: reading.readMs,
+        metadata: reading.metadata ?? profile?.metadata ?? null,
       };
       let effectiveMarks = input.marks;
       let sheetSummary:

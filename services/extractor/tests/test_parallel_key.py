@@ -165,3 +165,41 @@ def test_uncatalogued_inss_2016_fixture_and_resaved_safety():
                 tjsp13_key.read_bytes() + b"\n%resaved\n",
                 time.perf_counter(),
             )
+
+
+def test_cover_metadata_and_weight_range_discipline_merging():
+    from parallel_key import (
+        _canonicalize_board,
+        _extract_deterministic_cover_metadata,
+        _merge_disciplines_from_weight_ranges,
+        normalize,
+    )
+
+    cover = normalize(
+        "IBGE - INSTITUTO BRASILEIRO DE GEOGRAFIA E ESTATISTICA\n"
+        "GABARITO 1\nPROVA BRANCA\nMAIO / 2010\nRECENSEADOR\nFUNDACAO CESGRANRIO"
+    )
+    meta = _extract_deterministic_cover_metadata(cover, version="1")
+    assert meta["institution"] == "IBGE"
+    assert meta["role"] == "Recenseador"
+    assert meta["board"] == "Cesgranrio"
+    assert meta["examYear"] == 2010
+    assert meta["originalExamDate"] == "Maio/2010"
+    assert meta["bookletVersion"] == "Prova Branca · Gabarito 1"
+    assert _canonicalize_board("FUNDAÇÃO CESGRANRIO") == "Cesgranrio"
+
+    weights, disciplines = _merge_disciplines_from_weight_ranges(
+        [
+            {"from": 1, "to": 5, "weight": 1.0, "discipline": "LÍNGUA PORTUGUESA"},
+            {"from": 6, "to": 10, "weight": 2.0, "discipline": "Língua Portuguesa"},
+            {"from": 11, "to": 15, "weight": 1.5, "discipline": "MATEMÁTICA"},
+            {"from": 16, "to": 20, "weight": 2.5, "discipline": "Matemática"},
+        ],
+        count=20,
+    )
+    assert len(weights) == 20
+    assert sum(weights) == 35.0
+    assert disciplines == [
+        {"name": "Língua Portuguesa", "from": 1, "to": 10},
+        {"name": "Matemática", "from": 11, "to": 20},
+    ]

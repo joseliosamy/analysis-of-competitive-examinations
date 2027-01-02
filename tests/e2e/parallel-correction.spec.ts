@@ -261,3 +261,110 @@ test('salva tentativa no histórico de forma idempotente e passa em auditoria WC
   expect(examsJson.data.exams).toHaveLength(1);
   expect(errors).toEqual([]);
 });
+
+test('corrige e salva IBGE 2010 com título, metadados, 65/100, 65,31% e pontos por disciplina', async ({
+  context,
+  baseURL,
+}, testInfo) => {
+  test.setTimeout(90000);
+  const root = path.resolve('provas');
+  const ibgeExam = path.join(root, '16-ibge', 'ibge prova_branca_gabarito1.pdf');
+  const ibgeKey = path.join(root, '16-ibge', 'gabaritos_ibge (2).pdf');
+  test.skip(
+    !baseURL ||
+      !['localhost', '127.0.0.1'].includes(new URL(baseURL).hostname) ||
+      !existsSync(ibgeExam) ||
+      !existsSync(ibgeKey),
+    'Exige os PDFs do IBGE 2010 em provas/16-ibge.',
+  );
+  const health = await context.request.get('/api/health');
+  test.skip(
+    !health.ok() ||
+      (await health.json()).environment !== 'development' ||
+      (await health.json()).checks.database.driver !== 'pglite_local',
+    'Exige desenvolvimento local.',
+  );
+
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.name));
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text().slice(0, 120));
+  });
+  page.on('response', (r) => {
+    if (r.status() >= 400 && !new URL(r.url()).pathname.endsWith('/classify')) {
+      errors.push(`${r.status()} ${new URL(r.url()).pathname}`);
+    }
+  });
+
+  await page.goto('/register');
+  const pw = randomUUID() + 'Aa1!';
+  await page.getByLabel('Nome').fill('Candidato IBGE E2E');
+  await page.getByLabel('E-mail').fill(randomUUID() + '@example.com');
+  await page.getByLabel('Senha', { exact: true }).fill(pw);
+  await page.getByLabel('Confirmar senha').fill(pw);
+  await page.getByRole('button', { name: /Criar conta gratuita/i }).click();
+  await expect(page).toHaveURL(/\/(dashboard|provas)/, { timeout: 25000 });
+
+  await page.goto('/provas/nova');
+  const card = page.getByRole('heading', { name: 'Correção rápida', exact: true }).locator('../..');
+  await expect(card).toBeVisible();
+  await card.getByLabel('Caderno em PDF').setInputFiles(ibgeExam);
+  await card.getByLabel('Gabarito em PDF').setInputFiles(ibgeKey);
+
+  const field = card.getByRole('textbox');
+  await expect(field).toBeVisible({ timeout: 25000 });
+  await expect(card.getByText('IBGE — Recenseador — 2010 (Cesgranrio)')).toBeVisible();
+
+  const ibgeOfficial = reference['2010-ibge-recenseador-prova-branca-gab1'];
+  const wrongIndices = new Set([4, 5, 10, 14, 15, 19, 20, 24, 25, 29, 30, 35, 40, 44, 45, 49, 50]);
+  const choices = ['A', 'B', 'C', 'D'];
+  const marks = [...ibgeOfficial]
+    .map((ans, idx) => {
+      if (ans === 'X') return 'A';
+      if (wrongIndices.has(idx + 1)) return choices.find((c) => c !== ans) ?? 'A';
+      return ans;
+    })
+    .join('');
+
+  await field.fill(marks);
+  await card.getByRole('button', { name: 'Corrigir respostas' }).click();
+  const metric = (label: string) =>
+    card.getByText(label, { exact: true }).locator('..').locator('dd');
+  await expect(metric('Nota')).toHaveText('65 / 100');
+  await expect(metric('Acertos')).toHaveText('32');
+  await expect(metric('Erros')).toHaveText('17');
+  await expect(metric('Anuladas')).toHaveText('1');
+
+  await card.getByRole('button', { name: 'Salvar no histórico' }).click();
+  const openLink = card.getByRole('link', { name: 'Abrir prova' });
+  await expect(openLink).toBeVisible({ timeout: 15000 });
+  await openLink.click();
+
+  await expect(page).toHaveURL(/\/provas\/[0-9a-f-]+/, { timeout: 20000 });
+  await expect(
+    page.getByRole('heading', { name: 'IBGE — Recenseador — 2010 (Cesgranrio)', exact: true }),
+  ).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText(/Aplicação original: Maio\/2010/)).toBeVisible();
+  await expect(page.getByText(/65,31%/)).toBeVisible();
+  await expect(page.getByText(/\/ 100,00 pts/)).toBeVisible();
+  await expect(page.getByText(/Pesos individuais \(máx\. 100,00 pts\)/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+
+  const dir = path.resolve('.tmp', 'correcao-visual');
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: path.join(dir, `ibge-geral-${testInfo.project.name}.png`) });
+
+  await page.getByRole('tab', { name: 'Por Matéria e Assunto' }).click();
+  await expect(page.getByText('11,00/15,00 pts')).toBeVisible();
+  await expect(page.getByText('12,00/20,00 pts')).toBeVisible();
+  await expect(page.getByText('9,00/15,00 pts')).toBeVisible();
+  await expect(page.getByText('33,00/50,00 pts')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.screenshot({ path: path.join(dir, `ibge-materias-${testInfo.project.name}.png`) });
+  expect(errors).toEqual([]);
+});

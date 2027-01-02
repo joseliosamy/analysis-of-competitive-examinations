@@ -7,8 +7,18 @@ import {
   evaluateExamQuestions,
   type ScoringRuleConfig,
 } from '@/modules/assessment/engine';
+import {
+  applyImmediateExamDisciplines,
+  classifyExamQuestionsPersistently,
+  discoverOfficialRuleForExam,
+} from '@/modules/processing/parallel-classification';
 import { resolveLocalRule } from '@/modules/processing/parallel-rules';
-import { readMarks, type LocalReading } from '@/modules/processing/parallel-score';
+import {
+  buildExamTitleFromMetadata,
+  readMarks,
+  type LocalReading,
+  type LocalReadingMetadata,
+} from '@/modules/processing/parallel-score';
 import type { AppDatabase } from '@/server/db';
 import { examEvaluations, examQuestions, exams } from '@/server/db/schema';
 import { extractBackgroundQuestions, getCachedPublicExamBytes } from '@/server/parallel-reader';
@@ -45,11 +55,39 @@ function formatNumeric4(value: number): string {
   return value.toFixed(4);
 }
 
-function defaultExamName(reading: LocalReading): string {
-  if (!reading.id || reading.id.startsWith('generic:')) {
-    return `Prova objetiva (${reading.answers.length} questões)`;
-  }
-  return reading.id.replaceAll('-', ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+function mergeReadingMetadata(
+  reading: LocalReading,
+  profileMeta?: Partial<LocalReadingMetadata>,
+): LocalReadingMetadata {
+  const src = reading.metadata;
+  return {
+    institution: src?.institution ?? profileMeta?.institution ?? null,
+    role: src?.role ?? profileMeta?.role ?? null,
+    board: src?.board ?? profileMeta?.board ?? null,
+    examYear: src?.examYear ?? profileMeta?.examYear ?? null,
+    originalExamDate: src?.originalExamDate ?? profileMeta?.originalExamDate ?? null,
+    bookletVersion: src?.bookletVersion ?? profileMeta?.bookletVersion ?? (reading.version || null),
+    disciplines:
+      src?.disciplines && src.disciplines.length > 0
+        ? src.disciplines
+        : (profileMeta?.disciplines ?? []),
+    weightsFromCover: Boolean(src?.weightsFromCover || profileMeta?.weightsFromCover),
+  };
+}
+
+function buildDescriptionFromMetadata(
+  reading: LocalReading,
+  meta: LocalReadingMetadata,
+): string | null {
+  const parts: string[] = [];
+  if (meta.originalExamDate) parts.push(`Aplicação original: ${meta.originalExamDate}`);
+  if (meta.bookletVersion) parts.push(`Caderno: ${meta.bookletVersion}`);
+  parts.push(
+    reading.mode === 'TRUE_FALSE'
+      ? 'Certo ou Errado'
+      : `Múltipla escolha (${reading.choices.length} alternativas)`,
+  );
+  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 function buildOfficialAnswersHash(reading: LocalReading): string {
@@ -197,13 +235,31 @@ export async function commitParallelAttempt(
   const examId = randomUUID();
   const evaluationId = randomUUID();
   const officialAnswersHash = buildOfficialAnswersHash(reading);
-  const examName = (input.examName?.trim() || defaultExamName(reading)).slice(0, 180);
+  const mergedMeta = mergeReadingMetadata(reading, profile?.metadata);
+  const examName = (
+    input.examName?.trim() || buildExamTitleFromMetadata(reading, mergedMeta)
+  ).slice(0, 180);
+  const description = buildDescriptionFromMetadata(reading, mergedMeta);
+  const ruleConfirmed = Boolean(profile);
+  const hasDisciplines = Boolean(mergedMeta.disciplines && mergedMeta.disciplines.length > 0);
+  const initialClassificationProgress = {
+    total: reading.answers.length,
+    withSubject: hasDisciplines ? reading.answers.length : 0,
+    withTopic: 0,
+    pending: reading.answers.length,
+    status: 'IN_PROGRESS' as const,
+  };
 
   await db.transaction(async (tx) => {
     await tx.insert(exams).values({
       id: examId,
       userId,
       name: examName,
+      contestName: mergedMeta.role ?? null,
+      board: mergedMeta.board ?? null,
+      institution: mergedMeta.institution ?? null,
+      examYear: mergedMeta.examYear ?? null,
+      description,
       sourceHash,
       takenAt,
       expectedQuestionCount: reading.answers.length,
@@ -232,7 +288,10 @@ export async function commitParallelAttempt(
         weight: formatNumeric4(q.weight),
         needsReview: q.answerState === 'MISSING',
         reviewReason: q.answerState === 'MISSING' ? 'Resposta pendente de conferência.' : null,
-        additionalInfo: q.isDoubleMark ? { doubleMark: true } : null,
+        additionalInfo: {
+          ...(q.isDoubleMark ? { doubleMark: true } : {}),
+          classificationState: 'PENDING',
+        },
         dataSource: 'MANUAL_ENTRY' as const,
       })),
     );
@@ -254,58 +313,85 @@ export async function commitParallelAttempt(
         divisor,
         sources: profile?.sources ?? [],
         note: profile?.note ?? null,
+        ruleConfirmed,
+        ruleResolutionStatus: ruleConfirmed ? 'CONFIRMED' : 'PENDING_DISCOVERY',
+        rulePendingReason: ruleConfirmed
+          ? null
+          : 'Regra oficial do edital em verificação — exibindo apenas contagens e aproveitamento simples.',
+        originalExamDate: mergedMeta.originalExamDate ?? null,
+        bookletVersion: mergedMeta.bookletVersion ?? null,
+        choicesCount: reading.choices.length,
+        weightsFromCover: Boolean(mergedMeta.weightsFromCover),
+        classificationProgress: initialClassificationProgress,
       },
     });
   });
 
+  // Camada 1 imediata: vincula disciplinas oficiais da capa/perfil antes de retornar
+  if (mergedMeta.disciplines && mergedMeta.disciplines.length > 0) {
+    const qIdByNumber = new Map(questionRows.map((q) => [q.questionNumber, q.id]));
+    await applyImmediateExamDisciplines(db, userId, examId, qIdByNumber, mergedMeta.disciplines);
+  }
+
   invalidateTenantExamCache(userId, examId);
 
   const cachedPdf = getCachedPublicExamBytes(reading.id);
-  const shouldRunBg = input.scheduleBackgroundEnrichment !== false && Boolean(cachedPdf);
-  if (shouldRunBg && cachedPdf) {
+  const shouldRunBg =
+    input.scheduleBackgroundEnrichment !== false && (Boolean(cachedPdf) || !ruleConfirmed);
+  if (shouldRunBg) {
     const bookletId = reading.id;
     const total = reading.answers.length;
     const choices = reading.choices;
     const mode = reading.mode;
     await runAfterResponse(async () => {
       try {
-        const bg = await extractBackgroundQuestions({
-          exam: cachedPdf,
-          total,
-          choices,
-          mode,
-          bookletId,
-        });
-        for (const item of bg.questions) {
-          if (!item.statement && item.options.length === 0) continue;
-          await db
-            .update(examQuestions)
-            .set({
-              statement: item.statement,
-              optionsJson:
-                item.options.length > 0
-                  ? item.options.map((o) => ({ key: o.key, text: o.text }))
-                  : null,
-              additionalInfo: {
-                backgroundStatus: item.status,
-                pageNumber: item.pageNumber,
-                cropValid: item.cropValid,
-                cropReason: item.cropReason,
-              },
-              updatedAt: new Date(),
-            })
-            .where(
-              and(
-                eq(examQuestions.examId, examId),
-                eq(examQuestions.userId, userId),
-                eq(examQuestions.questionNumber, item.questionNumber),
-              ),
-            );
+        if (!ruleConfirmed) {
+          await discoverOfficialRuleForExam(db, userId, examId);
+        }
+        if (cachedPdf) {
+          const bg = await extractBackgroundQuestions({
+            exam: cachedPdf,
+            total,
+            choices,
+            mode,
+            bookletId,
+          });
+          for (const item of bg.questions) {
+            if (!item.statement && item.options.length === 0) continue;
+            await db
+              .update(examQuestions)
+              .set({
+                statement: item.statement,
+                optionsJson:
+                  item.options.length > 0
+                    ? item.options.map((o) => ({ key: o.key, text: o.text }))
+                    : null,
+                additionalInfo: {
+                  backgroundStatus: item.status,
+                  pageNumber: item.pageNumber,
+                  cropValid: item.cropValid,
+                  cropReason: item.cropReason,
+                  classificationState: 'PENDING',
+                },
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(examQuestions.examId, examId),
+                  eq(examQuestions.userId, userId),
+                  eq(examQuestions.questionNumber, item.questionNumber),
+                ),
+              );
+          }
+          // Camada 2 persistente: classifica Assunto e Subassunto a partir dos enunciados reais
+          await classifyExamQuestionsPersistently(db, userId, examId, {
+            maxBatchesPerCall: 6,
+          });
         }
         invalidateTenantExamCache(userId, examId);
       } catch (err) {
         console.error(
-          '[parallel-commit] Falha em enriquecimento de enunciados em segundo plano:',
+          '[parallel-commit] Falha em enriquecimento de enunciados/classificação em segundo plano:',
           err,
         );
       }

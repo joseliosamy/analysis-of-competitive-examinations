@@ -1,5 +1,5 @@
 import type { ScoringRuleConfig } from '../assessment/engine';
-import type { LocalReading } from './parallel-score';
+import type { LocalReading, LocalReadingMetadata } from './parallel-score';
 
 type Source = { url: string; section: string };
 type Profile = {
@@ -10,6 +10,7 @@ type Profile = {
   correct?: number;
   ranges?: [number, number, number][];
   redistribute?: number;
+  metadata?: Partial<LocalReadingMetadata>;
 };
 
 const bb: Profile = {
@@ -418,6 +419,21 @@ const profiles = new Map<string, Profile>([
         [41, 45, 3],
         [46, 50, 4],
       ],
+      metadata: {
+        institution: 'IBGE',
+        role: 'Recenseador',
+        board: 'Cesgranrio',
+        examYear: 2010,
+        originalExamDate: 'Maio/2010',
+        bookletVersion: 'Prova Branca · Gabarito 1',
+        disciplines: [
+          { name: 'Língua Portuguesa', from: 1, to: 10 },
+          { name: 'Matemática', from: 11, to: 20 },
+          { name: 'Conhecimentos Gerais', from: 21, to: 30 },
+          { name: 'Conhecimentos Técnicos', from: 31, to: 50 },
+        ],
+        weightsFromCover: true,
+      },
       sources: [
         {
           url: 'https://www.cesgranrio.org.br/concursos/evento.aspx?id=ibge0210',
@@ -436,6 +452,19 @@ const profiles = new Map<string, Profile>([
         [11, 20, 1],
         [21, 50, 2],
       ],
+      metadata: {
+        institution: 'Prefeitura de Campinas',
+        role: 'Agente de Educação Infantil',
+        board: 'Vunesp',
+        examYear: 2022,
+        bookletVersion: 'Versão 4',
+        disciplines: [
+          { name: 'Língua Portuguesa', from: 1, to: 10 },
+          { name: 'Matemática', from: 11, to: 20 },
+          { name: 'Conhecimentos Específicos', from: 21, to: 50 },
+        ],
+        weightsFromCover: false,
+      },
       sources: [
         {
           url: 'https://www.vunesp.com.br/PCAM2202',
@@ -446,16 +475,58 @@ const profiles = new Map<string, Profile>([
   ],
 ]);
 
-export function resolveLocalRule(
-  reading: LocalReading,
-): { rule: ScoringRuleConfig & { divisor?: number }; sources: Source[]; note?: string } | null {
-  const profile = reading.id && profiles.get(reading.id);
+function matchVerifiedProfileByMetadata(reading: LocalReading): Profile | null {
+  const m = reading.metadata;
+  if (!m) return null;
+  const norm = (s: string | null | undefined) =>
+    (s ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toUpperCase();
+  const inst = norm(m.institution);
+  const role = norm(m.role);
+  const board = norm(m.board);
+  if (
+    inst === 'IBGE' &&
+    role.includes('RECENSEADOR') &&
+    m.examYear === 2010 &&
+    board.includes('CESGRANRIO') &&
+    reading.answers.length === 50 &&
+    reading.choices === 'ABCD'
+  ) {
+    return profiles.get('2010-ibge-recenseador-prova-branca-gab1') ?? null;
+  }
+  if (
+    inst.includes('CAMPINAS') &&
+    role.includes('EDUCACAO INFANTIL') &&
+    m.examYear === 2022 &&
+    board.includes('VUNESP') &&
+    reading.answers.length === 50 &&
+    reading.choices === 'ABCDE'
+  ) {
+    return profiles.get('2022-campinas-agente-educacao-infantil-v4') ?? null;
+  }
+  return null;
+}
+
+export function resolveLocalRule(reading: LocalReading): {
+  rule: ScoringRuleConfig & { divisor?: number };
+  sources: Source[];
+  note?: string;
+  metadata?: Partial<LocalReadingMetadata>;
+} | null {
+  const profile =
+    (reading.id && profiles.get(reading.id)) || matchVerifiedProfileByMetadata(reading);
   if (!profile || profile.count !== reading.answers.length) return null;
   const valid = reading.answers.replaceAll('X', '').length;
   if (!valid) return null;
   const weightRules = profile.ranges?.map(([from, to, weight]) => ({ from, to, weight }));
+  const isUniformDefaultWeights =
+    reading.weights.length > 0 && reading.weights.every((w) => w === 1);
   if (
     reading.weights.length &&
+    !(isUniformDefaultWeights && weightRules && weightRules.length > 0) &&
     reading.weights.some(
       (w, i) => w !== weightRules?.find((r) => r.from <= i + 1 && r.to >= i + 1)?.weight,
     )
@@ -468,6 +539,7 @@ export function resolveLocalRule(
   return {
     sources: profile.sources,
     note: profile.note,
+    metadata: profile.metadata,
     rule: {
       divisor: profile.divisor,
       pointsPerCorrect,

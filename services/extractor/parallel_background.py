@@ -279,18 +279,18 @@ def _rescue_missing_page_with_gemini(
     }
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
     resp = None
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             resp = httpx.post(url, json=payload, timeout=55.0)
             if resp.is_success:
                 break
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
-                time.sleep(1.5)
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(2.5 * (attempt + 1))
                 continue
             return []
         except Exception:
-            if attempt == 0:
-                time.sleep(1.5)
+            if attempt < 2:
+                time.sleep(2.0 * (attempt + 1))
                 continue
             return []
     if resp is None or not resp.is_success:

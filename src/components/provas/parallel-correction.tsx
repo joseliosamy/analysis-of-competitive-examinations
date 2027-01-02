@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 
 const cardSchema = z.object({
+  title: z.string().optional(),
   pair: z.string().min(1),
   note: z.string().optional(),
   total: z.number().int().min(1).max(300),
@@ -330,11 +331,16 @@ export default function ParallelCorrection() {
             }}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold tabular-nums">
-                {info.total} questões ·{' '}
-                {info.choices === 'CE' ? 'Certo ou errado' : info.choices.split('').join(' / ')}
-                {info.version ? ' · Versão ' + info.version : ''}
-              </h3>
+              <div className="space-y-0.5">
+                {info.title ? (
+                  <p className="text-sm font-semibold text-[var(--text-primary)]">{info.title}</p>
+                ) : null}
+                <h3 className="text-xs font-medium text-[var(--text-secondary)] tabular-nums">
+                  {info.total} questões ·{' '}
+                  {info.choices === 'CE' ? 'Certo ou errado' : info.choices.split('').join(' / ')}
+                  {info.version ? ' · Versão ' + info.version : ''}
+                </h3>
+              </div>
               <Button
                 variant="outline"
                 size="sm"

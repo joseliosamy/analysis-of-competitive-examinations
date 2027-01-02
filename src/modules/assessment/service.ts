@@ -124,6 +124,21 @@ export interface EvaluationSnapshotDetailsDto {
   questions: EvaluationSnapshotQuestionItemDto[];
 }
 
+export interface ExamScoringValidationDto {
+  confirmed: boolean;
+  status: 'CONFIRMED' | 'PENDING_DISCOVERY' | 'UNCONFIRMED';
+  reason: string | null;
+  note: string | null;
+}
+
+export interface ExamClassificationProgressDto {
+  total: number;
+  withSubject: number;
+  withTopic: number;
+  pending: number;
+  status: 'COMPLETE' | 'IN_PROGRESS' | 'RETRY_NEEDED';
+}
+
 export interface ExamAssessmentDetailDto {
   exam: {
     id: string;
@@ -133,6 +148,9 @@ export interface ExamAssessmentDetailDto {
     institution: string | null;
     examYear: number | null;
     takenAt: string;
+    originalExamDate?: string | null;
+    bookletVersion?: string | null;
+    choicesCount?: number | null;
     description: string | null;
     expectedQuestionCount: number | null;
     originType: string;
@@ -142,6 +160,8 @@ export interface ExamAssessmentDetailDto {
     archivedAt: string | null;
     scoring: ExamScoringDto;
   };
+  scoringValidation?: ExamScoringValidationDto;
+  classificationProgress?: ExamClassificationProgressDto | null;
   engineVersion: string;
   officialAnswersHash: string;
   lastSnapshot: EvaluationSnapshotMetaDto | null;
@@ -409,9 +429,7 @@ export class AssessmentService {
           weight: examQuestions.weight,
         })
         .from(examQuestions)
-        .where(
-          and(eq(examQuestions.examId, validExamId), eq(examQuestions.userId, validUserId)),
-        )
+        .where(and(eq(examQuestions.examId, validExamId), eq(examQuestions.userId, validUserId)))
         .orderBy(asc(examQuestions.questionNumber)),
       this.db
         .select({
@@ -552,6 +570,7 @@ export class AssessmentService {
           triggerReason: examEvaluations.triggerReason,
           officialAnswersHash: examEvaluations.officialAnswersHash,
           evaluatedAt: examEvaluations.evaluatedAt,
+          detailsSnapshotJson: examEvaluations.detailsSnapshotJson,
         })
         .from(examEvaluations)
         .where(
@@ -623,6 +642,40 @@ export class AssessmentService {
     const { subjectPathById, topicPathById } = buildTaxonomyPathIndex(taxonomyTree);
     const officialAnswersHash = computeOfficialAnswersHash(qRows);
     const latestSnap = snapshotRows[0] ?? null;
+    const snapDetails = ((latestSnap?.detailsSnapshotJson ?? {}) as Record<string, unknown>) || {};
+    const ruleConfirmed = snapDetails.ruleConfirmed !== false;
+    const rawRuleStatus = snapDetails.ruleResolutionStatus;
+    const scoringValidation: ExamScoringValidationDto = {
+      confirmed: ruleConfirmed,
+      status: ruleConfirmed
+        ? 'CONFIRMED'
+        : rawRuleStatus === 'PENDING_DISCOVERY'
+          ? 'PENDING_DISCOVERY'
+          : 'UNCONFIRMED',
+      reason:
+        typeof snapDetails.rulePendingReason === 'string' ? snapDetails.rulePendingReason : null,
+      note: typeof snapDetails.note === 'string' ? snapDetails.note : null,
+    };
+
+    const withSubjectCount = classifRows.length;
+    const withTopicCount = classifRows.filter((c) => Boolean(c.topicNodeId)).length;
+    const pendingTopicsCount = Math.max(0, qRows.length - withTopicCount);
+    const rawClassifProgress = snapDetails.classificationProgress as
+      Partial<ExamClassificationProgressDto> | undefined;
+    const classificationProgress: ExamClassificationProgressDto | null = rawClassifProgress
+      ? {
+          total: qRows.length,
+          withSubject: withSubjectCount,
+          withTopic: withTopicCount,
+          pending: pendingTopicsCount,
+          status:
+            pendingTopicsCount === 0 && qRows.length > 0
+              ? 'COMPLETE'
+              : rawClassifProgress.status === 'RETRY_NEEDED'
+                ? 'RETRY_NEEDED'
+                : 'IN_PROGRESS',
+        }
+      : null;
 
     const questionDtos: ExamQuestionAssessmentItemDto[] = qRows.map((q) => {
       const opts = extractOptionsForQuestion(q.questionType, q.optionsJson);
@@ -684,6 +737,12 @@ export class AssessmentService {
         institution: examRow.institution,
         examYear: examRow.examYear,
         takenAt: examRow.takenAt,
+        originalExamDate:
+          typeof snapDetails.originalExamDate === 'string' ? snapDetails.originalExamDate : null,
+        bookletVersion:
+          typeof snapDetails.bookletVersion === 'string' ? snapDetails.bookletVersion : null,
+        choicesCount:
+          typeof snapDetails.choicesCount === 'number' ? snapDetails.choicesCount : null,
         description: examRow.description,
         expectedQuestionCount: examRow.expectedQuestionCount,
         originType: examRow.originType,
@@ -699,6 +758,8 @@ export class AssessmentService {
           allowNegativeScore: examRow.allowNegativeScore,
         },
       },
+      scoringValidation,
+      classificationProgress,
       engineVersion: ASSESSMENT_ENGINE_VERSION,
       officialAnswersHash,
       lastSnapshot: latestSnap
@@ -729,7 +790,12 @@ export class AssessmentService {
     detail: ExamAssessmentDetailDto,
     triggerReason: string,
   ): Promise<EvaluationSnapshotMetaDto> {
-    const detailsSnapshot: EvaluationSnapshotDetailsDto = {
+    const ruleConfirmedAfter =
+      triggerReason === 'SCORING_RULE_UPDATED'
+        ? true
+        : (detail.scoringValidation?.confirmed ?? true);
+
+    const detailsSnapshot = {
       questions: detail.questions.map((q) => ({
         questionId: q.id,
         questionNumber: q.questionNumber,
@@ -750,6 +816,16 @@ export class AssessmentService {
             }
           : null,
       })),
+      ruleConfirmed: ruleConfirmedAfter,
+      ruleResolutionStatus: ruleConfirmedAfter
+        ? 'CONFIRMED'
+        : (detail.scoringValidation?.status ?? 'UNCONFIRMED'),
+      rulePendingReason: ruleConfirmedAfter ? null : (detail.scoringValidation?.reason ?? null),
+      note: detail.scoringValidation?.note ?? null,
+      originalExamDate: detail.exam.originalExamDate ?? null,
+      bookletVersion: detail.exam.bookletVersion ?? null,
+      choicesCount: detail.exam.choicesCount ?? null,
+      classificationProgress: detail.classificationProgress ?? null,
     };
 
     const [inserted] = await tx
@@ -1154,6 +1230,12 @@ export class AssessmentService {
         );
         return {
           ...refreshed,
+          scoringValidation: {
+            confirmed: true,
+            status: 'CONFIRMED',
+            reason: null,
+            note: refreshed.scoringValidation?.note ?? null,
+          },
           lastSnapshot: snap,
         };
       }

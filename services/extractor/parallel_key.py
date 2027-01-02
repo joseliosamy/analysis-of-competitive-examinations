@@ -345,26 +345,275 @@ def _render_pdf_page_png(raw: bytes, page_index: int = 0, scale: float = 2.2) ->
             return buf.getvalue()
 
 
+def _render_pdf_page_jpeg(raw: bytes, page_index: int = 0, scale: float = 1.75) -> bytes:
+    with pdfium.PdfDocument(raw) as doc:
+        if page_index < 0 or page_index >= len(doc):
+            raise ReviewRequired("Página fora dos limites do PDF.")
+        with closing(doc[page_index]) as page:
+            pil = page.render(scale=scale).to_pil().convert("RGB")
+            buf = io.BytesIO()
+            pil.save(buf, format="JPEG", quality=85, optimize=True)
+            return buf.getvalue()
+
+
 def _ocr_single_page_text(png_bytes: bytes) -> str:
     ocr_key = os.environ.get("OCR_SPACE_API_KEY", "").strip()
     if ocr_key:
-        from ocr_space import ocr_image_with_ocr_space
+        try:
+            from ocr_space import ocr_image_with_ocr_space
 
-        res = ocr_image_with_ocr_space(
-            png_bytes,
-            file_name="page-ocr.png",
-            mime_type="image/png",
-            api_key=ocr_key,
-        )
-        txt = normalize(str(res.get("parsed_text") or ""))
-        if not _is_unusable_text(txt):
-            return txt
+            res = ocr_image_with_ocr_space(
+                png_bytes,
+                file_name="page-ocr.png",
+                mime_type="image/png",
+                api_key=ocr_key,
+                timeout=20.0,
+            )
+            txt = normalize(str(res.get("parsed_text") or ""))
+            if not _is_unusable_text(txt):
+                return txt
+        except Exception:
+            pass
 
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if gemini_key:
         import httpx
 
         model = os.environ.get("GEMINI_CLASSIFIER_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+        try:
+            resp = httpx.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}",
+                json={
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {"text": "Transcreva fielmente todo o texto visivel nesta pagina de prova de concurso, sem comentarios."},
+                                {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png_bytes).decode()}},
+                            ],
+                        }
+                    ],
+                    "generationConfig": {"temperature": 0},
+                },
+                timeout=30.0,
+            )
+            if resp.is_success:
+                body = resp.json()
+                raw_txt = "".join(
+                    p.get("text", "")
+                    for p in body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                    if not p.get("thought")
+                )
+                txt = normalize(raw_txt)
+                if not _is_unusable_text(txt):
+                    return txt
+        except Exception:
+            pass
+
+    raise ReviewRequired(
+        "PDF escaneado ou com fonte corrompida exige OCR/IA conectado (configure GEMINI_API_KEY e OCR_SPACE_API_KEY)."
+    )
+
+
+_BOARD_PATTERNS: list[tuple[str, str]] = [
+    (r"\bCESGRANRIO\b", "Cesgranrio"),
+    (r"\b(?:CEBRASPE|CESPE)\b", "Cebraspe"),
+    (r"\b(?:FGV|FUNDACAO GETULIO VARGAS)\b", "FGV"),
+    (r"\b(?:VUNESP|FUNDACAO VUNESP)\b", "Vunesp"),
+    (r"\b(?:FCC|FUNDACAO CARLOS CHAGAS)\b", "FCC"),
+    (r"\bQUADRIX\b", "Quadrix"),
+    (r"\bIBFC\b", "IBFC"),
+    (r"\bFUNDATEC\b", "FUNDATEC"),
+    (r"\bCOPEVE\b", "COPEVE/UFAL"),
+    (r"\b(?:UPENET|IAUPE)\b", "UPENET/IAUPE"),
+    (r"\bESAF\b", "ESAF"),
+    (r"\bFEPESE\b", "FEPESE"),
+    (r"\bCETRO\b", "CETRO"),
+    (r"\bIADES\b", "IADES"),
+    (r"\b(?:INSTITUTO AOCP|AOCP)\b", "Instituto AOCP"),
+    (r"\bSELECON\b", "Selecon"),
+    (r"\bCONSULPLAN\b", "Consulplan"),
+    (r"\bIDECAN\b", "IDECAN"),
+]
+
+_KNOWN_INSTITUTIONS: list[tuple[str, str]] = [
+    (r"\bIBGE\b|INSTITUTO BRASILEIRO DE GEOGRAFIA E ESTATISTICA", "IBGE"),
+    (r"\bINSS\b|INSTITUTO NACIONAL DO SEGURO SOCIAL", "INSS"),
+    (r"\bBANCO DO BRASIL\b", "Banco do Brasil"),
+    (r"\bBANCO CENTRAL DO BRASIL\b|\bBCB\b", "Banco Central do Brasil"),
+    (r"\bRECEITA FEDERAL\b", "Receita Federal"),
+    (r"\bMINISTERIO DA FAZENDA\b", "Ministério da Fazenda"),
+    (r"\bMINISTERIO DO TRABALHO\b|\bMTE\b", "Ministério do Trabalho e Emprego"),
+    (r"\bMINISTERIO PUBLICO DA UNIAO\b|\bMPU\b", "MPU"),
+    (r"\bANVISA\b|AGENCIA NACIONAL DE VIGILANCIA SANITARIA", "ANVISA"),
+    (r"\bARTESP\b", "ARTESP"),
+    (r"\bTRIBUNAL DE JUSTICA DE SAO PAULO\b|\bTJ[- ]?SP\b", "TJ-SP"),
+    (r"\bPREFEITURA MUNICIPAL DE CAMPINAS\b|\bPREFEITURA DE CAMPINAS\b", "Prefeitura de Campinas"),
+    (r"\bTRIBUNAL DE CONTAS DO ESTADO DO PARA\b|\bTCE[- ]?PA\b", "TCE-PA"),
+]
+
+_MONTH_MAP = {
+    "JANEIRO": "01", "FEVEREIRO": "02", "MARCO": "03", "ABRIL": "04",
+    "MAIO": "05", "JUNHO": "06", "JULHO": "07", "AGOSTO": "08",
+    "SETEMBRO": "09", "OUTUBRO": "10", "NOVEMBRO": "11", "DEZEMBRO": "12",
+}
+
+
+def _clean_opt_str(value: object, max_len: int = 120) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = re.sub(r"\s+", " ", value).strip()
+    return cleaned[:max_len] if cleaned else None
+
+
+def _extract_deterministic_cover_metadata(cover: str, version: str = "") -> dict:
+    board = next((name for pat, name in _BOARD_PATTERNS if re.search(pat, cover)), None)
+    institution = next((name for pat, name in _KNOWN_INSTITUTIONS if re.search(pat, cover)), None)
+
+    original_exam_date: str | None = None
+    exam_year: int | None = None
+    full_date = re.search(r"\b(\d{2})[/.-](\d{2})[/.-]((?:19|20)\d{2})\b", cover)
+    if full_date:
+        original_exam_date = f"{full_date[1]}/{full_date[2]}/{full_date[3]}"
+        exam_year = int(full_date[3])
+    else:
+        month_year = re.search(
+            r"\b(JANEIRO|FEVEREIRO|MARCO|ABRIL|MAIO|JUNHO|JULHO|AGOSTO|SETEMBRO|OUTUBRO|NOVEMBRO|DEZEMBRO)\s*(?:/|DE)\s*((?:19|20)\d{2})\b",
+            cover,
+        )
+        if month_year:
+            m_name = month_year[1].capitalize()
+            if m_name == "Marco":
+                m_name = "Março"
+            original_exam_date = f"{m_name}/{month_year[2]}"
+            exam_year = int(month_year[2])
+        else:
+            years = [int(y) for y in re.findall(r"\b((?:199\d|20[0-3]\d))\b", cover)]
+            if years:
+                exam_year = max(years)
+
+    role: str | None = None
+    role_match = re.search(r"(?m)^(?:CARGO|EMPREGO|FUNCAO)\s*[:\-]\s*(.+)$", cover)
+    if role_match:
+        role = _clean_opt_str(role_match[1].title(), 100)
+    elif re.search(r"\bRECENSEADOR\b", cover):
+        role = "Recenseador"
+
+    booklet_parts: list[str] = []
+    color = re.search(r"\bPROVA\s+(BRANCA|AMARELA|VERDE|AZUL|ROSA|CINZA|TIPO\s+[A-Z0-9]+|[A-E])\b", cover)
+    if color:
+        booklet_parts.append(f"Prova {color[1].title()}")
+    if version:
+        gab = f"Gabarito {version}" if re.search(r"\bGABARITO\b", cover) else f"Versão {version}"
+        if gab.lower() not in " ".join(booklet_parts).lower():
+            booklet_parts.append(gab)
+    booklet_version = " · ".join(booklet_parts) if booklet_parts else None
+
+    return {
+        "institution": institution,
+        "role": role,
+        "board": board,
+        "examYear": exam_year,
+        "originalExamDate": original_exam_date,
+        "bookletVersion": booklet_version,
+        "disciplines": [],
+        "weightsFromCover": False,
+    }
+
+
+_TITLE_LOWER_WORDS = {"de", "da", "do", "das", "dos", "e", "em", "a", "o", "para", "com", "por"}
+
+
+def _human_title_case(value: str) -> str:
+    cleaned = re.sub(r"\s+", " ", value).strip()
+    if not cleaned:
+        return cleaned
+    # Only normalize ALL-CAPS or messy mixed-caps (like "LÍngua"); keep intentional acronyms <= 5 chars
+    if cleaned.isupper() or any(w.isupper() and len(w) > 5 for w in cleaned.split()):
+        words = []
+        for idx, w in enumerate(cleaned.split()):
+            low = w.lower()
+            if idx > 0 and low in _TITLE_LOWER_WORDS:
+                words.append(low)
+            elif len(w) <= 4 and w.isupper() and w.isalpha() and low not in _TITLE_LOWER_WORDS:
+                words.append(w)
+            else:
+                words.append(w[:1].upper() + w[1:].lower())
+        return " ".join(words)
+    return cleaned
+
+
+def _canonicalize_board(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    norm = normalize(raw)
+    for pat, name in _BOARD_PATTERNS:
+        if re.search(pat, norm):
+            return name
+    return _human_title_case(raw)
+
+
+def _canonicalize_institution(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    norm = normalize(raw)
+    for pat, name in _KNOWN_INSTITUTIONS:
+        if re.search(pat, norm):
+            return name
+    return _human_title_case(raw)
+
+
+def _merge_disciplines_from_weight_ranges(raw_ranges: list[dict], count: int) -> tuple[list[float], list[dict]]:
+    """Validates cover weight ranges covering 1..count with zero gaps/overlaps and groups disciplines."""
+    if not raw_ranges:
+        return [], []
+    values: dict[int, float] = {}
+    disc_bounds: dict[str, list[int]] = {}
+    disc_display: dict[str, str] = {}
+    disc_order: list[str] = []
+    for item in raw_ranges:
+        try:
+            a = int(item.get("from") or 0)
+            b = int(item.get("to") or 0)
+            w = float(str(item.get("weight") or 0).replace(",", "."))
+        except (TypeError, ValueError):
+            return [], []
+        if a < 1 or b < a or b > count or w <= 0:
+            return [], []
+        for n in range(a, b + 1):
+            if n in values:
+                return [], []
+            values[n] = w
+        dname = _clean_opt_str(item.get("discipline"), 80)
+        if dname:
+            key = normalize(dname)
+            display = _human_title_case(dname)
+            if key not in disc_bounds:
+                disc_bounds[key] = [a, b]
+                disc_display[key] = display
+                disc_order.append(key)
+            else:
+                disc_bounds[key][0] = min(disc_bounds[key][0], a)
+                disc_bounds[key][1] = max(disc_bounds[key][1], b)
+    if set(values) != set(range(1, count + 1)):
+        return [], []
+    weights = [values[i] for i in range(1, count + 1)]
+    disciplines = [
+        {"name": disc_display[key], "from": disc_bounds[key][0], "to": disc_bounds[key][1]}
+        for key in disc_order
+    ]
+    return weights, disciplines
+
+
+def _read_visual_cover_with_gemini(jpeg_bytes: bytes) -> dict | None:
+    """Reads scanned/corrupted exam cover metadata, weight table, and summary header in one fast Gemini call."""
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not gemini_key:
+        return None
+    import httpx
+
+    model = os.environ.get("GEMINI_CLASSIFIER_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    try:
         resp = httpx.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}",
             json={
@@ -372,29 +621,66 @@ def _ocr_single_page_text(png_bytes: bytes) -> str:
                     {
                         "role": "user",
                         "parts": [
-                            {"text": "Transcreva fielmente todo o texto visivel nesta pagina de prova de concurso, sem comentarios."},
-                            {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png_bytes).decode()}},
+                            {
+                                "text": (
+                                    "Extraia APENAS os campos visiveis nesta capa de prova brasileira, sem inventar nada. "
+                                    "Em rawText, escreva SOMENTE o cabecalho curto, numero de questoes e quantidade de alternativas "
+                                    "(ex.: 'IBGE Recenseador Gabarito 1 Prova Branca 50 questoes objetivas 4 alternativas de A a D'), "
+                                    "com no maximo 280 caracteres. "
+                                    "Em bookletVersion inclua cor/tipo e numero do gabarito/versao se visiveis (ex.: 'Prova Branca · Gabarito 1'). "
+                                    "Se houver tabela explicita de pontos/pesos por faixa de questoes na capa, preencha weightRanges com cada faixa exata. "
+                                    "Se a capa NAO informar pontos ou pesos, devolva weightRanges como lista vazia []."
+                                )
+                            },
+                            {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(jpeg_bytes).decode()}},
                         ],
                     }
                 ],
-                "generationConfig": {"temperature": 0},
+                "generationConfig": {
+                    "temperature": 0,
+                    "responseMimeType": "application/json",
+                    "responseSchema": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "rawText": {"type": "STRING"},
+                            "institution": {"type": "STRING"},
+                            "role": {"type": "STRING"},
+                            "board": {"type": "STRING"},
+                            "examYear": {"type": "INTEGER"},
+                            "originalExamDate": {"type": "STRING"},
+                            "bookletVersion": {"type": "STRING"},
+                            "weightRanges": {
+                                "type": "ARRAY",
+                                "items": {
+                                    "type": "OBJECT",
+                                    "properties": {
+                                        "from": {"type": "INTEGER"},
+                                        "to": {"type": "INTEGER"},
+                                        "weight": {"type": "NUMBER"},
+                                        "discipline": {"type": "STRING"},
+                                    },
+                                    "required": ["from", "to", "weight"],
+                                },
+                            },
+                        },
+                        "required": ["rawText", "weightRanges"],
+                    },
+                },
             },
-            timeout=30.0,
+            timeout=25.0,
         )
-        if resp.is_success:
-            body = resp.json()
-            raw_txt = "".join(
-                p.get("text", "")
-                for p in body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                if not p.get("thought")
-            )
-            txt = normalize(raw_txt)
-            if not _is_unusable_text(txt):
-                return txt
-
-    raise ReviewRequired(
-        "PDF escaneado ou com fonte corrompida exige OCR/IA conectado (configure GEMINI_API_KEY e OCR_SPACE_API_KEY)."
-    )
+        if not resp.is_success:
+            return None
+        body = resp.json()
+        raw_txt = "".join(
+            p.get("text", "")
+            for p in body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            if not p.get("thought")
+        )
+        parsed = json.loads(raw_txt)
+        return parsed if isinstance(parsed, dict) and parsed.get("rawText") else None
+    except Exception:
+        return None
 
 
 def _crop_key_column_if_multicolumn(png_bytes: bytes, version_hint: str) -> bytes:
@@ -521,14 +807,27 @@ def read_pair(exam: bytes, key: bytes, *, version: str = "", language_block: int
     exam_unusable = _is_unusable_text(cover)
     key_unusable = all(_is_unusable_text(p) for p in pages)
     visual_key_candidate: Candidate | None = None
+    visual_cover_data: dict | None = None
+
+    def _read_unusable_cover(cover_jpeg: bytes, cover_png: bytes) -> tuple[str, dict | None]:
+        vis = _read_visual_cover_with_gemini(cover_jpeg)
+        if vis and not _is_unusable_text(normalize(str(vis.get("rawText") or ""))):
+            parts = [normalize(str(vis["rawText"]))]
+            vis_ver = _clean_opt_str(vis.get("bookletVersion"), 60)
+            if vis_ver:
+                parts.append(normalize(vis_ver))
+            return "\n".join(parts), vis
+        return _ocr_single_page_text(cover_png), None
 
     if exam_unusable and key_unusable:
-        # Run scanned/garbled cover OCR and key vision concurrently to stay under the 8s SLA.
+        # Pre-render cover images on main thread (PDFium is not thread-safe) and run cover + key concurrently.
+        cover_jpeg = _render_pdf_page_jpeg(exam, 0, scale=1.75)
+        cover_png = _render_pdf_page_png(exam, 0, scale=2.0)
         speculative_version = version or "1"
         with ThreadPoolExecutor(max_workers=2) as pool:
-            f_cover = pool.submit(_ocr_single_page_text, _render_pdf_page_png(exam, 0, scale=2.0))
+            f_cover = pool.submit(_read_unusable_cover, cover_jpeg, cover_png)
             f_key = pool.submit(_read_visual_key_with_gemini, key, speculative_version)
-            ocr_cover = f_cover.result()
+            ocr_cover, visual_cover_data = f_cover.result()
             visual_key_candidate = f_key.result()
         exam_pages = [ocr_cover]
         cover = ocr_cover
@@ -536,7 +835,9 @@ def read_pair(exam: bytes, key: bytes, *, version: str = "", language_block: int
         if not version and detected_after_ocr and detected_after_ocr != speculative_version:
             visual_key_candidate = _read_visual_key_with_gemini(key, detected_after_ocr)
     elif exam_unusable:
-        ocr_cover = _ocr_single_page_text(_render_pdf_page_png(exam, 0, scale=2.0))
+        cover_jpeg = _render_pdf_page_jpeg(exam, 0, scale=1.75)
+        cover_png = _render_pdf_page_png(exam, 0, scale=2.0)
+        ocr_cover, visual_cover_data = _read_unusable_cover(cover_jpeg, cover_png)
         exam_pages = [ocr_cover]
         cover = ocr_cover
     elif key_unusable:
@@ -575,6 +876,9 @@ def read_pair(exam: bytes, key: bytes, *, version: str = "", language_block: int
     mode = "TRUE_FALSE" if tf else "MULTIPLE_CHOICE"
     choices = detect_choices(exam_pages, mode, selected.answers)
     weights = list(selected.weights)
+    weights_from_cover = False
+    cover_disciplines: list[dict] = []
+
     ranges = re.findall(r"(\d+) A (\d+) (\d+(?:,\d+)?) PONTO(?:S)? CADA", cover)
     if ranges:
         values = {}
@@ -586,7 +890,47 @@ def read_pair(exam: bytes, key: bytes, *, version: str = "", language_block: int
         if set(values) != set(range(1, count+1)):
             raise ReviewRequired("Faixas de pesos incompletas.")
         weights = [values[i] for i in range(1, count+1)]
+        weights_from_cover = True
+
+    if not weights and visual_cover_data and isinstance(visual_cover_data.get("weightRanges"), list):
+        vis_weights, vis_discs = _merge_disciplines_from_weight_ranges(
+            visual_cover_data["weightRanges"], count
+        )
+        if vis_discs:
+            cover_disciplines = vis_discs
+        # Accept visual cover weights only when distinct weights are printed or cover explicitly mentions points/weights
+        has_distinct_weights = len(set(vis_weights)) > 1
+        mentions_points = bool(re.search(r"\b(?:PONTOS?|PESOS?|VALOR)\b", cover))
+        if vis_weights and (has_distinct_weights or mentions_points):
+            weights = vis_weights
+            weights_from_cover = True
+
+    resolved_version = selected.version or detected or version
+    meta = _extract_deterministic_cover_metadata(cover, resolved_version)
+    if visual_cover_data:
+        vis_inst = _canonicalize_institution(_clean_opt_str(visual_cover_data.get("institution"), 100))
+        vis_role = _clean_opt_str(visual_cover_data.get("role"), 100)
+        vis_board = _canonicalize_board(_clean_opt_str(visual_cover_data.get("board"), 80))
+        vis_date = _clean_opt_str(visual_cover_data.get("originalExamDate"), 40)
+        vis_ver = _clean_opt_str(visual_cover_data.get("bookletVersion"), 60)
+        vis_year = visual_cover_data.get("examYear")
+        if vis_inst:
+            meta["institution"] = vis_inst
+        if vis_role:
+            meta["role"] = _human_title_case(vis_role)
+        if vis_board:
+            meta["board"] = vis_board
+        if vis_date:
+            meta["originalExamDate"] = _human_title_case(vis_date)
+        if vis_ver and (not meta["bookletVersion"] or len(vis_ver) >= len(meta["bookletVersion"])):
+            meta["bookletVersion"] = vis_ver
+        if isinstance(vis_year, int) and 1980 <= vis_year <= 2100:
+            meta["examYear"] = vis_year
+    meta["disciplines"] = cover_disciplines
+    meta["weightsFromCover"] = weights_from_cover
+
     return {"answers": selected.answers, "weights": weights, "page": selected.page, "role": selected.code,
             "mode": mode, "choices": choices,
             "provisional": provisional_flag,
-            "version": selected.version or detected or version}
+            "version": resolved_version,
+            "metadata": meta}
